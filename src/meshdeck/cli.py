@@ -1,0 +1,341 @@
+"""Scriptable commands and entry point for the terminal application."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+from meshdeck import __version__
+from meshdeck.connection import Session
+from meshdeck.model import ConnectionSpec, MeshError, display, geojson, node_id, terminal_map
+from meshdeck.storage import Store, private_create
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="meshdeck", description="MeshDeck — Meshtastic in your terminal"
+    )
+    p.add_argument("--version", action="version", version=f"MeshDeck {__version__}")
+    conn = p.add_mutually_exclusive_group()
+    conn.add_argument("--serial", metavar="PORT", help="USB path, preferably /dev/serial/by-id/…")
+    conn.add_argument("--host", help="Radio TCP hostname/IP (port 4403)")
+    conn.add_argument("--ble", help="Bluetooth address or device name")
+    conn.add_argument("--demo", action="store_true", help="Simulated radio; no hardware access")
+    conn.add_argument("--profile", help="Saved connection profile")
+    p.add_argument("--tcp-port", type=int, default=4403)
+    p.add_argument("--timeout", type=float, default=20, help="Radio operation deadline, seconds")
+    p.add_argument("--data-dir", type=Path, help="Private local data directory")
+    p.add_argument("--json", action="store_true", help="Machine-readable output")
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("ui", help="Open the interactive terminal client (default)")
+    sub.add_parser("devices", help="List USB serial ports without opening them")
+    sub.add_parser("info", help="Read connected radio identity and firmware")
+    nodes = sub.add_parser("nodes", help="Read node list, signal and device metrics")
+    nodes.add_argument("--search", default="")
+    channels = sub.add_parser("channels", help="Inspect channels; keys are never displayed")
+    cs = channels.add_subparsers(dest="action")
+    rename = cs.add_parser("rename", help="Rename an enabled channel")
+    rename.add_argument("index", type=int)
+    rename.add_argument("name")
+    rename.add_argument("--yes", action="store_true", help="Confirm writing to the radio")
+    send = sub.add_parser("send", help="Send a channel message or direct message")
+    send.add_argument("text", nargs="?", help="Message text; omit with --stdin")
+    send.add_argument("--stdin", action="store_true", help="Read message from standard input")
+    send.add_argument("--to", default="^all", help="Destination ID, or ^all for the channel")
+    send.add_argument("--channel", type=int, default=0)
+    send.add_argument("--reply", type=int, dest="reply_id")
+    send.add_argument("--wait", type=float, default=15, help="Seconds to await acknowledgment")
+    listen = sub.add_parser("listen", help="Receive messages and packet metadata")
+    listen.add_argument("--seconds", type=float, default=0, help="0 = until Ctrl+C")
+    history = sub.add_parser("history", help="Read local history without connecting to a radio")
+    history.add_argument("--scope", required=True, help="radio:!12345678 or demo:frankenstein")
+    history.add_argument("--channel", type=int)
+    history.add_argument("--peer")
+    history.add_argument("--limit", type=int, default=200)
+    for operation in ("telemetry", "traceroute", "position-request"):
+        request = sub.add_parser(operation, help=f"Request {operation} from a specific node")
+        request.add_argument("to")
+        request.add_argument("--channel", type=int, default=0)
+        request.add_argument("--hops", type=int, default=3)
+        request.add_argument("--wait", type=float, default=30)
+        if operation == "telemetry":
+            request.add_argument(
+                "--metric",
+                default="device_metrics",
+                choices=[
+                    "device_metrics",
+                    "environment_metrics",
+                    "power_metrics",
+                    "air_quality_metrics",
+                    "local_stats",
+                ],
+            )
+    config = sub.add_parser("config", help="Inspect or edit supported radio/module settings")
+    cf = config.add_subparsers(dest="action", required=True)
+    cf.add_parser("show")
+    fields = cf.add_parser("fields")
+    fields.add_argument("--search", default="")
+    setting = cf.add_parser("set")
+    setting.add_argument("path")
+    setting.add_argument("value")
+    setting.add_argument("--yes", action="store_true", help="Apply; otherwise only preview")
+    export = cf.add_parser("export", help="Export a redacted reference, not a restorable backup")
+    export.add_argument("path", type=Path)
+    owner = sub.add_parser("owner", help="Change the local radio's display names")
+    owner.add_argument("name")
+    owner.add_argument("short")
+    owner.add_argument("--yes", action="store_true")
+    for operation in ("favorite", "ignore"):
+        favorite = sub.add_parser(operation, help=f"Set or clear a node's {operation} flag")
+        favorite.add_argument("to")
+        favorite.add_argument("--off", action="store_true")
+        favorite.add_argument("--yes", action="store_true")
+    pos = sub.add_parser("position-set", help="Set the local radio's fixed GPS position")
+    pos.add_argument("latitude", type=float)
+    pos.add_argument("longitude", type=float)
+    pos.add_argument("--altitude", type=int, default=0)
+    pos.add_argument("--yes", action="store_true")
+    waypoint = sub.add_parser("waypoint", help="Broadcast a waypoint on a channel")
+    waypoint.add_argument("name")
+    waypoint.add_argument("latitude", type=float)
+    waypoint.add_argument("longitude", type=float)
+    waypoint.add_argument("--description", default="")
+    waypoint.add_argument("--channel", type=int, default=0)
+    waypoint.add_argument("--yes", action="store_true")
+    map_parser = sub.add_parser("map", help="Offline coordinate plot or GeoJSON")
+    map_parser.add_argument("--geojson", action="store_true")
+    for operation in ("reboot", "shutdown"):
+        s = sub.add_parser(operation, help=f"Request local radio {operation}")
+        s.add_argument("--yes", action="store_true")
+    profile = sub.add_parser("profiles", help="Save or list connection profiles")
+    profile.add_argument("--save", metavar="NAME", help="Save the selected transport as NAME")
+    return p
+
+
+def connection_spec(args, store: Store) -> ConnectionSpec | None:
+    if args.profile:
+        profiles = store.profiles()
+        if args.profile not in profiles:
+            raise MeshError("No profile by that name. Run 'meshdeck profiles'.")
+        return ConnectionSpec(**profiles[args.profile])
+    for key, kind in (("serial", "serial"), ("host", "tcp"), ("ble", "ble"), ("demo", "demo")):
+        if value := getattr(args, key):
+            return ConnectionSpec(
+                kind, "" if kind == "demo" else value, args.tcp_port, args.timeout
+            )
+    return None
+
+
+def emit(value, *, as_json=False):
+    if as_json:
+        print(json.dumps(value, ensure_ascii=False, allow_nan=False), flush=True)
+        return
+    console = Console(highlight=False)
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        table = Table()
+        keys = list(value[0])
+        for key in keys:
+            table.add_column(key.replace("_", " "))
+        for row in value:
+            table.add_row(*(Text(display(row.get(key, ""))) for key in keys))
+        console.print(table)
+    else:
+        console.print(
+            Text(
+                display(
+                    value
+                    if isinstance(value, str)
+                    else json.dumps(value, indent=2, ensure_ascii=False)
+                )
+            )
+        )
+
+
+def list_devices():
+    from serial.tools.list_ports import comports
+
+    stable = {}
+    directory = Path("/dev/serial/by-id")
+    if directory.exists():
+        stable = {str(p.resolve()): str(p) for p in directory.iterdir()}
+    return [
+        {"port": stable.get(p.device, p.device), "device": p.device, "description": p.description}
+        for p in comports()
+    ]
+
+
+def confirmed(args):
+    if not args.yes:
+        raise MeshError("This changes the radio. Repeat with --yes to apply the requested change.")
+
+
+def execute(args, store, output=emit) -> int:
+    out = lambda value: output(value, as_json=args.json)  # noqa: E731
+    command = args.command or "ui"
+    if command == "devices":
+        out(list_devices())
+        return 0
+    if command == "history":
+        out(
+            store.history(
+                args.scope,
+                channel=args.channel,
+                peer=node_id(args.peer, broadcast=False) if args.peer else None,
+                limit=args.limit,
+            )
+        )
+        return 0
+    spec = connection_spec(args, store)
+    if command == "profiles":
+        if args.save:
+            if not spec:
+                raise MeshError("Choose --serial, --host, --ble, or --demo when saving a profile.")
+            store.save_profile(args.save, spec)
+        out(store.profiles())
+        return 0
+    if command == "ui":
+        if args.json:
+            raise MeshError("--json is for scriptable commands, not the terminal interface.")
+        from meshdeck.ui import MeshDeckApp
+
+        MeshDeckApp(store, spec).run()
+        return 0
+    if not spec:
+        raise MeshError(
+            "Choose --serial PORT, --host HOST, --ble ADDRESS, --profile NAME, or --demo."
+        )
+    if command in {"owner", "favorite", "ignore", "position-set", "waypoint", "reboot", "shutdown"}:
+        confirmed(args)
+    if command == "channels" and args.action == "rename":
+        confirmed(args)
+    if hasattr(args, "wait") and not 0 <= args.wait <= 600:
+        raise MeshError("--wait must be between 0 and 600 seconds.")
+    if command == "listen" and not 0 <= args.seconds <= 86400:
+        raise MeshError("--seconds must be between 0 and 86400 (0 means until Ctrl+C).")
+    with Session(spec, store) as session:
+        snap = session.snapshot
+        if command == "info":
+            out({k: snap[k] for k in ("scope", "local_id", "demo", "connected", "metadata")})
+        elif command == "nodes":
+            out([n for n in snap["nodes"] if args.search.lower() in str(n).lower()])
+        elif command == "channels":
+            out(
+                session.call("channel_rename", index=args.index, name=args.name)
+                if args.action == "rename"
+                else snap["channels"]
+            )
+        elif command == "map":
+            out(geojson(snap["nodes"]) if args.geojson else terminal_map(snap["nodes"]))
+        elif command == "send":
+            if args.stdin and args.text is not None:
+                raise MeshError("Use either text or --stdin, not both.")
+            text = sys.stdin.read(4096).rstrip("\n") if args.stdin else args.text or ""
+            result = session.call(
+                "send", text=text, to=args.to, channel=args.channel, reply_id=args.reply_id
+            )
+            deadline = time.monotonic() + args.wait
+            status = result["status"]
+            while status == "queued" and time.monotonic() < deadline and session.connected:
+                time.sleep(0.05)
+                status = store.message_status(session.scope, result["packet_id"]) or "queued"
+            if status == "queued" and args.wait > 0:
+                store.unconfirmed(session.scope, result["packet_id"])
+                status = store.message_status(session.scope, result["packet_id"])
+            # Do not echo the message body into automation logs.
+            out(
+                {
+                    "packet_id": result["packet_id"],
+                    "status": status,
+                    "note": "An acknowledgment is not a read receipt.",
+                }
+            )
+            return 3 if status == "unconfirmed" else 4 if status.startswith("failed") else 0
+        elif command in {"telemetry", "traceroute", "position-request"}:
+            result = session.call(
+                command.replace("-", "_"),
+                to=args.to,
+                channel=args.channel,
+                hops=args.hops,
+                metric=getattr(args, "metric", "device_metrics"),
+            )
+            out(session.await_response(result, args.wait))
+        elif command == "config":
+            if args.action == "show":
+                out(snap["config"])
+            elif args.action == "fields":
+                out([f for f in snap["fields"] if args.search.lower() in f["path"]])
+            elif args.action == "set":
+                result = session.call(
+                    "config_set" if args.yes else "config_preview", path=args.path, value=args.value
+                )
+                if not args.yes:
+                    result["status"] = "preview only; add --yes to apply"
+                out(result)
+            else:
+                private_create(args.path, json.dumps(snap["config"], indent=2) + "\n")
+                out(
+                    {
+                        "saved": str(args.path),
+                        "note": "Redacted reference; not a restorable backup.",
+                    }
+                )
+        elif command == "listen":
+            deadline = time.monotonic() + args.seconds if args.seconds else float("inf")
+            while time.monotonic() < deadline:
+                if not session.connected:
+                    raise MeshError("Radio disconnected. Reconnect to continue listening.")
+                for event in session.drain():
+                    out(event)
+                time.sleep(0.1)
+        else:
+            values = vars(args).copy()
+            values["enabled"] = not values.get("off", False)
+            out(session.call(command.replace("-", "_"), **values))
+        if (
+            command
+            in {
+                "owner",
+                "favorite",
+                "ignore",
+                "position-set",
+                "waypoint",
+                "reboot",
+                "shutdown",
+            }
+            or (command == "config" and args.action == "set" and args.yes)
+            or (command == "channels" and args.action == "rename")
+        ):
+            # Allow serial output to drain before the client disconnects.
+            time.sleep(1)
+    return 0
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    store = None
+    try:
+        store = Store(args.data_dir)
+        return execute(args, store)
+    except KeyboardInterrupt:
+        return 130
+    except MeshError as exc:
+        message = display(str(exc))
+    except FileExistsError:
+        message = "That file already exists. Choose a new export path."
+    except (PermissionError, OSError):
+        message = "Could not access a required file or device. Check its path and permissions."
+    finally:
+        if store:
+            store.close()
+    if args.json:
+        print(json.dumps({"error": message}), file=sys.stderr)
+    else:
+        print(f"MeshDeck: {message}", file=sys.stderr)
+    return 2

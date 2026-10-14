@@ -1,0 +1,160 @@
+"""Local-only profiles and per-radio conversation history."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from platformdirs import user_data_path
+
+from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
+
+
+def data_dir(path: Path | None = None) -> Path:
+    path = path or user_data_path("meshdeck", appauthor=False)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise MeshError("The MeshDeck data directory must not be a symlink.")
+    return path
+
+
+def private_create(path: Path, content: str) -> None:
+    """Never overwrite an existing export, or follow a symlink."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(content)
+
+
+class Store:
+    def __init__(self, root: Path | None = None):
+        self.root = data_dir(root)
+        path = self.root / "history.sqlite3"
+        if path.is_symlink():
+            raise MeshError("The history database must not be a symlink.")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(fd)
+        path.chmod(0o600)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS messages (
+                scope TEXT NOT NULL, packet_id INTEGER NOT NULL, sender TEXT NOT NULL,
+                target TEXT NOT NULL, channel INTEGER NOT NULL, text TEXT NOT NULL,
+                direction TEXT NOT NULL, status TEXT NOT NULL, time REAL NOT NULL,
+                reply_id INTEGER,
+                PRIMARY KEY(scope, packet_id, sender)
+            );
+            CREATE INDEX IF NOT EXISTS messages_time ON messages(scope, time);
+            CREATE TABLE IF NOT EXISTS receipts (
+                scope TEXT NOT NULL, packet_id INTEGER NOT NULL, status TEXT NOT NULL,
+                PRIMARY KEY(scope, packet_id)
+            );
+            CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, spec TEXT NOT NULL);
+        """)
+
+    def record(self, scope: str, event: dict) -> None:
+        with self.lock, self.db:
+            if event["kind"] == "ack":
+                status = (
+                    "acknowledged"
+                    if event.get("error", "NONE") == "NONE"
+                    else f"failed: {event['error']}"
+                )
+                self.db.execute(
+                    "INSERT OR REPLACE INTO receipts VALUES (?, ?, ?)",
+                    (scope, event["request_id"], status),
+                )
+                self.db.execute(
+                    "UPDATE messages SET status=? WHERE scope=? AND packet_id=? "
+                    "AND direction='out'",
+                    (status, scope, event["request_id"]),
+                )
+            elif event["kind"] == "message":
+                status = event["status"]
+                if event["direction"] == "out":
+                    ack = self.db.execute(
+                        "SELECT status FROM receipts WHERE scope=? AND packet_id=?",
+                        (scope, event["packet_id"]),
+                    ).fetchone()
+                    if ack:
+                        status = ack["status"]
+                self.db.execute(
+                    "INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        scope,
+                        event["packet_id"],
+                        event["sender"],
+                        event["target"],
+                        event["channel"],
+                        event["text"],
+                        event["direction"],
+                        status,
+                        event["time"],
+                        event.get("reply_id"),
+                    ),
+                )
+
+    def history(
+        self, scope: str, *, channel: int | None = None, peer: str | None = None, limit: int = 200
+    ) -> list[dict]:
+        sql = "SELECT * FROM messages WHERE scope=?"
+        args: list = [scope]
+        if peer:
+            sql += " AND target != ? AND (sender=? OR target=?)"
+            args.extend([BROADCAST, peer, peer])
+        elif channel is not None:
+            sql += " AND channel=? AND target=?"
+            args.extend([channel, BROADCAST])
+        sql += " ORDER BY time DESC, rowid DESC LIMIT ?"
+        args.append(max(1, min(limit, 10000)))
+        with self.lock:
+            self.expire_unconfirmed(scope)
+            return [dict(r) for r in reversed(self.db.execute(sql, args).fetchall())]
+
+    def expire_unconfirmed(self, scope: str):
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE messages SET status='unconfirmed' WHERE scope=? "
+                "AND direction='out' AND status='queued' AND time<?",
+                (scope, time.time() - 60),
+            )
+
+    def message_status(self, scope: str, packet_id: int) -> str | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT status FROM messages WHERE scope=? AND packet_id=? AND direction='out'",
+                (scope, packet_id),
+            ).fetchone()
+            return row[0] if row else None
+
+    def unconfirmed(self, scope: str, packet_id: int) -> None:
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE messages SET status='unconfirmed' WHERE scope=? "
+                "AND packet_id=? AND status='queued'",
+                (scope, packet_id),
+            )
+
+    def profiles(self) -> dict[str, dict]:
+        with self.lock:
+            return {
+                r["name"]: json.loads(r["spec"])
+                for r in self.db.execute("SELECT * FROM profiles ORDER BY name")
+            }
+
+    def save_profile(self, name: str, spec: ConnectionSpec) -> None:
+        if not name.strip() or len(name) > 64:
+            raise MeshError("Profile names must contain 1 to 64 characters.")
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO profiles VALUES (?, ?)", (name, json.dumps(spec.as_dict()))
+            )
+
+    def close(self):
+        with self.lock:
+            self.db.close()

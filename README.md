@@ -1,2 +1,145 @@
-# LoRa
-DD02
+# LoRa · MeshDeck
+
+Digital Dropkick's DD02 Meshtastic terminal client. An interactive interface and
+scriptable commands share the same radio adapter. Python 3.11+; Linux is the
+initial validation target. This is an independent companion, not an official
+Meshtastic app.
+
+## Start
+
+The first tested copy is installed on **Frankenstein**, beside its USB radio.
+From the development computer, open it with:
+
+```bash
+./scripts/frankenstein.sh
+# Equivalent, from any directory with the saved frank SSH alias:
+ssh -t frank '/home/ddropkick/.local/bin/meshdeck --profile Frankenstein'
+```
+
+See the [hardware validation and installation record](docs/validation.md) for
+tested behavior, the temporary USB permission, and rollback instructions.
+
+For a fresh development checkout:
+
+```bash
+uv sync --locked --extra dev
+uv run --frozen meshdeck --demo
+```
+
+Demo mode uses simulated nodes and traffic. Run without `--demo` for the offline
+connection screen. The app does not choose a radio or transmit a greeting automatically.
+
+```bash
+uv run --frozen meshdeck devices
+uv run --frozen meshdeck --serial /dev/ttyACM0
+```
+
+Prefer the device's `/dev/serial/by-id/…` path on Linux. Close other clients that
+have the radio open. USB-C describes the cable; the operating system still needs
+to expose a serial endpoint. Do not run the client as root to bypass permissions.
+
+Connection options go **before** the command:
+
+```bash
+meshdeck --serial /dev/ttyACM0 profiles --save Frankenstein
+meshdeck --profile Frankenstein
+meshdeck --host meshtastic.local --tcp-port 4403
+meshdeck --ble 'RADIO_ADDRESS_OR_NAME'
+```
+
+Use `uv run --frozen meshdeck` instead of `meshdeck` unless the virtual environment
+is activated. TCP/Bluetooth adapters are implemented; their physical transports
+need separate testing. Bluetooth pairing is handled by the operating system.
+
+## Current workflows
+
+| Workflow | Terminal interface | Commands |
+| --- | --- | --- |
+| Channel chat, DMs, replies, local history | Messages | `send`, `listen`, `history` |
+| Nodes, battery, signal, position, favorites | Nodes | `nodes`, `favorite`, `ignore` |
+| Channel metadata and rename | Channels | `channels`, `channels rename` |
+| Offline position plot | Positions | `map`, `map --geojson` |
+| Telemetry, traceroute, position requests | Nodes → Activity | `telemetry`, `traceroute`, `position-request` |
+| Radio and module settings | Settings, with preview | `config show/fields/set/export` |
+| Display names, reboot, shutdown | Device | `owner`, `reboot`, `shutdown` |
+| Fixed position and waypoint broadcast | CLI | `position-set`, `waypoint` |
+| Connection profiles | Launch with `--profile` | `profiles` |
+
+In the UI, use Tab/Shift+Tab to move, Enter to select a table row or send a
+message, Ctrl+R to refresh, Ctrl+D to disconnect, and Ctrl+Q to quit. Minimum
+terminal size: 80×24; 120×40 is more comfortable. Clicks work too.
+
+```bash
+meshdeck --profile Frankenstein --json info
+meshdeck --profile Frankenstein nodes --search relay
+meshdeck --profile Frankenstein send 'Hello mesh' --channel 0
+meshdeck --profile Frankenstein send 'Direct message' --to '!12345678'
+meshdeck --profile Frankenstein send 'Reply' --to '!12345678' --reply 12345
+meshdeck --profile Frankenstein listen
+meshdeck history --scope 'radio:!12345678' --peer '!87654321'
+meshdeck --profile Frankenstein telemetry '!87654321'
+meshdeck --profile Frankenstein traceroute '!87654321' --wait 60
+meshdeck --profile Frankenstein config fields --search lora
+meshdeck --profile Frankenstein config set lora.hop_limit 3
+meshdeck --profile Frankenstein config set lora.hop_limit 3 --yes
+```
+
+`config set` previews by default. `--yes` explicitly applies a change. Other
+radio changes also require `--yes`, or a confirmation dialog in the UI. Changing
+settings can disconnect or reboot a radio. Writes are reported as submitted;
+reconnect and read the radio to verify them. Cached edits are not readback proof.
+
+`send` waits up to 15 seconds for an acknowledgment; `--wait 0` returns as soon as
+the SDK queues the packet. An acknowledgment is not a read receipt. A timeout
+means unconfirmed, not definitely failed. Commands never resend automatically.
+Text is limited to 233 **UTF-8 bytes**, including emoji and accented characters.
+Use `send --stdin` to keep message text out of shell history. The send result
+does not echo the message body.
+
+Exit codes: `0` command completed (inspect its status), `2` error, `3` send
+unconfirmed, `4` negative acknowledgment, `130` interrupted. `--json listen`
+streams one JSON object per line; other JSON commands output one value.
+
+## Local data and privacy
+
+Messages and connection profiles are stored in `~/.local/share/meshdeck/` on
+Linux, or the platform's user data directory. Use `--data-dir PATH` to override.
+History belongs to the radio node ID, keeping demo and real radios separate.
+Only messages observed while MeshDeck is connected are available; it cannot
+recover a phone app's existing message database.
+
+History is a private-permission SQLite file, **not encrypted at rest**. Protect
+the user account and disk. Conversation bodies and positions are private data.
+Do not commit the data directory or paste live transcripts into issue reports.
+Admin payloads, keys, passwords, and raw radio debug output are never forwarded
+to the UI or stored. `config export` creates a redacted reference file with
+private permissions; it is **not** a backup that can restore keys or channels.
+Existing export files are never overwritten.
+
+## Development and scope
+
+```bash
+./scripts/validate.sh
+```
+
+This runs lint, formatting checks, tests, and the wheel build. `uv.lock` pins
+development dependencies; `requirements.lock.txt` is the hashed runtime export
+for machines using pip. No runtime cloud API or AI provider is required.
+
+See [architecture and next steps](docs/architecture.md) for module boundaries,
+known gaps, and the distinction between simulated and physical-radio evidence.
+An owner-approved release process should decide when to update the pinned SDK.
+
+The initial release does not yet implement channel creation/deletion or secret
+sharing, full configuration restore, remote node administration, firmware
+flashing, phone map tiles, store-and-forward history retrieval, file transfers,
+or automatic reconnect. Those are follow-on features; this is not complete
+mobile-app parity. The official [Meshtastic Python API](https://python.meshtastic.org/)
+and [CLI guide](https://meshtastic.org/docs/software/python/cli/) describe the
+underlying protocol operations.
+
+Rollback: quit MeshDeck to release the radio. The client installs into its own
+environment, creates no service, and does not change the host's agent setup.
+Keep the history directory if you want to retain conversations. Changes you
+deliberately applied to the radio require restoring their previous values on
+that radio; removing the client does not undo them.

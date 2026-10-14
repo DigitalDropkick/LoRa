@@ -1,0 +1,285 @@
+"""Bounded SDK lifetimes: a hung driver cannot freeze the UI or leave a late write queued."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import multiprocessing as mp
+import os
+import threading
+import time
+from collections import deque
+from concurrent.futures import Future, TimeoutError
+
+from meshdeck.model import ConnectionSpec, MeshError
+
+
+def prepare_worker_runtime():
+    """Start POSIX's process tracker before Textual replaces stderr with a proxy.
+
+    Python's spawn tracker needs a real file descriptor. Textual's redirected
+    stderr reports -1. Creating a public multiprocessing primitive starts the
+    tracker while the application still owns the real terminal streams.
+    """
+    return mp.get_context("spawn").Event()
+
+
+def worker_main(spec: ConnectionSpec, pipe):
+    lock = threading.Lock()
+
+    def send(message):
+        try:
+            with lock:
+                pipe.send(message)
+        except (BrokenPipeError, EOFError, OSError):
+            pass
+
+    def emit(event):
+        send({"event": event})
+
+    # SDK errors and debugging can contain channel keys and raw admin messages.
+    # Nothing from that logging path is forwarded to our UI, terminal, or disk.
+    logging.disable(logging.CRITICAL)
+    radio = None
+    with (
+        open(os.devnull, "w") as null,
+        contextlib.redirect_stdout(null),
+        contextlib.redirect_stderr(null),
+    ):
+        try:
+            if spec.kind == "demo":
+                from meshdeck.demo import DemoRadio
+
+                radio = DemoRadio(spec, emit)
+            else:
+                from meshdeck.radio import Radio
+
+                radio = Radio(spec, emit)
+            send({"id": 0, "result": radio.snapshot()})
+            while True:
+                request = pipe.recv()
+                if request["operation"] == "close":
+                    break
+                try:
+                    result = radio.call(request["operation"], request["args"])
+                    send({"id": request["id"], "result": result})
+                except MeshError as exc:
+                    send({"id": request["id"], "error": str(exc)})
+                except (Exception, SystemExit):
+                    send(
+                        {
+                            "id": request["id"],
+                            "error": "Radio command failed. Its outcome may be unknown; "
+                            "reconnect to verify.",
+                        }
+                    )
+        except MeshError as exc:
+            send({"id": 0, "error": str(exc)})
+        except (EOFError, BrokenPipeError):
+            pass
+        except (Exception, SystemExit):
+            send(
+                {
+                    "id": 0,
+                    "error": "Could not connect. Check the device path, permissions, "
+                    "power, and whether another client has the radio open.",
+                }
+            )
+        finally:
+            if radio:
+                with contextlib.suppress(Exception, SystemExit):
+                    radio.close()
+            pipe.close()
+
+
+class WorkerClient:
+    def __init__(self, spec: ConnectionSpec, on_event, *, target=worker_main):
+        self.spec, self.on_event = spec, on_event
+        self.lock, self.send_lock = threading.RLock(), threading.Lock()
+        self.pending = {0: Future()}
+        self.counter = 0
+        self.closed = False
+        context = mp.get_context("spawn")
+        self.pipe, child = context.Pipe()
+        self.process = context.Process(target=target, args=(spec, child), daemon=True)
+        try:
+            self.process.start()
+        except (OSError, ValueError) as exc:
+            self.pipe.close()
+            child.close()
+            raise MeshError("Could not start the radio worker process.") from exc
+        child.close()
+        self.reader = threading.Thread(target=self._read, name="meshdeck-radio", daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        try:
+            while not self.closed:
+                message = self.pipe.recv()
+                if "event" in message:
+                    self.on_event(message["event"])
+                else:
+                    with self.lock:
+                        future = self.pending.get(message["id"])
+                        if future and not future.done():
+                            if "error" in message:
+                                future.set_exception(MeshError(message["error"]))
+                            else:
+                                future.set_result(message["result"])
+        except (EOFError, OSError, TypeError):
+            if not self.closed:
+                self.on_event({"kind": "connection", "state": "disconnected"})
+        finally:
+            with self.lock:
+                for future in self.pending.values():
+                    if not future.done():
+                        future.set_exception(
+                            MeshError("Radio worker stopped. Reconnect to continue.")
+                        )
+
+    def ready(self):
+        return self._wait(0, self.spec.timeout + 2)
+
+    def _wait(self, ident, timeout):
+        try:
+            return self.pending[ident].result(timeout=timeout)
+        except TimeoutError as exc:
+            self.close(force=True)
+            raise MeshError(
+                "Radio operation timed out; connection closed. Outcome is unknown. "
+                "Reconnect and check before retrying a write or send."
+            ) from exc
+        finally:
+            with self.lock:
+                self.pending.pop(ident, None)
+
+    def call(self, operation: str, **args):
+        with self.lock:
+            if self.closed:
+                raise MeshError("Connect to a radio first.")
+            self.counter += 1
+            ident = self.counter
+            self.pending[ident] = Future()
+        try:
+            with self.send_lock:
+                self.pipe.send({"id": ident, "operation": operation, "args": args})
+        except (BrokenPipeError, EOFError, OSError) as exc:
+            with self.lock:
+                self.pending.pop(ident, None)
+            raise MeshError("Radio disconnected. The command was not confirmed.") from exc
+        return self._wait(ident, self.spec.timeout)
+
+    def close(self, *, force=False):
+        if self.closed:
+            return
+        self.closed = True
+        if not force:
+            with contextlib.suppress(BrokenPipeError, EOFError, OSError):
+                with self.send_lock:
+                    self.pipe.send({"id": -1, "operation": "close", "args": {}})
+            self.process.join(timeout=1)
+        if self.process.is_alive():
+            self.process.terminate()
+            self.process.join(timeout=1)
+        if self.process.is_alive():
+            self.process.kill()
+            self.process.join(timeout=1)
+        self.pipe.close()
+        if threading.current_thread() is not self.reader:
+            self.reader.join(timeout=1)
+
+
+class Session:
+    def __init__(self, spec: ConnectionSpec, store):
+        self.spec, self.store = spec, store
+        self.scope = None
+        self.snapshot = {}
+        self.events = deque(maxlen=2000)
+        self.early = []
+        self.event_lock = threading.RLock()
+        self.connected = False
+        self.client = None
+        self.stopped = threading.Event()
+
+    def start(self):
+        if self.stopped.is_set():
+            raise MeshError("Connection was cancelled.")
+        self.client = WorkerClient(self.spec, self._event)
+        try:
+            if self.stopped.is_set():
+                raise MeshError("Connection was cancelled.")
+            self.snapshot = self.client.ready()
+            if self.stopped.is_set():
+                raise MeshError("Connection was cancelled.")
+            with self.event_lock:
+                self.scope = self.snapshot["scope"]
+                self.connected = self.snapshot["connected"]
+                for event in self.early:
+                    self.store.record(self.scope, event)
+                self.early.clear()
+        except BaseException:
+            self.close()
+            raise
+        return self.snapshot
+
+    def _event(self, event):
+        with self.event_lock:
+            if event["kind"] == "connection":
+                self.connected = event["state"] == "connected"
+            if self.scope:
+                self.store.record(self.scope, event)
+            else:
+                self.early.append(event)
+            self.events.append(event)
+
+    def call(self, operation, **args):
+        if not self.client or not self.connected:
+            raise MeshError("Connect to a radio first.")
+        try:
+            result = self.client.call(operation, **args)
+        except MeshError:
+            if self.client.closed:
+                self.connected = False
+            raise
+        if operation == "snapshot":
+            self.snapshot = result
+        return result
+
+    def drain(self):
+        with self.event_lock:
+            result = list(self.events)
+            self.events.clear()
+            return result
+
+    def await_response(self, result: dict, seconds: float):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not self.connected:
+                raise MeshError("Radio disconnected while waiting for a response.")
+            for event in self.drain():
+                if (
+                    event.get("request_id") == result["packet_id"]
+                    and event["kind"] == result["response_kind"]
+                ):
+                    return event
+                if (
+                    event.get("request_id") == result["packet_id"]
+                    and event["kind"] == "ack"
+                    and event.get("error", "NONE") != "NONE"
+                ):
+                    raise MeshError("Radio rejected the request: " + event["error"])
+            time.sleep(0.05)
+        raise MeshError("No response before the deadline. Request outcome is unconfirmed.")
+
+    def close(self):
+        self.stopped.set()
+        if self.client:
+            self.client.close()
+        self.connected = False
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *args):
+        self.close()

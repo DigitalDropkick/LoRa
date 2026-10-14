@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ddk-meshdeck"
+version = "0.1.0"
+description = "A terminal companion for Meshtastic radios"
+requires-python = ">=3.11"
+dependencies = [
+  "meshtastic==2.7.11",
+  "textual>=6,<9",
+  "platformdirs>=4,<5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.12,<1", "build>=1,<2"]
+
+[project.scripts]
+meshdeck = "meshdeck.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meshdeck"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
