@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import logging
 import multiprocessing as mp
+import socket
+import json
 import os
 import threading
 import time
@@ -189,6 +191,104 @@ class WorkerClient:
             self.reader.join(timeout=1)
 
 
+class SocketClient:
+    def __init__(self, spec: ConnectionSpec, on_event):
+        self.spec = spec
+        self.on_event = on_event
+        self.lock = threading.RLock()
+        self.send_lock = threading.Lock()
+        self.pending = {0: Future()}
+        self.counter = 0
+        self.closed = False
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.connect(self.spec.target)
+        except OSError as exc:
+            self.sock.close()
+            raise MeshError(f"Could not connect to MeshDeck daemon at {self.spec.target}. Is the service running?") from exc
+
+        self.reader = threading.Thread(target=self._read, name="meshdeck-socket", daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        buffer = ""
+        try:
+            while not self.closed:
+                chunk = self.sock.recv(4096).decode("utf-8")
+                if not chunk:
+                    break
+                buffer += chunk
+                while "\n" in buffer:
+                    line, buffer = buffer.split("\n", 1)
+                    if not line.strip():
+                        continue
+                    message = json.loads(line)
+                    if "event" in message:
+                        self.on_event(message["event"])
+                        if message["event"].get("kind") == "snapshot":
+                            with self.lock:
+                                future = self.pending.get(0)
+                                if future and not future.done():
+                                    future.set_result(message["event"])
+                    else:
+                        ident = message.get("id")
+                        with self.lock:
+                            future = self.pending.get(ident)
+                            if future and not future.done():
+                                if "error" in message:
+                                    future.set_exception(MeshError(message["error"]))
+                                else:
+                                    future.set_result(message.get("result"))
+        except (OSError, ValueError):
+            if not self.closed:
+                self.on_event({"kind": "connection", "state": "disconnected"})
+        finally:
+            with self.lock:
+                for future in self.pending.values():
+                    if not future.done():
+                        future.set_exception(MeshError("Daemon disconnected."))
+
+    def ready(self):
+        return self._wait(0, self.spec.timeout + 2)
+
+    def _wait(self, ident, timeout):
+        try:
+            return self.pending[ident].result(timeout=timeout)
+        except TimeoutError as exc:
+            self.close(force=True)
+            raise MeshError("Daemon operation timed out.") from exc
+        finally:
+            with self.lock:
+                self.pending.pop(ident, None)
+
+    def call(self, operation: str, **args):
+        with self.lock:
+            if self.closed:
+                raise MeshError("Connect to the radio/daemon first.")
+            self.counter += 1
+            ident = self.counter
+            self.pending[ident] = Future()
+        try:
+            data = (json.dumps({"id": ident, "operation": operation, "args": args}, ensure_ascii=False) + "\n").encode("utf-8")
+            with self.send_lock:
+                self.sock.sendall(data)
+        except OSError as exc:
+            with self.lock:
+                self.pending.pop(ident, None)
+            raise MeshError("Daemon connection lost.") from exc
+        return self._wait(ident, self.spec.timeout)
+
+    def close(self, *, force=False):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+
 class Session:
     def __init__(self, spec: ConnectionSpec, store):
         self.spec, self.store = spec, store
@@ -204,7 +304,10 @@ class Session:
     def start(self):
         if self.stopped.is_set():
             raise MeshError("Connection was cancelled.")
-        self.client = WorkerClient(self.spec, self._event)
+        if self.spec.kind in {"socket", "daemon"}:
+            self.client = SocketClient(self.spec, self._event)
+        else:
+            self.client = WorkerClient(self.spec, self._event)
         try:
             if self.stopped.is_set():
                 raise MeshError("Connection was cancelled.")

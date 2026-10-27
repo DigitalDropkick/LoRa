@@ -14,6 +14,7 @@ from rich.text import Text
 
 from meshdeck import __version__
 from meshdeck.connection import Session
+from meshdeck.daemon import RadioDaemon, default_socket_path
 from meshdeck.model import ConnectionSpec, MeshError, display, geojson, node_id, terminal_map
 from meshdeck.storage import Store, private_create
 
@@ -28,6 +29,7 @@ def parser() -> argparse.ArgumentParser:
     conn.add_argument("--host", help="Radio TCP hostname/IP (port 4403)")
     conn.add_argument("--ble", help="Bluetooth address or device name")
     conn.add_argument("--demo", action="store_true", help="Simulated radio; no hardware access")
+    conn.add_argument("--socket", help="Connect via Unix domain socket path")
     conn.add_argument("--profile", help="Saved connection profile")
     p.add_argument("--tcp-port", type=int, default=4403)
     p.add_argument("--timeout", type=float, default=20, help="Radio operation deadline, seconds")
@@ -35,6 +37,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="Machine-readable output")
     sub = p.add_subparsers(dest="command")
     sub.add_parser("ui", help="Open the interactive terminal client (default)")
+    daemon_p = sub.add_parser("daemon", help="Run 24/7 radio background service with IPC socket")
+    daemon_p.add_argument("--socket", type=Path, help="Custom socket path")
     sub.add_parser("devices", help="List USB serial ports without opening them")
     sub.add_parser("info", help="Read connected radio identity and firmware")
     nodes = sub.add_parser("nodes", help="Read node list, signal and device metrics")
@@ -119,17 +123,34 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def connection_spec(args, store: Store) -> ConnectionSpec | None:
-    if args.profile:
+def connection_spec(args, store: Store, default_to_socket: bool = True) -> ConnectionSpec | None:
+    if getattr(args, "socket", None):
+        return ConnectionSpec("socket", str(args.socket))
+    if getattr(args, "profile", None):
         profiles = store.profiles()
         if args.profile not in profiles:
             raise MeshError("No profile by that name. Run 'meshdeck profiles'.")
         return ConnectionSpec(**profiles[args.profile])
     for key, kind in (("serial", "serial"), ("host", "tcp"), ("ble", "ble"), ("demo", "demo")):
-        if value := getattr(args, key):
+        if value := getattr(args, key, None):
             return ConnectionSpec(
                 kind, "" if kind == "demo" else value, args.tcp_port, args.timeout
             )
+    if default_to_socket:
+        sock_p = default_socket_path()
+        if sock_p.exists():
+            try:
+                import socket
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.connect(str(sock_p))
+                s.close()
+                return ConnectionSpec("socket", str(sock_p))
+            except OSError:
+                pass
+        devs = list_devices()
+        serial_devs = [d["port"] for d in devs if "ttyACM" in d["device"] or "ttyUSB" in d["device"] or "usb" in d["port"]]
+        if serial_devs:
+            return ConnectionSpec("serial", serial_devs[0])
     return None
 
 
@@ -179,6 +200,30 @@ def confirmed(args):
 def execute(args, store, output=emit) -> int:
     out = lambda value: output(value, as_json=args.json)  # noqa: E731
     command = args.command or "ui"
+    if command == "daemon":
+        radio_spec = connection_spec(args, store, default_to_socket=False)
+        if not radio_spec:
+            devs = list_devices()
+            serial_devs = [d["port"] for d in devs if "ttyACM" in d["device"] or "ttyUSB" in d["device"] or "usb" in d["port"]]
+            if serial_devs:
+                radio_spec = ConnectionSpec("serial", serial_devs[0])
+            else:
+                raise MeshError("No radio detected. Connect a USB radio or pass --serial.")
+        sock_path = getattr(args, "socket", None)
+        daemon = RadioDaemon(radio_spec, store, socket_path=sock_path)
+        daemon.start()
+        import signal
+        def _term(sig, frame):
+            daemon.stop()
+            sys.exit(0)
+        signal.signal(signal.SIGINT, _term)
+        signal.signal(signal.SIGTERM, _term)
+        try:
+            while daemon.running.is_set():
+                time.sleep(1)
+        except (KeyboardInterrupt, SystemExit):
+            daemon.stop()
+        return 0
     if command == "devices":
         out(list_devices())
         return 0

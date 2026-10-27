@@ -50,6 +50,7 @@ class Confirm(ModalScreen[bool]):
                 yield Button("Cancel", id="cancel")
                 yield Button("Apply", variant="warning", id="apply")
 
+
     def on_mount(self):
         self.query_one("#cancel", Button).focus()
 
@@ -66,8 +67,18 @@ class MeshDeckApp(App):
     BINDINGS = [
         ("ctrl+q", "quit", "Quit"),
         ("ctrl+r", "refresh", "Refresh"),
-        ("ctrl+m", "messages", "Messages"),
         ("ctrl+d", "disconnect", "Disconnect"),
+        ("1", "tab_messages", "Msg"),
+        ("2", "tab_nodes", "Nodes"),
+        ("3", "tab_channels", "Channels"),
+        ("4", "tab_map", "Map"),
+        ("5", "tab_settings", "Settings"),
+        ("6", "tab_device", "Device"),
+        ("m", "quick_message", "Compose"),
+        ("t", "quick_telemetry", "Telemetry"),
+        ("r", "quick_trace", "Trace"),
+        ("p", "quick_position", "Pos"),
+        ("f", "quick_favorite", "Fav"),
     ]
     CSS = """
     Screen { background: #0b141b; }
@@ -114,11 +125,51 @@ class MeshDeckApp(App):
         self.last_messages = None
         self.root_screen = None
 
+    def action_tab_messages(self):
+        self.view("#tabs", TabbedContent).active = "messages-tab"
+
+    def action_tab_nodes(self):
+        self.view("#tabs", TabbedContent).active = "nodes-tab"
+
+    def action_tab_channels(self):
+        self.view("#tabs", TabbedContent).active = "channels-tab"
+
+    def action_tab_map(self):
+        self.view("#tabs", TabbedContent).active = "map-tab"
+
+    def action_tab_settings(self):
+        self.view("#tabs", TabbedContent).active = "settings-tab"
+
+    def action_tab_device(self):
+        self.view("#tabs", TabbedContent).active = "device-tab"
+
+    def action_quick_message(self):
+        self.view("#tabs", TabbedContent).active = "messages-tab"
+        self.view("#message", Input).focus()
+
+    def action_quick_telemetry(self):
+        if self.selected_node:
+            self._request_op("telemetry", to=self.selected_node, metric="device_metrics")
+
+    def action_quick_trace(self):
+        if self.selected_node:
+            self._request_op("traceroute", to=self.selected_node)
+
+    def action_quick_position(self):
+        if self.selected_node:
+            self._request_op("position-request", to=self.selected_node)
+
+    def action_quick_favorite(self):
+        if self.selected_node:
+            fav = self.snap.get("favorites", {}).get(self.selected_node, False)
+            self._apply_op("favorite", node=self.selected_node, favorite=not fav)
+
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="connection-bar"):
             yield Select(
                 [
+                    ("Daemon (24/7)", "socket"),
                     ("USB serial", "serial"),
                     ("Wi-Fi / TCP", "tcp"),
                     ("Bluetooth", "ble"),

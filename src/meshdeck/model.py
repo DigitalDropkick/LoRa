@@ -23,9 +23,9 @@ class ConnectionSpec:
     timeout: float = 20
 
     def __post_init__(self):
-        if self.kind not in {"serial", "tcp", "ble", "demo"}:
-            raise MeshError("Choose USB serial, TCP, Bluetooth, or demo.")
-        if self.kind != "demo" and not self.target.strip():
+        if self.kind not in {"serial", "tcp", "ble", "demo", "socket", "daemon"}:
+            raise MeshError("Choose USB serial, TCP, Bluetooth, socket, or demo.")
+        if self.kind not in {"demo", "socket", "daemon"} and not self.target.strip():
             raise MeshError("Specify a USB port, hostname, or Bluetooth address.")
         if not 1 <= self.port <= 65535:
             raise MeshError("TCP port must be between 1 and 65535.")
