@@ -38,7 +38,7 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
     sub.add_parser("ui", help="Open the interactive terminal client (default)")
     daemon_p = sub.add_parser("daemon", help="Run 24/7 radio background service with IPC socket")
-    daemon_p.add_argument("--socket", type=Path, help="Custom socket path")
+    daemon_p.add_argument("--listen", dest="listen_socket", type=Path, help="Custom socket path to listen on")
     sub.add_parser("devices", help="List USB serial ports without opening them")
     sub.add_parser("info", help="Read connected radio identity and firmware")
     nodes = sub.add_parser("nodes", help="Read node list, signal and device metrics")
@@ -124,7 +124,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def connection_spec(args, store: Store, default_to_socket: bool = True) -> ConnectionSpec | None:
-    if getattr(args, "socket", None):
+    if getattr(args, "command", None) != "daemon" and getattr(args, "socket", None):
         return ConnectionSpec("socket", str(args.socket))
     if getattr(args, "profile", None):
         profiles = store.profiles()
@@ -209,7 +209,7 @@ def execute(args, store, output=emit) -> int:
                 radio_spec = ConnectionSpec("serial", serial_devs[0])
             else:
                 raise MeshError("No radio detected. Connect a USB radio or pass --serial.")
-        sock_path = getattr(args, "socket", None)
+        sock_path = getattr(args, "listen_socket", None)
         daemon = RadioDaemon(radio_spec, store, socket_path=sock_path)
         daemon.start()
         import signal

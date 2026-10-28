@@ -211,17 +211,18 @@ class SocketClient:
         self.reader.start()
 
     def _read(self):
-        buffer = ""
+        buffer = b""
         try:
             while not self.closed:
-                chunk = self.sock.recv(4096).decode("utf-8")
+                chunk = self.sock.recv(4096)
                 if not chunk:
                     break
                 buffer += chunk
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    if not line.strip():
+                while b"\n" in buffer:
+                    line_bytes, buffer = buffer.split(b"\n", 1)
+                    if not line_bytes.strip():
                         continue
+                    line = line_bytes.decode("utf-8", errors="replace")
                     message = json.loads(line)
                     if "event" in message:
                         self.on_event(message["event"])
@@ -290,8 +291,8 @@ class SocketClient:
 
 
 class Session:
-    def __init__(self, spec: ConnectionSpec, store):
-        self.spec, self.store = spec, store
+    def __init__(self, spec: ConnectionSpec, store, on_event=None):
+        self.spec, self.store, self.on_event_cb = spec, store, on_event
         self.scope = None
         self.snapshot = {}
         self.events = deque(maxlen=2000)
@@ -334,6 +335,11 @@ class Session:
             else:
                 self.early.append(event)
             self.events.append(event)
+            if self.on_event_cb:
+                try:
+                    self.on_event_cb(event)
+                except Exception:
+                    pass
 
     def call(self, operation, **args):
         if not self.client or not self.connected:

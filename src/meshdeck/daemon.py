@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -27,7 +28,8 @@ class RadioDaemon:
         self.spec = spec
         self.store = store
         self.socket_path = socket_path or default_socket_path()
-        self.session = Session(self.spec, self.store)
+        # Pass broadcast callback so Session attaches it to WorkerClient at start
+        self.session = Session(self.spec, self.store, on_event=self._broadcast)
         self.clients: list[socket.socket] = []
         self.clients_lock = threading.Lock()
         self.running = threading.Event()
@@ -35,21 +37,10 @@ class RadioDaemon:
 
     def start(self):
         self.running.set()
-        # Connect to radio
-        self.session.start()
-        # Wrap session event handler to broadcast to connected IPC clients
-        original_event = self.session._event
 
-        def broadcast_event(event):
-            original_event(event)
-            self._broadcast({"event": event})
-
-        self.session._event = broadcast_event
-
-        # Setup Unix domain socket
+        # Setup Unix domain socket before starting radio
         if self.socket_path.exists():
             try:
-                # Test if existing socket is active
                 test_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 test_sock.connect(str(self.socket_path))
                 test_sock.close()
@@ -62,10 +53,14 @@ class RadioDaemon:
         self.server_sock.listen(10)
         self.socket_path.chmod(0o600)
 
+        # Start radio session
+        self.session.start()
+
         accept_thread = threading.Thread(target=self._accept_loop, daemon=True, name="daemon-accept")
         accept_thread.start()
 
-    def _broadcast(self, msg: dict):
+    def _broadcast(self, event: dict):
+        msg = {"event": event}
         data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
         with self.clients_lock:
             dead = []
@@ -82,6 +77,11 @@ class RadioDaemon:
         while self.running.is_set() and self.server_sock:
             try:
                 client_sock, _ = self.server_sock.accept()
+            except OSError:
+                break
+
+            # Handle each client connection safely without breaking the accept loop
+            try:
                 with self.clients_lock:
                     self.clients.append(client_sock)
                 # Send current snapshot immediately
@@ -93,21 +93,26 @@ class RadioDaemon:
                 # Spawn handler for client requests
                 t = threading.Thread(target=self._client_handler, args=(client_sock,), daemon=True)
                 t.start()
-            except OSError:
-                break
+            except (BrokenPipeError, OSError):
+                with self.clients_lock:
+                    if client_sock in self.clients:
+                        self.clients.remove(client_sock)
+                with contextlib.suppress(Exception):
+                    client_sock.close()
 
     def _client_handler(self, client_sock: socket.socket):
-        buffer = ""
+        buffer = b""
         while self.running.is_set():
             try:
-                chunk = client_sock.recv(4096).decode("utf-8")
+                chunk = client_sock.recv(4096)
                 if not chunk:
                     break
                 buffer += chunk
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    if not line.strip():
+                while b"\n" in buffer:
+                    line_bytes, buffer = buffer.split(b"\n", 1)
+                    if not line_bytes.strip():
                         continue
+                    line = line_bytes.decode("utf-8", errors="replace")
                     req = json.loads(line)
                     req_id = req.get("id")
                     op = req.get("operation")
@@ -116,7 +121,12 @@ class RadioDaemon:
                     if op == "ping":
                         resp = {"id": req_id, "result": "pong"}
                     elif op == "snapshot":
-                        resp = {"id": req_id, "result": self.session.snapshot}
+                        # Request fresh snapshot from radio
+                        try:
+                            fresh_snap = self.session.call("snapshot")
+                            resp = {"id": req_id, "result": fresh_snap}
+                        except Exception:
+                            resp = {"id": req_id, "result": self.session.snapshot}
                     else:
                         try:
                             res = self.session.call(op, **args)
@@ -132,7 +142,7 @@ class RadioDaemon:
         with self.clients_lock:
             if client_sock in self.clients:
                 self.clients.remove(client_sock)
-        with contextlib_suppress():
+        with contextlib.suppress(Exception):
             client_sock.close()
 
     def stop(self):
@@ -144,8 +154,3 @@ class RadioDaemon:
                 pass
         self.socket_path.unlink(missing_ok=True)
         self.session.close()
-
-
-def contextlib_suppress():
-    import contextlib
-    return contextlib.suppress(Exception)

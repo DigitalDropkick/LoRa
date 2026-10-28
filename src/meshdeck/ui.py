@@ -144,25 +144,46 @@ class MeshDeckApp(App):
         self.view("#tabs", TabbedContent).active = "device-tab"
 
     def action_quick_message(self):
+        if self.selected_node:
+            try:
+                self.view("#conversation", Select).value = self.selected_node
+            except Exception:
+                pass
         self.view("#tabs", TabbedContent).active = "messages-tab"
         self.view("#message", Input).focus()
 
     def action_quick_telemetry(self):
-        if self.selected_node:
-            self._request_op("telemetry", to=self.selected_node, metric="device_metrics")
+        if not self.selected_node:
+            self.notify("Select a node row first.", severity="warning")
+            return
+        self.run_command("telemetry", {"to": self.selected_node})
+        self.view("#tabs", TabbedContent).active = "activity-tab"
 
     def action_quick_trace(self):
-        if self.selected_node:
-            self._request_op("traceroute", to=self.selected_node)
+        if not self.selected_node:
+            self.notify("Select a node row first.", severity="warning")
+            return
+        self.run_command("traceroute", {"to": self.selected_node})
+        self.view("#tabs", TabbedContent).active = "activity-tab"
 
     def action_quick_position(self):
-        if self.selected_node:
-            self._request_op("position-request", to=self.selected_node)
+        if not self.selected_node:
+            self.notify("Select a node row first.", severity="warning")
+            return
+        self.run_command("position_request", {"to": self.selected_node})
+        self.view("#tabs", TabbedContent).active = "activity-tab"
 
     def action_quick_favorite(self):
-        if self.selected_node:
-            fav = self.snap.get("favorites", {}).get(self.selected_node, False)
-            self._apply_op("favorite", node=self.selected_node, favorite=not fav)
+        if not self.selected_node:
+            self.notify("Select a node row first.", severity="warning")
+            return
+        node = next((n for n in self.snap.get("nodes", []) if n.get("id") == self.selected_node), None)
+        if node:
+            self.ask_change(
+                "favorite",
+                {"to": self.selected_node, "enabled": not node.get("favorite", False)},
+                f"Toggle favorite for {node.get('name', self.selected_node)} on the connected radio?",
+            )
 
     def compose(self) -> ComposeResult:
         yield Header()
