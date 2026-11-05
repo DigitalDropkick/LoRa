@@ -27,11 +27,13 @@ interval; the shell bridge never opens serial or retries a failed send.
 Versions observed: ddk-meshdeck 0.3.0, meshtastic 2.7.11, protobuf 7.36.2,
 pypubsub 4.0.7, pyserial 3.5, paho-mqtt 2.1.0, Python 3.12.
 
-**Execution is disabled until explicit portable-key enrollment and a successful
-sandbox enable.** Bubblewrap was absent at discovery. On the operator's subsequent
-installation request, bubblewrap 0.9.0-1ubuntu0.3 was installed on ser3d and its
-actual sandbox checks passed. Portable ownership verification/enrollment remains
-pending. The runtime never installs packages or enrolls keys automatically.
+**Execution is now enabled on ser3d for the explicitly verified DDM1 identity.**
+Bubblewrap was absent at discovery. On the operator's subsequent installation
+request, bubblewrap 0.9.0-1ubuntu0.3 was installed and target sandbox checks passed.
+The operator then confirmed the candidate key matched DDM1 through its direct
+Bluetooth connection; it was explicitly enrolled and the bridge enabled.
+Physical RF command/reply validation is still pending. Fresh installations still
+default to disabled; the runtime never installs packages or enrolls keys automatically.
 
 ## Ownership verification and enrollment
 

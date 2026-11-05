@@ -48,12 +48,11 @@
   Existing OpenClaw/MQTT/ping/reconnect implementation preserved. No firmware,
   radio settings, keys, firewall, SSH, permanent service definitions or sudoers changed.
 - NodeDB public-key candidate extracted through the existing owner's IPC. It is
-  **not enrolled** and is not independent evidence of portable ownership.
+  not independently verified by NodeDB discovery; enrollment was completed only
+  after the later operator confirmation recorded below.
 
 ## Pending / limits
 
-- Operator compares/enrolls the portable public key through direct Bluetooth.
-- Enable execution only after independently verified portable-key enrollment.
 - Physical portable-to-window command receipt and return RF response remain
   **untested**. No synthetic packet was injected into the live radio or service.
 - Existing ping/agent **dispatch** is tested; their complete live RF/provider
@@ -63,7 +62,8 @@
 - No delivery guarantee, exactly-once guarantee or cryptographic replay guarantee.
   Firmware source audit and request ledger limits are in the security document.
 
-Current deployment: routing installed and running; **remote shell execution disabled**.
+Current deployment: routing installed and running; **remote shell execution enabled**
+for the verified DDM1 identity. Physical RF acceptance remains pending.
 
 ## Follow-up: bubblewrap installation on ser3d
 
@@ -84,8 +84,26 @@ At the operator's explicit request to install bubblewrap and enable the bridge:
 - `kernel.apparmor_restrict_unprivileged_userns=1`, `Linger=yes`, service active,
   IPC ping `pong`, original daemon PID 441987 and NRestarts=2 unchanged during
   this installation. No radio connection was opened and no RF messages sent.
-- Final configuration status: `sandbox_ok=true`, `configured_enabled=false`,
+- Before operator key confirmation: `sandbox_ok=true`, `configured_enabled=false`,
   `execution_enabled=false`, no enrolled fingerprint. The only remaining
   activation prerequisite is independent DDM1 ownership verification/enrollment.
 
 No code changes or full-suite repetition were needed for this installation.
+
+## Activation after direct portable verification
+
+The operator explicitly confirmed over chat that the public key obtained through
+DDM1's direct Bluetooth connection exactly matched the NodeDB candidate.
+Only after that confirmation, the key was enrolled for `!bd63d91c` and local
+destination `!cba00f77`, with fingerprint
+`76d2192dbcb55c3adcaa02e45551c5535d8538024cd3496752be302c930f3e00`.
+
+`shell_bridge enable` then passed its real target isolation probe and reported
+`configured_enabled=true`, `execution_enabled=true`, and `sandbox_ok=true`.
+The configuration file is owned by ddropkick with mode 0600. Bridge health reports
+no error and an empty queue; IPC ping returned `pong`; service MainPID 441987 and
+NRestarts=2 remained unchanged. The MQTT reply-policy check reports safe.
+
+No incoming command was fabricated and no RF packet was transmitted during local
+activation. The operator's next test is a physical DM to Rook Radio `!cba00f77`
+containing `!sh uptime`, using DDM1/the standard paired app with internet disabled.
