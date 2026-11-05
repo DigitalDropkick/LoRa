@@ -34,6 +34,9 @@ class RadioDaemon:
         self.clients_lock = threading.Lock()
         self.running = threading.Event()
         self.server_sock: socket.socket | None = None
+        from meshdeck.shell_bridge import create_bridge
+
+        self.shell_bridge = create_bridge(self._send_shell_reply)
 
     def start(self):
         self.running.set()
@@ -56,10 +59,17 @@ class RadioDaemon:
         # Start radio session
         self.session.start()
 
-        accept_thread = threading.Thread(target=self._accept_loop, daemon=True, name="daemon-accept")
+        accept_thread = threading.Thread(
+            target=self._accept_loop, daemon=True, name="daemon-accept"
+        )
         accept_thread.start()
 
+    def _send_shell_reply(self, text, to, key, reply_id):
+        return self.session.call("shell_send", text=text, to=to, key=key, reply_id=reply_id)
+
     def _broadcast(self, event: dict):
+        if self.shell_bridge.consume(event, (self.session.snapshot or {}).get("local_id")):
+            return
         msg = {"event": event}
         data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
         with self.clients_lock:
@@ -118,7 +128,9 @@ class RadioDaemon:
                     op = req.get("operation")
                     args = req.get("args", {})
 
-                    if op == "ping":
+                    if op == "shell_status":
+                        resp = {"id": req_id, "result": self.shell_bridge.status()}
+                    elif op == "ping":
                         resp = {"id": req_id, "result": "pong"}
                     elif op == "snapshot":
                         # Request fresh snapshot from radio
@@ -147,6 +159,7 @@ class RadioDaemon:
 
     def stop(self):
         self.running.clear()
+        self.shell_bridge.close()
         if self.server_sock:
             try:
                 self.server_sock.close()

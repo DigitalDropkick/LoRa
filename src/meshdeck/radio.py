@@ -91,7 +91,11 @@ class Radio:
         if self.iface is not None and interface is not self.iface:
             return
         try:
-            event = packet_event(packet)
+            from meshdeck.shell_transport import receive
+
+            event = receive(packet, self.spec, self.iface)
+            if event is None:
+                event = packet_event(packet)
             self.emit(event)
         except (MeshError, ValueError, TypeError, KeyError):
             self.emit({"kind": "notice", "message": "Ignored a malformed radio packet."})
@@ -176,6 +180,10 @@ class Radio:
     def call(self, operation: str, args: dict):
         if not self.connected:
             raise MeshError("The radio disconnected. Reconnect before issuing another command.")
+        if operation in {"shell_send", "shell_identity"}:
+            from meshdeck.shell_transport import call
+
+            return call(self, operation, args)
         if operation == "snapshot":
             return self.snapshot()
         if operation == "send":

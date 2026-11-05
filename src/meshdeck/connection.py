@@ -327,6 +327,14 @@ class Session:
         return self.snapshot
 
     def _event(self, event):
+        from meshdeck.shell_transport import reserved
+
+        if reserved(event):
+            # Reserved input never enters persistent chat history or other consumers.
+            if self.on_event_cb:
+                with contextlib.suppress(Exception):
+                    self.on_event_cb(event)
+            return
         with self.event_lock:
             if event["kind"] == "connection":
                 self.connected = event["state"] == "connected"

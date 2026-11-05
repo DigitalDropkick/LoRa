@@ -1,0 +1,297 @@
+"""Focused offline acceptance tests; these never open a radio or invoke a shell."""
+
+import base64
+import json
+import sqlite3
+import threading
+import time
+from unittest.mock import Mock
+
+import pytest
+
+from meshdeck.shell_bridge import DEFAULTS, ShellBridge, chunks, fingerprint, main, save_config
+
+KEY = base64.b64encode(bytes(range(32))).decode()
+OTHER = base64.b64encode(bytes(range(1, 33))).decode()
+
+
+def event(packet=1, text="!sh hostname", **changes):
+    data = {
+        "text": text,
+        "sender": "!bd63d91c",
+        "target": "!cba00f77",
+        "packet_id": packet,
+        "pki_encrypted": True,
+        "public_key": KEY,
+        "rx_time": time.time(),
+        "via_mqtt": False,
+        "transport_mechanism": 1,
+        "firmware_verified": True,
+        "reply_policy_safe": True,
+        "port": "TEXT_MESSAGE_APP",
+    }
+    data.update(changes)
+    return data
+
+
+@pytest.fixture
+def bridge(tmp_path):
+    cfg = dict(DEFAULTS, public_key=KEY, enabled=True)
+    save_config(tmp_path / "config/shell-bridge.json", cfg)
+    runner = Mock()
+    runner.probe.return_value = (True, "sandbox verified")
+    runner.run.return_value = {
+        "output": "ser3d\n",
+        "status": "completed",
+        "exit_code": 0,
+        "truncated": False,
+    }
+    send = Mock()
+    result = ShellBridge(send, tmp_path / "config", runner, tmp_path / "state")
+    # Remove the actual sleep only: assertions still verify production interval settings.
+    result._reply = lambda text, e, c: send(text, e["sender"], c["public_key"], e["packet_id"])
+    yield result
+    result.close()
+
+
+def deliver(bridge, data):
+    assert bridge.consume(data, "!cba00f77")
+    bridge.queue.join()
+
+
+def next_request(bridge):
+    # Age test ledger timestamps without waiting; transport timestamps remain current.
+    with sqlite3.connect(bridge.db_path) as db:
+        db.execute("UPDATE requests SET created=created-10")
+
+
+def test_authenticated_execution_and_reply_route(bridge):
+    deliver(bridge, event())
+    bridge.runner.run.assert_called_once_with("hostname", timeout=15, capture_limit=1024)
+    text, to, key, reply = bridge.send.call_args.args
+    assert "completed; exit=0" in text and "ser3d" in text
+    assert (to, key, reply) == ("!bd63d91c", KEY, 1)
+    assert not bridge.consume(event(text="ping"), "!cba00f77")
+    assert not bridge.consume(event(text="hello Rook"), "!cba00f77")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"sender": "!12345678"},
+        {"target": "^all"},
+        {"target": "!87654321"},
+        {"pki_encrypted": False},
+        {"pki_encrypted": None},
+        {"pki_encrypted": 1},
+        {"public_key": OTHER},
+        {"public_key": None},
+        {"public_key": "broken"},
+        {"via_mqtt": True},
+        {"via_mqtt": None},
+        {"transport_mechanism": 0},
+        {"firmware_verified": False},
+        {"reply_policy_safe": False},
+        {"reply_policy_safe": None},
+        {"packet_id": 0},
+        {"packet_id": True},
+        {"rx_time": 1},
+        {"rx_time": float("nan")},
+        {"rx_time": None},
+        {"port": "TEXT_MESSAGE_COMPRESSED_APP"},
+    ],
+)
+def test_auth_rejections_are_consumed_without_execution_or_reply(bridge, changes):
+    deliver(bridge, event(**changes))
+    bridge.runner.run.assert_not_called()
+    bridge.send.assert_not_called()
+
+
+@pytest.mark.parametrize("text", ["!sh", "!shell id", "!sh\x00 id", "!SH id", "!sh " + "x" * 300])
+def test_malformed_prefix_never_falls_through(bridge, text):
+    deliver(bridge, event(text=text))
+    bridge.runner.run.assert_not_called()
+
+
+def test_dedup_and_rate_limit(bridge):
+    deliver(bridge, event())
+    deliver(bridge, event())
+    deliver(bridge, event(packet=2))
+    assert bridge.runner.run.call_count == 1
+    assert bridge.send.call_count == 1
+    # A rate-limited request remains deduplicated, even after the interval passes.
+    next_request(bridge)
+    deliver(bridge, event(packet=2))
+    assert bridge.runner.run.call_count == 1
+
+
+def test_more_is_key_scoped_and_duplicate_does_not_advance(bridge):
+    bridge.runner.run.return_value["output"] = "é🙂" * 120
+    deliver(bridge, event())
+    request = next(iter(bridge.cache))[1]
+    next_request(bridge)
+    deliver(bridge, event(packet=2, text=f"!sh more {request}"))
+    assert "2/" in bridge.send.call_args.args[0]
+    deliver(bridge, event(packet=2, text=f"!sh more {request}"))
+    assert bridge.send.call_count == 2
+    next_request(bridge)
+    deliver(bridge, event(packet=3, text="!sh more"))
+    assert "3/" in bridge.send.call_args.args[0]
+    deliver(bridge, event(packet=4, text=f"!sh more {request}", public_key=OTHER))
+    assert bridge.send.call_count == 3
+    assert bridge.runner.run.call_count == 1
+    assert all(len(call.args[0].encode()) <= 180 for call in bridge.send.call_args_list)
+
+
+def test_cache_expiry_and_unknown_request(bridge):
+    bridge.runner.run.return_value["output"] = "a" * 800
+    deliver(bridge, event())
+    for item in bridge.cache.values():
+        item["expires"] = 0
+    next_request(bridge)
+    deliver(bridge, event(packet=2, text="!sh more deadbeef"))
+    assert "No eligible cached output" in bridge.send.call_args.args[0]
+    assert bridge.runner.run.call_count == 1
+
+
+def test_restart_uncertain_never_reexecutes(bridge):
+    deliver(bridge, event())
+    bridge.close()
+    with sqlite3.connect(bridge.db_path) as db:
+        db.execute("UPDATE requests SET state='running'")
+    restarted = ShellBridge(bridge.send, bridge.path.parent, bridge.runner, bridge.state_dir)
+    try:
+        deliver(restarted, event())
+        assert "outcome uncertain" in bridge.send.call_args.args[0]
+        assert bridge.runner.run.call_count == 1
+    finally:
+        restarted.close()
+
+
+def test_no_sandbox_or_disabled_means_no_execution(bridge):
+    bridge.runner.probe.return_value = (False, "bwrap unavailable")
+    deliver(bridge, event())
+    bridge.runner.run.assert_not_called()
+    assert "Execution disabled" in bridge.send.call_args.args[0]
+    cfg = dict(DEFAULTS, public_key=KEY, enabled=False)
+    save_config(bridge.path, cfg)
+    next_request(bridge)
+    deliver(bridge, event(packet=2))
+    bridge.runner.run.assert_not_called()
+
+
+def test_ledger_full_fails_closed_without_eviction(bridge):
+    save_config(bridge.path, dict(DEFAULTS, public_key=KEY, enabled=True, max_requests=1))
+    deliver(bridge, event())
+    next_request(bridge)
+    deliver(bridge, event(packet=2))
+    assert bridge.runner.run.call_count == 1
+    assert "ledger full" in bridge.error
+
+
+def test_queue_is_bounded_while_execution_does_not_block_callback(bridge):
+    gate = threading.Event()
+    entered = threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        gate.wait(2)
+        return {"output": "", "status": "completed", "exit_code": 0}
+
+    bridge.runner.run.side_effect = slow
+    bridge.consume(event(), "!cba00f77")
+    assert entered.wait(1)
+    try:
+        for i in range(2, 12):
+            bridge.consume(event(packet=i), "!cba00f77")
+        assert bridge.queue.qsize() == 4
+        assert bridge.audit["queue_full"] == 6
+    finally:
+        gate.set()
+        bridge.queue.join()
+
+
+def test_utf8_chunks_and_truncation(bridge):
+    pages = chunks("🙂é" * 200, "deadbeef")
+    assert all(len(page.encode()) <= 180 for page in pages)
+    assert "".join(page.split("] ", 1)[1] for page in pages) == "🙂é" * 200
+    bridge.runner.run.return_value.update(output="x" * 2000, truncated=True)
+    deliver(bridge, event())
+    assert "TRUNCATED" in bridge.send.call_args.args[0]
+    assert sum(e["bytes"] for e in bridge.cache.values()) < 1400
+
+
+def test_enrollment_requires_expected_ownership_and_stays_disabled(tmp_path, capsys):
+    args = [
+        "--config-dir",
+        str(tmp_path),
+        "enroll",
+        "--candidate-key",
+        KEY,
+        "--expected-fingerprint",
+        fingerprint(OTHER),
+    ]
+    with pytest.raises(SystemExit):
+        main(args)
+    assert not (tmp_path / "shell-bridge.json").exists()
+    args[-1] = fingerprint(KEY)
+    main(args)
+    cfg = json.loads((tmp_path / "shell-bridge.json").read_text())
+    assert cfg["public_key"] == KEY and cfg["enabled"] is False
+    assert "execution remains disabled" in capsys.readouterr().out
+
+
+def test_failed_send_never_reexecutes(bridge):
+    # Use the production send wrapper, with no waiting needed for the first response.
+    bridge._reply = ShellBridge._reply.__get__(bridge)
+    bridge.send.side_effect = OSError("disconnected")
+    deliver(bridge, event())
+    deliver(bridge, event())
+    assert bridge.runner.run.call_count == 1
+    assert bridge.send.call_count == 1
+    assert bridge.audit["send_failed"] == 1
+
+
+def test_completed_restart_retains_dedup(bridge):
+    deliver(bridge, event())
+    bridge.close()
+    restarted = ShellBridge(bridge.send, bridge.path.parent, bridge.runner, bridge.state_dir)
+    try:
+        deliver(restarted, event())
+        assert bridge.runner.run.call_count == 1
+        assert bridge.send.call_count == 1
+    finally:
+        restarted.close()
+
+
+def test_pagination_cannot_read_previous_pinned_identity_result(bridge):
+    bridge.runner.run.return_value["output"] = "old identity private output\n" * 20
+    deliver(bridge, event())
+    request_id = next(iter(bridge.cache))[1]
+    save_config(bridge.path, dict(DEFAULTS, public_key=OTHER, enabled=True))
+    deliver(bridge, event(packet=2, public_key=OTHER, text=f"!sh more {request_id}"))
+    text, _, key, _ = bridge.send.call_args.args
+    assert "No eligible cached output" in text
+    assert key == OTHER
+    assert bridge.runner.run.call_count == 1
+
+
+def test_runner_exception_reports_uncertainty_without_retry(bridge):
+    bridge.runner.run.side_effect = RuntimeError("do not log sensitive content")
+    deliver(bridge, event())
+    assert "outcome uncertain" in bridge.send.call_args.args[0]
+    deliver(bridge, event())
+    assert bridge.runner.run.call_count == 1
+
+
+def test_setup_failure_still_exclusively_consumes_prefix(monkeypatch):
+    from meshdeck import shell_bridge
+
+    monkeypatch.setattr(
+        shell_bridge.ShellBridge, "__init__", Mock(side_effect=OSError("unavailable"))
+    )
+    disabled = shell_bridge.create_bridge(Mock())
+    assert disabled.consume(event(), "!cba00f77")
+    assert disabled.consume(event(text="!SH id"), "!cba00f77")
+    assert not disabled.consume(event(text="ping"), "!cba00f77")
+    assert "disabled" in disabled.status()["error"]

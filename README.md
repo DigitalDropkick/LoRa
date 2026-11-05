@@ -5,6 +5,12 @@ scriptable commands share the same radio adapter. Python 3.11+; Linux is the
 initial validation target. This is an independent companion, not an official
 Meshtastic app.
 
+For authenticated, literal shell commands over radio DMs, see the
+[direct shell bridge guide](docs/shell-bridge.md),
+[firmware security audit](docs/shell-bridge-security.md), and
+[validation record](docs/shell-bridge-validation.md). Execution defaults to disabled
+until explicit sender enrollment and a working isolation boundary are verified.
+
 ## Start
 
 The first tested copy is installed on **Frankenstein**, beside its USB radio.
