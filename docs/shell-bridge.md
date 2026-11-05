@@ -28,8 +28,10 @@ Versions observed: ddk-meshdeck 0.3.0, meshtastic 2.7.11, protobuf 7.36.2,
 pypubsub 4.0.7, pyserial 3.5, paho-mqtt 2.1.0, Python 3.12.
 
 **Execution is disabled until explicit portable-key enrollment and a successful
-sandbox enable.** Bubblewrap was absent on ser3d at discovery. Nothing installs
-packages, uses sudo, changes keys, or enables arbitrary execution automatically.
+sandbox enable.** Bubblewrap was absent at discovery. On the operator's subsequent
+installation request, bubblewrap 0.9.0-1ubuntu0.3 was installed on ser3d and its
+actual sandbox checks passed. Portable ownership verification/enrollment remains
+pending. The runtime never installs packages or enrolls keys automatically.
 
 ## Ownership verification and enrollment
 
@@ -79,6 +81,31 @@ restrict unprivileged namespaces with AppArmor: if the packaged binary still
 fails the probe, leave execution disabled and investigate the distribution's
 bubblewrap AppArmor profile. Do not disable AppArmor or global userns restrictions
 as a workaround. No daemon restart is needed for enrollment/enable changes.
+
+On this ser3d installation, the initial probe failed with
+`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. The fix was to
+extract **only** `usr/share/apparmor/extra-profiles/bwrap-userns-restrict` from
+Ubuntu's `apparmor-profiles` package version
+`4.0.1really4.0.1-0ubuntu0.24.04.9`, validate it with
+`apparmor_parser --skip-kernel-load --skip-cache`, then install it root-owned,
+mode 0644, at `/etc/apparmor.d/bwrap-userns-restrict` and load that profile with
+`sudo apparmor_parser --add /etc/apparmor.d/bwrap-userns-restrict`.
+The rest of the profile package was not installed. This profile permits bwrap
+namespace setup and denies capabilities to child commands; see the
+[upstream profile](https://gitlab.com/apparmor/apparmor/-/blob/master/profiles/apparmor/profiles/extras/bwrap-userns-restrict).
+Use the matching Ubuntu package, not upstream's newer policy ABI.
+`kernel.apparmor_restrict_unprivileged_userns` remains **1**.
+
+`sudo loginctl enable-linger ddropkick` keeps the user-systemd worker manager
+available after logout. No MeshDeck restart was needed. The downloaded package,
+extracted profile, and recorded previous state are under
+`~/mesh-bridge-setup-20261105/`. Neither the profile nor lingering existed before
+this setup. To undo these additions, first disable remote execution, then unload
+the profile with `sudo apparmor_parser --remove /etc/apparmor.d/bwrap-userns-restrict`,
+move that file out of `/etc/apparmor.d/` into the setup archive, and use
+`sudo loginctl disable-linger ddropkick`. Review later uses before removing these
+facilities. Bubblewrap itself can remain installed; the bridge fails closed if
+its required boundary is unavailable.
 
 The preserved MQTT proxy currently has encrypted publication enabled and JSON
 publication disabled. It can mirror PKI ciphertext; RF submission does not depend

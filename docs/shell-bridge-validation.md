@@ -27,9 +27,9 @@
   independent shell state, and timeout of a live setsid/double-fork descendant.
   The escaped descendant emitted its readiness marker and was absent afterward.
   These are Acer isolation results; they do not establish ser3d sandbox readiness.
-- On ser3d, a bounded transient user-systemd job works, but the full sandbox probe
-  fails closed because `/usr/bin/bwrap` is absent. No arbitrary command execution
-  was enabled there.
+- At initial deployment on ser3d, a bounded transient user-systemd job worked,
+  but the full probe failed closed because bubblewrap was absent. The subsequent
+  authorized installation and target validation are recorded below.
 - Staged **ser3d's actual modified daemon**, applied hooks twice (second pass
   unchanged), and exercised routing with mocked execution/transmission:
   `!sh uptime`, malformed `!shx`, uppercase prefix, bare prefix and NUL input
@@ -53,8 +53,7 @@
 ## Pending / limits
 
 - Operator compares/enrolls the portable public key through direct Bluetooth.
-- Operator installs bubblewrap on ser3d and passes the actual isolation probe;
-  only then explicitly enables execution.
+- Enable execution only after independently verified portable-key enrollment.
 - Physical portable-to-window command receipt and return RF response remain
   **untested**. No synthetic packet was injected into the live radio or service.
 - Existing ping/agent **dispatch** is tested; their complete live RF/provider
@@ -65,3 +64,28 @@
   Firmware source audit and request ledger limits are in the security document.
 
 Current deployment: routing installed and running; **remote shell execution disabled**.
+
+## Follow-up: bubblewrap installation on ser3d
+
+At the operator's explicit request to install bubblewrap and enable the bridge:
+
+- Installed distribution `bubblewrap 0.9.0-1ubuntu0.3` using existing sudo access.
+  No sudoers changes or blanket privilege grants were made.
+- First target probe failed at private-network setup with `Failed RTM_NEWADDR`.
+  Installed only Ubuntu's matching `bwrap-userns-restrict` AppArmor profile after
+  syntax validation. No global AppArmor restart or restriction disable occurred.
+- Enabled lingering for ddropkick's user manager (previously disabled), so worker
+  availability does not depend on a continuing login session.
+- Actual target sandbox probe then passed. A harmless command returned expected
+  stdout/stderr, sandbox hostname and exit code 7.
+- One combined output-flood/timeout test on ser3d confirmed capture capped at
+  exactly 1024 bytes, truncation reported, and no surviving setsid/double-fork
+  descendant after its readiness marker had appeared.
+- `kernel.apparmor_restrict_unprivileged_userns=1`, `Linger=yes`, service active,
+  IPC ping `pong`, original daemon PID 441987 and NRestarts=2 unchanged during
+  this installation. No radio connection was opened and no RF messages sent.
+- Final configuration status: `sandbox_ok=true`, `configured_enabled=false`,
+  `execution_enabled=false`, no enrolled fingerprint. The only remaining
+  activation prerequisite is independent DDM1 ownership verification/enrollment.
+
+No code changes or full-suite repetition were needed for this installation.
