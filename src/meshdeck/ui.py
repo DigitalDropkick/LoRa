@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import time
+from collections import deque
 from datetime import datetime
 
 from rich.text import Text
@@ -27,6 +30,7 @@ from textual.widgets import (
 
 from meshdeck.connection import Session, prepare_worker_runtime
 from meshdeck.model import ConnectionSpec, MeshError, display, terminal_map
+from meshdeck.presentation import distance_bearing, heard_age
 
 
 class Confirm(ModalScreen[bool]):
@@ -50,7 +54,6 @@ class Confirm(ModalScreen[bool]):
                 yield Button("Cancel", id="cancel")
                 yield Button("Apply", variant="warning", id="apply")
 
-
     def on_mount(self):
         self.query_one("#cancel", Button).focus()
 
@@ -59,6 +62,18 @@ class Confirm(ModalScreen[bool]):
 
     def key_escape(self):
         self.dismiss(False)
+
+
+class MessageInput(Input):
+    """Composer-only history bindings; printable keys remain ordinary input."""
+
+    BINDINGS = [("up", "history_previous", "Previous"), ("down", "history_next", "Next")]
+
+    def action_history_previous(self):
+        self.app.move_message_history(-1)
+
+    def action_history_next(self):
+        self.app.move_message_history(1)
 
 
 class MeshDeckApp(App):
@@ -74,6 +89,8 @@ class MeshDeckApp(App):
         ("4", "tab_map", "Map"),
         ("5", "tab_settings", "Settings"),
         ("6", "tab_device", "Device"),
+        ("7", "tab_shell", "Shell"),
+        ("/", "focus_node_filter", "Filter"),
         ("m", "quick_message", "Compose"),
         ("t", "quick_telemetry", "Telemetry"),
         ("r", "quick_trace", "Trace"),
@@ -109,6 +126,13 @@ class MeshDeckApp(App):
     #device-content Input { margin-bottom: 1; }
     #device-info { height: auto; margin-bottom: 1; }
     #channel-name { width: 1fr; }
+    #shell-summary { height: auto; min-height: 3; color: #66e3b0; }
+    #scripts-table { height: 7; min-height: 4; }
+    #shell-preview { height: 8; border: round #244a54; }
+    #shell-audit { height: 8; border: round #244a54; }
+    #shell-content { height: 1fr; }
+    #shell-refresh { min-width: 10; }
+    #shell-test { width: 1fr; }
     """
 
     def __init__(self, store, spec=None):
@@ -124,32 +148,59 @@ class MeshDeckApp(App):
         self.selected_setting = None
         self.last_messages = None
         self.root_screen = None
+        self.shell_state = {}
+        self.shell_refreshing = False
+        self.shell_refresh_pending = False
+        self.selected_script = None
+        self.message_history = deque(maxlen=25)
+        self.history_index = None
+        self.history_draft = ""
+        self.unread_messages = 0
+
+    def activate_tab(self, pane_id):
+        tabs = self.view("#tabs", TabbedContent)
+        if tabs.active != pane_id:
+            # Hide a pane only after releasing its focus. Otherwise Textual can
+            # focus another child of that pane and immediately select it again.
+            self.set_focus(None)
+            tabs.active = pane_id
+            tabs.get_tab(pane_id).focus()
 
     def action_tab_messages(self):
-        self.view("#tabs", TabbedContent).active = "messages-tab"
+        self.activate_tab("messages-tab")
 
     def action_tab_nodes(self):
-        self.view("#tabs", TabbedContent).active = "nodes-tab"
+        self.activate_tab("nodes-tab")
 
     def action_tab_channels(self):
-        self.view("#tabs", TabbedContent).active = "channels-tab"
+        self.activate_tab("channels-tab")
 
     def action_tab_map(self):
-        self.view("#tabs", TabbedContent).active = "map-tab"
+        self.activate_tab("map-tab")
 
     def action_tab_settings(self):
-        self.view("#tabs", TabbedContent).active = "settings-tab"
+        self.activate_tab("settings-tab")
 
     def action_tab_device(self):
-        self.view("#tabs", TabbedContent).active = "device-tab"
+        self.activate_tab("device-tab")
+
+    def action_tab_shell(self):
+        self.activate_tab("shell-tab")
+
+    def action_focus_node_filter(self):
+        if self.view("#tabs", TabbedContent).active == "nodes-tab":
+            self.view("#node-filter", Input).focus()
 
     def action_quick_message(self):
+        if self.selected_node == self.snap.get("local_id"):
+            self.notify("Select another node for a direct message.", severity="warning")
+            return
         if self.selected_node:
             try:
                 self.view("#conversation", Select).value = self.selected_node
             except Exception:
                 pass
-        self.view("#tabs", TabbedContent).active = "messages-tab"
+        self.activate_tab("messages-tab")
         self.view("#message", Input).focus()
 
     def action_quick_telemetry(self):
@@ -157,32 +208,35 @@ class MeshDeckApp(App):
             self.notify("Select a node row first.", severity="warning")
             return
         self.run_command("telemetry", {"to": self.selected_node})
-        self.view("#tabs", TabbedContent).active = "activity-tab"
+        self.activate_tab("activity-tab")
 
     def action_quick_trace(self):
         if not self.selected_node:
             self.notify("Select a node row first.", severity="warning")
             return
         self.run_command("traceroute", {"to": self.selected_node})
-        self.view("#tabs", TabbedContent).active = "activity-tab"
+        self.activate_tab("activity-tab")
 
     def action_quick_position(self):
         if not self.selected_node:
             self.notify("Select a node row first.", severity="warning")
             return
         self.run_command("position_request", {"to": self.selected_node})
-        self.view("#tabs", TabbedContent).active = "activity-tab"
+        self.activate_tab("activity-tab")
 
     def action_quick_favorite(self):
         if not self.selected_node:
             self.notify("Select a node row first.", severity="warning")
             return
-        node = next((n for n in self.snap.get("nodes", []) if n.get("id") == self.selected_node), None)
+        node = next(
+            (n for n in self.snap.get("nodes", []) if n.get("id") == self.selected_node), None
+        )
         if node:
             self.ask_change(
                 "favorite",
                 {"to": self.selected_node, "enabled": not node.get("favorite", False)},
-                f"Toggle favorite for {node.get('name', self.selected_node)} on the connected radio?",
+                f"Toggle favorite for {node.get('name', self.selected_node)} "
+                "on the connected radio?",
             )
 
     def compose(self) -> ComposeResult:
@@ -196,7 +250,7 @@ class MeshDeckApp(App):
                     ("Bluetooth", "ble"),
                     ("Demo", "demo"),
                 ],
-                value=self.initial_spec.kind if self.initial_spec else "serial",
+                value=self.initial_spec.kind if self.initial_spec else "socket",
                 allow_blank=False,
                 id="transport",
             )
@@ -218,17 +272,19 @@ class MeshDeckApp(App):
                     "0 / 233 bytes · Acknowledgments are not read receipts.", id="byte-count"
                 )
                 with Horizontal(id="composer"):
-                    yield Input(
+                    yield MessageInput(
                         placeholder="Type a message; Enter sends to the selected conversation",
                         id="message",
                     )
                     yield Button("Send", variant="success", id="send")
             with TabPane("Nodes", id="nodes-tab"):
-                yield Input(placeholder="Filter nodes by name or ID", id="node-filter")
+                yield Input(
+                    placeholder="Filter nodes by name or !id (/ to focus)", id="node-filter"
+                )
                 yield DataTable(id="nodes-table", cursor_type="row")
                 yield Static("Select a node for details and actions.", id="node-detail")
                 with Horizontal(classes="toolbar"):
-                    yield Button("Message", id="node-message")
+                    yield Button("Message Node", id="node-message")
                     yield Button("Telemetry", id="telemetry")
                     yield Button("Trace", id="traceroute")
                     yield Button("Position", id="position-request")
@@ -280,6 +336,20 @@ class MeshDeckApp(App):
                     with Horizontal(classes="toolbar"):
                         yield Button("Reboot radio", variant="warning", id="reboot")
                         yield Button("Shut down radio", variant="error", id="shutdown")
+            with TabPane("Shell", id="shell-tab"):
+                with VerticalScroll(id="shell-content"):
+                    yield Static(
+                        "Connect through the daemon to inspect the Shell Bridge.",
+                        id="shell-summary",
+                    )
+                    with Horizontal(classes="toolbar"):
+                        yield Button("Refresh", id="shell-refresh")
+                        yield Button("Test Script in Sandbox", id="shell-test", disabled=True)
+                    yield DataTable(id="scripts-table", cursor_type="row")
+                    yield Label("Local sandbox preview — no RF transmission", markup=False)
+                    yield RichLog(id="shell-preview", markup=False, wrap=True, max_lines=300)
+                    yield Label("Shell audit — metadata only", markup=False)
+                    yield RichLog(id="shell-audit", markup=False, wrap=True, max_lines=500)
             with TabPane("Activity", id="activity-tab"):
                 yield Static(
                     "Received events and request results. Admin payloads and keys are hidden.",
@@ -291,12 +361,13 @@ class MeshDeckApp(App):
     def on_mount(self):
         self.root_screen = self.screen
         self.view("#nodes-table", DataTable).add_columns(
-            "Name", "ID", "Battery", "SNR", "Hops", "Last heard"
+            "Name", "ID", "Dist / Dir", "Hops", "Auth / PKI", "SNR", "Last heard"
         )
         self.view("#channels-table", DataTable).add_columns(
             "Index", "Name", "Role", "Encryption", "MQTT up/down"
         )
         self.view("#settings-table", DataTable).add_columns("Setting", "Value", "Editable")
+        self.view("#scripts-table", DataTable).add_columns("Run Word", "Language", "Shorthand")
         self.poll_timer = self.set_interval(0.2, self.poll_events)
         self.refresh_timer = self.set_interval(8, self.refresh_if_idle)
         if self.initial_spec:
@@ -343,7 +414,11 @@ class MeshDeckApp(App):
                 await asyncio.to_thread(session.close)
                 return
             self.snap = snapshot
+            self.shell_state = snapshot.get("shell_status", {})
+            self.unread_messages = 0
+            self.update_unread_label()
             self.render_snapshot()
+            self.refresh_shell_status()
             self.activity(
                 "DEMO session started — all radio activity is simulated."
                 if snapshot["demo"]
@@ -360,7 +435,8 @@ class MeshDeckApp(App):
         if self.busy:
             self.notify("A radio operation is already in progress.")
             return
-        if not self.session or not self.session.connected:
+        local_rpc = operation in {"shell_status", "shell_test_script"} and self.daemon_session()
+        if not self.session or (not self.session.connected and not local_rpc):
             self.notify("Connect to a radio first.", severity="warning")
             return
         self.busy = True
@@ -380,6 +456,132 @@ class MeshDeckApp(App):
             self.error(exc)
         finally:
             self.busy = False
+
+    def daemon_session(self):
+        return self.session is not None and self.session.spec.kind in {"socket", "daemon"}
+
+    @work(group="shell-status")
+    async def refresh_shell_status(self):
+        if not self.view_available() or self.shell_refreshing:
+            return
+        if self.busy:
+            # A local script can occupy this IPC client's handler longer than a
+            # status request deadline. Defer instead of queuing behind that job.
+            self.shell_refresh_pending = True
+            return
+        self.shell_refresh_pending = False
+        if not self.daemon_session():
+            self.shell_state = {"sandbox": "Connect through Daemon (24/7) for Shell controls."}
+            self.render_shell_status()
+            return
+        session, generation = self.session, self.generation
+        self.shell_refreshing = True
+        try:
+            result = await asyncio.to_thread(session.call, "shell_status")
+            if generation == self.generation and session is self.session:
+                self.shell_state = result if isinstance(result, dict) else {}
+                self.render_shell_status()
+        except (MeshError, OSError):
+            if generation == self.generation:
+                self.shell_state = {"sandbox": "Shell RPC unavailable; check the daemon version."}
+                self.render_shell_status()
+        finally:
+            self.shell_refreshing = False
+
+    def render_shell_status(self):
+        if not self.view_available():
+            return
+        state = self.shell_state
+        armed = "ARMED" if state.get("execution_enabled") else "DISABLED"
+        counters = state.get("audit", {})
+        rejected = state.get("rejected", counters.get("rejected", 0))
+        full = state.get("queue_full", counters.get("queue_full", 0))
+        banner = (
+            f"🔒 Shell: {armed} · Pinned: {state.get('pinned_node') or 'none'} · "
+            f"Fingerprint: {state.get('fingerprint_prefix') or '—'}\n"
+            f"Sandbox: {state.get('sandbox') or 'unknown'}\n"
+            f"Ledger: {state.get('ledger_count', 0)} · Queue: {state.get('queue_size', 0)} · "
+            f"Rejected: {rejected} · Queue full: {full}"
+        )
+        self.view("#shell-summary", Static).update(Text(display(banner)))
+        table = self.view("#scripts-table", DataTable)
+        table.clear()
+        names = []
+        for item in state.get("scripts", []):
+            name = item.get("name", "")
+            if not name:
+                continue
+            table.add_row(
+                Text(display(name)),
+                Text(display(item.get("language", ""))),
+                Text(display(f"!sh .{name}")),
+                key=name,
+            )
+            names.append(name)
+        if self.selected_script not in names:
+            self.selected_script = names[0] if names else None
+        if self.selected_script:
+            table.move_cursor(row=names.index(self.selected_script), animate=False, scroll=False)
+        self.view("#shell-test", Button).disabled = (
+            not self.daemon_session() or not state.get("sandbox_ok") or not self.selected_script
+        )
+        self.render_connection_status()
+        self.update_composer_hint()
+
+    def test_selected_script(self):
+        if not self.selected_script or not self.daemon_session():
+            self.notify("Select a script while connected through the daemon.", severity="warning")
+            return
+        if not self.shell_state.get("sandbox_ok"):
+            self.notify("The daemon sandbox is unavailable.", severity="warning")
+            return
+        self.run_command(
+            "shell_test_script", {"name": self.selected_script}, self.render_shell_test
+        )
+
+    def render_shell_test(self, result):
+        preview = self.view("#shell-preview", RichLog)
+        preview.clear()
+        preview.write(
+            Text(
+                f"Exit: {result.get('exit_code')} · "
+                f"Output: {result.get('byte_length', 0)} UTF-8 bytes · "
+                f"{len(result.get('chunks', []))} RF packet(s) · local test only"
+            )
+        )
+        preview.write(Text("Sandbox stdout/stderr:"))
+        preview.write(Text(display(result.get("output", ""))))
+        preview.write(Text("Exact LoRa packet preview:"))
+        for chunk in result.get("chunks", []):
+            preview.write(Text(display(chunk)))
+        # Script output stays in this local preview, never the generic activity/audit stream.
+
+    def render_shell_event(self, event):
+        fields = {
+            key: event.get(key)
+            for key in (
+                "timestamp",
+                "sender",
+                "request_id",
+                "category",
+                "outcome",
+                "exit_code",
+                "chunk_count",
+            )
+        }
+        self.view("#shell-audit", RichLog).write(
+            Text(display(json.dumps(fields, ensure_ascii=False)))
+        )
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
+        key = event.row_key.value
+        if event.data_table.id == "nodes-table":
+            self.selected_node = key
+        elif event.data_table.id == "scripts-table":
+            self.selected_script = key
+            self.view("#shell-test", Button).disabled = not (
+                self.daemon_session() and self.shell_state.get("sandbox_ok") and key
+            )
 
     def ask_change(self, operation, args, description):
         generation = self.generation
@@ -407,13 +609,17 @@ class MeshDeckApp(App):
             and not isinstance(self.screen, Confirm)
         ):
             self.action_refresh()
+            self.refresh_shell_status()
 
     def accept_snapshot(self, snapshot):
         self.snap = snapshot
+        if isinstance(snapshot.get("shell_status"), dict):
+            self.shell_state = snapshot["shell_status"]
+            self.render_shell_status()
         self.render_snapshot()
 
     def action_messages(self):
-        self.view("#tabs", TabbedContent).active = "messages-tab"
+        self.activate_tab("messages-tab")
         self.view("#message", Input).focus()
 
     @work
@@ -421,6 +627,8 @@ class MeshDeckApp(App):
         self.generation += 1
         if self.session:
             await asyncio.to_thread(self.session.close)
+        self.shell_state = {}
+        self.render_shell_status()
         self.status("Disconnected · Reconnect when ready.")
 
     async def on_unmount(self):
@@ -432,15 +640,7 @@ class MeshDeckApp(App):
     def render_snapshot(self):
         if not self.view_available():
             return
-        mode = (
-            "DEMO — simulated radio"
-            if self.snap["demo"]
-            else f"{self.session.spec.kind.upper()} connected"
-        )
-        self.status(
-            f"{mode} · {self.snap['local_id']} · {len(self.snap['nodes'])} nodes · "
-            "Ctrl+R refresh · Ctrl+D disconnect"
-        )
+        self.render_connection_status()
         select = self.view("#conversation", Select)
         old = select.value
         options = [
@@ -479,30 +679,60 @@ class MeshDeckApp(App):
                 field.value = value
         self.render_messages()
 
+    def render_connection_status(self):
+        if not self.snap or not self.session:
+            return
+        mode = "DEMO" if self.snap.get("demo") else self.session.spec.kind.upper()
+        nodes = self.snap.get("nodes", [])
+        now = time.time()
+        recent = sum(
+            1
+            for node in nodes
+            if isinstance(node.get("last_heard"), (int, float))
+            and 0 <= now - node["last_heard"] < 3600
+        )
+        own = next((node for node in nodes if node.get("local")), {})
+        local = f"{own.get('short_name') or own.get('name') or ''} {self.snap.get('local_id', '')}"
+        armed = "ARMED" if self.shell_state.get("execution_enabled") else "DISABLED"
+        mqtt = self.snap.get("mqtt_proxy", "unknown")
+        self.status(
+            f"{mode} · {local.strip()} · {len(nodes)} total · {recent} <1h · "
+            f"🔒 Shell: {armed} · MQTT: {mqtt}"
+        )
+
     def render_nodes(self):
         table = self.view("#nodes-table", DataTable)
         query = self.view("#node-filter", Input).value.lower()
         table.clear()
-        for node in self.snap.get("nodes", []):
+        nodes = self.snap.get("nodes", [])
+        base = next((node for node in nodes if node.get("local")), {})
+        visible = []
+        for node in nodes:
             if query not in f"{node['id']} {node['name']}".lower():
                 continue
-            battery = node["metrics"].get("batteryLevel")
-            battery = "—" if battery is None else "External" if battery > 100 else f"{battery}%"
-            seen = (
-                datetime.fromtimestamp(node["last_heard"]).strftime("%H:%M:%S")
-                if node.get("last_heard")
-                else "—"
+            name = ("★ " if node.get("favorite") else "") + node["name"]
+            auth = (
+                "📌 PINNED"
+                if node.get("shell_pinned") is True
+                else "🔒 PKI"
+                if node.get("has_public_key") is True
+                else "-"
             )
-            name = ("★ " if node["favorite"] else "") + node["name"]
             table.add_row(
                 Text(display(name)),
                 node["id"],
-                battery,
-                str(node.get("snr", "—")),
-                str(node.get("hops", "—")),
-                seen,
+                distance_bearing(base.get("position"), node.get("position")),
+                str(node["hops"]) if node.get("hops") is not None else "—",
+                auth,
+                str(node["snr"]) if node.get("snr") is not None else "—",
+                heard_age(node.get("last_heard")),
                 key=node["id"],
             )
+            visible.append(node["id"])
+        if self.selected_node in visible:
+            table.move_cursor(row=visible.index(self.selected_node), animate=False, scroll=False)
+        elif self.selected_node not in visible:
+            self.selected_node = None
 
     def render_settings(self):
         table = self.view("#settings-table", DataTable)
@@ -547,7 +777,7 @@ class MeshDeckApp(App):
             stamp = datetime.fromtimestamp(row["time"]).strftime("%m-%d %H:%M")
             log.write(
                 Text(
-                    f"{stamp}  {display(who)}  · {row['status']}  · #{row['packet_id']}",
+                    f"{stamp}  {display(who)}  · {self.message_tags(row)}  · #{row['packet_id']}",
                     style="#66e3b0" if row["direction"] == "out" else "#80bfff",
                 )
             )
@@ -555,6 +785,50 @@ class MeshDeckApp(App):
                 log.write(Text(f"↳ reply to #{row['reply_id']}", style="dim"))
             log.write(Text(display(row["text"])))
             log.write("")
+
+    @staticmethod
+    def message_tags(row):
+        encrypted = row.get("pki_encrypted")
+        if encrypted is True or encrypted == 1:
+            tag = "[🔒 PKI]"
+        elif (
+            row.get("direction") == "out"
+            and encrypted is None
+            and row.get("target") not in (None, "^all")
+        ):
+            tag = "[DM encryption unconfirmed]"
+        else:
+            tag = f"[Ch{row.get('channel', 0)}]"
+        tags = [tag]
+        if row.get("direction") == "in":
+            if row.get("snr") is not None:
+                tags.append(f"SNR:{row['snr']}dB")
+            if row.get("rssi") is not None:
+                tags.append(f"RSSI:{row['rssi']}dBm")
+        state = row.get("status", "")
+        tags.append(
+            "✓ ACK"
+            if state == "acknowledged"
+            else "⏳"
+            if state == "queued"
+            else "✕ " + state
+            if state.startswith("failed") or state == "unconfirmed"
+            else state
+        )
+        return " · ".join(tags)
+
+    def update_unread_label(self):
+        tabs = self.view("#tabs", TabbedContent)
+        label = f"Messages ({self.unread_messages})" if self.unread_messages else "Messages"
+        tabs.get_tab("messages-tab").label = label
+
+    @on(TabbedContent.TabActivated, "#tabs")
+    def tab_activated(self, event):
+        if event.pane.id == "messages-tab":
+            self.unread_messages = 0
+            self.update_unread_label()
+        elif event.pane.id == "shell-tab":
+            self.refresh_shell_status()
 
     def poll_events(self):
         if not self.view_available() or not self.session:
@@ -565,18 +839,34 @@ class MeshDeckApp(App):
                 self.activity(
                     f"Message #{event['packet_id']} · {event['sender']} → {event['target']}"
                 )
+                if (
+                    event.get("direction") == "in"
+                    and self.view("#tabs", TabbedContent).active != "messages-tab"
+                ):
+                    self.unread_messages += 1
+                    self.update_unread_label()
+            elif event["kind"] == "shell_event":
+                self.render_shell_event(event)
+            elif event["kind"] == "snapshot":
+                self.accept_snapshot(event)
             elif event["kind"] == "connection":
-                self.status("Disconnected · Use Connect to reopen the radio.")
+                if event.get("state") == "connected":
+                    self.render_connection_status()
+                else:
+                    self.status("Disconnected · Use Connect to reopen the radio.")
             else:
                 self.activity(json.dumps(event, ensure_ascii=False))
         if events:
             self.render_messages()
         if not self.session.connected and not self.busy:
             self.status("Disconnected · Use Connect to reopen the radio.")
+        if self.shell_refresh_pending and not self.busy and not self.shell_refreshing:
+            self.refresh_shell_status()
 
     @on(Select.Changed, "#conversation")
     def conversation_changed(self):
         self.render_messages()
+        self.update_composer_hint()
 
     @on(Input.Changed, "#node-filter")
     def node_filter_changed(self):
@@ -588,11 +878,55 @@ class MeshDeckApp(App):
 
     @on(Input.Changed, "#message")
     def message_changed(self, event):
-        count = len(event.value.encode("utf-8"))
+        self.update_composer_hint()
+
+    def update_composer_hint(self):
+        message = self.view("#message", Input).value
+        count = len(message.encode("utf-8"))
+        packets = math.ceil(count / 233) if count else 0
+        hint = "ACKs are not read receipts"
+        if message.lstrip().startswith("!sh"):
+            conversation = self.view("#conversation", Select).value
+            if conversation == "^all" or (
+                isinstance(conversation, str) and conversation.startswith("ch:")
+            ):
+                hint = "⚠ Shell requires a PKI direct message; broadcast is rejected"
+            else:
+                words = message.lstrip().split()
+                name = (
+                    words[1][1:]
+                    if len(words) > 1 and words[1].startswith(".")
+                    else (words[2] if len(words) > 2 and words[1] == "run" else None)
+                )
+                installed = {script["name"] for script in self.shell_state.get("scripts", [])}
+                hint = (
+                    f"Run word: {name}"
+                    if name in installed
+                    else "Shell requires PKI + pinned sender"
+                )
         self.view("#byte-count", Static).update(
-            f"{count} / 233 bytes · Acknowledgments are not read receipts."
+            f"{count}/233 UTF-8 bytes · ~{packets} packet(s) · {hint}"
         )
-        self.view("#send", Button).disabled = count > 233 or not event.value.strip()
+        self.view("#send", Button).disabled = count > 233 or not message.strip()
+
+    def move_message_history(self, direction):
+        if not self.message_history:
+            return
+        field = self.view("#message", Input)
+        if self.history_index is None:
+            if direction > 0:
+                return
+            self.history_draft = field.value
+            self.history_index = len(self.message_history)
+        self.history_index = max(0, min(len(self.message_history), self.history_index + direction))
+        field.value = (
+            self.history_draft
+            if self.history_index == len(self.message_history)
+            else self.message_history[self.history_index]
+        )
+        field.cursor_position = len(field.value)
+        if self.history_index == len(self.message_history):
+            self.history_index = None
 
     @on(Input.Submitted, "#message")
     def message_submitted(self):
@@ -617,6 +951,9 @@ class MeshDeckApp(App):
         }
 
         def sent(result):
+            self.message_history.append(message)
+            self.history_index = None
+            self.history_draft = ""
             # Preserve a new draft typed while the previous send was in flight.
             if self.view("#message", Input).value == message:
                 self.view("#message", Input).value = ""
@@ -644,6 +981,11 @@ class MeshDeckApp(App):
                     )
                 )
             )
+            if not node.get("local"):
+                self.action_quick_message()
+        elif event.data_table.id == "scripts-table":
+            self.selected_script = key
+            self.test_selected_script()
         elif event.data_table.id == "channels-table":
             self.selected_channel = int(key)
             channel = next(c for c in self.snap["channels"] if c["index"] == int(key))
@@ -686,6 +1028,10 @@ class MeshDeckApp(App):
             self.action_disconnect()
         elif ident == "send":
             self.send_message()
+        elif ident == "shell-refresh":
+            self.refresh_shell_status()
+        elif ident == "shell-test":
+            self.test_selected_script()
         elif ident in {"telemetry", "traceroute", "position-request", "node-message", "favorite"}:
             if not self.selected_node:
                 self.notify("Select a node row with Enter or click first.", severity="warning")
@@ -705,7 +1051,7 @@ class MeshDeckApp(App):
                 )
             else:
                 self.run_command(ident.replace("-", "_"), {"to": self.selected_node})
-                self.view("#tabs", TabbedContent).active = "activity-tab"
+                self.activate_tab("activity-tab")
         elif ident == "setting-review" and self.selected_setting:
             args = {
                 "path": self.selected_setting["path"],

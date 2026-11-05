@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import json
-import logging
-import os
 import socket
 import threading
-import time
 from pathlib import Path
+
 from platformdirs import user_state_path
 
 from meshdeck.connection import Session
+from meshdeck.daemon_support import SocketFanout, enrich_snapshot
 from meshdeck.model import ConnectionSpec, MeshError
 from meshdeck.storage import Store
 
@@ -36,7 +35,13 @@ class RadioDaemon:
         self.server_sock: socket.socket | None = None
         from meshdeck.shell_bridge import create_bridge
 
-        self.shell_bridge = create_bridge(self._send_shell_reply)
+        self.fanout = SocketFanout()
+        self.shell_stop = threading.Event()
+        self.shell_bridge = create_bridge(
+            self._send_shell_reply,
+            on_event=self.fanout.broadcast,
+            snapshot_provider=self._shell_snapshot,
+        )
 
     def start(self):
         self.running.set()
@@ -63,25 +68,28 @@ class RadioDaemon:
             target=self._accept_loop, daemon=True, name="daemon-accept"
         )
         accept_thread.start()
+        threading.Thread(target=self._refresh_loop, daemon=True, name="meshdeck-snapshot").start()
 
     def _send_shell_reply(self, text, to, key, reply_id):
         return self.session.call("shell_send", text=text, to=to, key=key, reply_id=reply_id)
 
+    def _shell_snapshot(self):
+        return dict(self.session.snapshot or {}, connected=bool(self.session.connected))
+
+    def _ui_snapshot(self):
+        return enrich_snapshot(self.session.snapshot, self.shell_bridge, self.session.connected)
+
+    def _refresh_loop(self):
+        while not self.shell_stop.wait(30):
+            if self.session.connected:
+                with contextlib.suppress(Exception):
+                    self.session.call("snapshot")
+                    self.fanout.broadcast({"kind": "snapshot", **self._ui_snapshot()})
+
     def _broadcast(self, event: dict):
         if self.shell_bridge.consume(event, (self.session.snapshot or {}).get("local_id")):
             return
-        msg = {"event": event}
-        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
-        with self.clients_lock:
-            dead = []
-            for client in self.clients:
-                try:
-                    client.sendall(data)
-                except (BrokenPipeError, OSError):
-                    dead.append(client)
-            for d in dead:
-                if d in self.clients:
-                    self.clients.remove(d)
+        self.fanout.broadcast(event)
 
     def _accept_loop(self):
         while self.running.is_set() and self.server_sock:
@@ -89,77 +97,69 @@ class RadioDaemon:
                 client_sock, _ = self.server_sock.accept()
             except OSError:
                 break
-
-            # Handle each client connection safely without breaking the accept loop
             try:
-                with self.clients_lock:
-                    self.clients.append(client_sock)
-                # Send current snapshot immediately
-                snap = self.session.snapshot
-                init_msg = {"event": {"kind": "snapshot", **snap}}
-                data = (json.dumps(init_msg, ensure_ascii=False) + "\n").encode("utf-8")
-                client_sock.sendall(data)
-
-                # Spawn handler for client requests
-                t = threading.Thread(target=self._client_handler, args=(client_sock,), daemon=True)
-                t.start()
-            except (BrokenPipeError, OSError):
-                with self.clients_lock:
-                    if client_sock in self.clients:
-                        self.clients.remove(client_sock)
-                with contextlib.suppress(Exception):
-                    client_sock.close()
+                if self.fanout.add(
+                    client_sock, {"event": {"kind": "snapshot", **self._ui_snapshot()}}
+                ):
+                    threading.Thread(
+                        target=self._client_handler, args=(client_sock,), daemon=True
+                    ).start()
+            except Exception:
+                self.fanout.remove(client_sock)
 
     def _client_handler(self, client_sock: socket.socket):
         buffer = b""
         while self.running.is_set():
             try:
-                chunk = client_sock.recv(4096)
+                try:
+                    chunk = client_sock.recv(4096)
+                except TimeoutError:
+                    continue
                 if not chunk:
                     break
                 buffer += chunk
+                if len(buffer) > 65536:
+                    break
                 while b"\n" in buffer:
-                    line_bytes, buffer = buffer.split(b"\n", 1)
-                    if not line_bytes.strip():
+                    line, buffer = buffer.split(b"\n", 1)
+                    if not line.strip():
                         continue
-                    line = line_bytes.decode("utf-8", errors="replace")
                     req = json.loads(line)
-                    req_id = req.get("id")
-                    op = req.get("operation")
-                    args = req.get("args", {})
-
-                    if op == "shell_status":
-                        resp = {"id": req_id, "result": self.shell_bridge.status()}
-                    elif op == "ping":
-                        resp = {"id": req_id, "result": "pong"}
-                    elif op == "snapshot":
-                        # Request fresh snapshot from radio
-                        try:
-                            fresh_snap = self.session.call("snapshot")
-                            resp = {"id": req_id, "result": fresh_snap}
-                        except Exception:
-                            resp = {"id": req_id, "result": self.session.snapshot}
-                    else:
-                        try:
-                            res = self.session.call(op, **args)
-                            resp = {"id": req_id, "result": res}
-                        except Exception as exc:
-                            resp = {"id": req_id, "error": str(exc)}
-
-                    resp_data = (json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8")
-                    client_sock.sendall(resp_data)
-            except Exception:
+                    req_id, op, args = req.get("id"), req.get("operation"), req.get("args", {})
+                    if not isinstance(args, dict):
+                        raise ValueError("Invalid RPC arguments")
+                    try:
+                        if op == "shell_status":
+                            result = self.shell_bridge.status()
+                        elif op == "shell_test_script":
+                            result = self.shell_bridge.test_script(
+                                args.get("name"), args.get("args", [])
+                            )
+                        elif op == "ping":
+                            result = "pong"
+                        elif op == "snapshot":
+                            with contextlib.suppress(Exception):
+                                if hasattr(self, "_ensure_connected"):
+                                    self._ensure_connected()
+                                self.session.call("snapshot")
+                            result = self._ui_snapshot()
+                        else:
+                            if hasattr(self, "_ensure_connected"):
+                                self._ensure_connected()
+                            result = self.session.call(op, **args)
+                        response = {"id": req_id, "result": result}
+                    except Exception as exc:
+                        response = {"id": req_id, "error": str(exc)}
+                    self.fanout.send(client_sock, response)
+            except (OSError, ValueError, TypeError, AttributeError):
                 break
-
-        with self.clients_lock:
-            if client_sock in self.clients:
-                self.clients.remove(client_sock)
-        with contextlib.suppress(Exception):
-            client_sock.close()
+        self.fanout.remove(client_sock)
 
     def stop(self):
         self.running.clear()
+        self.shell_stop.set()
         self.shell_bridge.close()
+        self.fanout.close()
         if self.server_sock:
             try:
                 self.server_sock.close()

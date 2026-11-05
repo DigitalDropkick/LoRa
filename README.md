@@ -13,6 +13,8 @@ until explicit sender enrollment and a working isolation boundary are verified.
 The bridge also supports [named local shell/Python scripts](docs/shell-bridge.md#add-your-own-scripts-and-run-words):
 manage them with `meshdeck scripts`, then send `!sh run NAME [arguments]` from the
 standard Meshtastic app or radio. Script edits take effect without a restart.
+The [Shell cockpit and telemetry guide](docs/shell-cockpit.md) covers tab **7**,
+local sandbox previews, safe host snapshots, and starter words such as `!sh .vitals`.
 
 ## Start
 
@@ -66,6 +68,7 @@ need separate testing. Bluetooth pairing is handled by the operating system.
 | --- | --- | --- |
 | Channel chat, DMs, replies, local history | Messages | `send`, `listen`, `history` |
 | Nodes, battery, signal, position, favorites | Nodes | `nodes`, `favorite`, `ignore` |
+| Authenticated RF shell, scripts, telemetry, local previews | Shell (7) | `scripts`; RF `!sh .vitals`, `!sh run NAME` |
 | Channel metadata and rename | Channels | `channels`, `channels rename` |
 | Offline position plot | Positions | `map`, `map --geojson` |
 | Telemetry, traceroute, position requests | Nodes → Activity | `telemetry`, `traceroute`, `position-request` |

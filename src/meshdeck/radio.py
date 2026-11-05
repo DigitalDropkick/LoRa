@@ -38,6 +38,7 @@ def packet_event(packet: dict) -> dict:
         "time": packet.get("rxTime") or time.time(),
         "snr": packet.get("rxSnr"),
         "rssi": packet.get("rxRssi"),
+        "pki_encrypted": packet.get("pkiEncrypted") is True,
         "request_id": decoded.get("requestId"),
         "reply_id": decoded.get("replyId"),
     }
@@ -91,8 +92,10 @@ class Radio:
         if self.iface is not None and interface is not self.iface:
             return
         try:
+            from meshdeck.radio_status import remember_signal
             from meshdeck.shell_transport import receive
 
+            remember_signal(self, packet)
             event = receive(packet, self.spec, self.iface)
             if event is None:
                 event = packet_event(packet)
@@ -111,6 +114,8 @@ class Radio:
             self.emit({"kind": "connection", "state": "connected"})
 
     def snapshot(self):
+        from meshdeck.radio_status import mqtt_proxy_state, public_identity
+
         iface = self.iface
         local_id = node_id(iface.myInfo.my_node_num, broadcast=False)
         nodes = []
@@ -136,6 +141,8 @@ class Radio:
                     "position": raw.get("position", {}),
                     "metrics": raw.get("deviceMetrics", {}),
                     "local": ident == local_id,
+                    **public_identity(user),
+                    **getattr(self, "signal_cache", {}).get(ident, {}),
                 }
             )
         channels = []
@@ -161,6 +168,7 @@ class Radio:
             "local_id": local_id,
             "demo": False,
             "connected": self.connected,
+            "mqtt_proxy": mqtt_proxy_state(self),
             "nodes": sorted(
                 nodes, key=lambda n: (not n["local"], not n["favorite"], -(n["last_heard"] or 0))
             ),
@@ -207,6 +215,7 @@ class Radio:
                 "direction": "out",
                 "status": "queued",
                 "reply_id": reply,
+                "pki_encrypted": True if getattr(packet, "pki_encrypted", False) else None,
             }
             self.emit(event)
             return event

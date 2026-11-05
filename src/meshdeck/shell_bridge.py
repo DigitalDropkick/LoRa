@@ -22,6 +22,8 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import CancelledError, Future, TimeoutError
+from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULTS = {
@@ -41,6 +43,7 @@ DEFAULTS = {
 }
 NODE = re.compile(r"![0-9a-f]{8}\Z")
 REQUEST = re.compile(r"[0-9a-f]{8}\Z")
+LOCAL_TEST_WAIT = 34
 
 
 def config_path(config_dir=None):
@@ -125,14 +128,72 @@ def chunks(text, request_id, limit=180):
     return [f"[{request_id} {i}/{len(pieces)}] {p}" for i, p in enumerate(pieces, 1)]
 
 
+def format_result(result, capture_limit=1024):
+    """The identical bounded response used by RF and local cockpit previews."""
+    raw = str(result.get("output", "")).encode("utf-8", errors="replace")
+    output = raw[:capture_limit].decode("utf-8", errors="ignore")
+    return (
+        f"{result.get('status', 'uncertain')}; exit={result.get('exit_code')}"
+        + ("; TRUNCATED" if len(raw) > capture_limit or result.get("truncated") else "")
+        + "\n"
+        + (output or "(no output)")
+    )
+
+
+def command_category(text):
+    """Reduce untrusted command text to public audit metadata; never retain arguments."""
+    if not isinstance(text, str) or len(text) > 233:
+        return "cmd"
+    text = text.lstrip()
+    if not text.startswith("!sh") or (len(text) > 3 and not text[3].isspace()):
+        return "cmd"
+    try:
+        words = shlex.split(text[3:].strip())
+    except ValueError:
+        return "cmd"
+    if not words:
+        return "cmd"
+    if words[0] in {"help", "status", "scripts", "more"}:
+        return words[0]
+    name = words[1] if words[0] == "run" and len(words) > 1 else words[0][1:]
+    if (words[0] == "run" or words[0].startswith(".")) and re.fullmatch(
+        r"[a-z][a-z0-9_-]{0,31}", name
+    ):
+        return "script:" + name
+    return "cmd"
+
+
+@dataclass
+class _LocalTest:
+    name: str
+    args: list
+    future: Future
+
+
 class ShellBridge:
-    def __init__(self, send, config_dir=None, runner=None, state_dir=None):
+    def __init__(
+        self,
+        send,
+        config_dir=None,
+        runner=None,
+        state_dir=None,
+        *,
+        on_event=None,
+        snapshot_provider=None,
+    ):
         if runner is None:
             from meshdeck import shell_runner
 
             runner = shell_runner
         self.send = send
         self.runner = runner
+        self.on_event = on_event
+        self.snapshot_provider = snapshot_provider
+        self.execution_lock = threading.Lock()
+        self.audit_lock = threading.Lock()
+        self.probe_lock = threading.Lock()
+        self.probe_result = (False, "sandbox has not been checked")
+        self.probe_checked = 0.0
         self.path = config_path(config_dir)
         self.state_dir = Path(state_dir or Path.home() / ".local/state/meshdeck/shell-bridge")
         if self.state_dir.is_symlink():
@@ -148,7 +209,15 @@ class ShellBridge:
         self.cache = OrderedDict()
         self.last_send = 0.0
         self.error = ""
-        self.audit = {"rejected": 0, "queue_full": 0, "send_failed": 0}
+        self.audit = {
+            "accepted": 0,
+            "done": 0,
+            "rejected": 0,
+            "rate_limited": 0,
+            "queue_full": 0,
+            "uncertain": 0,
+            "send_failed": 0,
+        }
         self.db = None
         self.start()
 
@@ -161,6 +230,41 @@ class ShellBridge:
         self.stop_event.set()
         if self.thread:
             self.thread.join(timeout=2)
+        while True:
+            try:
+                pending = self.queue.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(pending, _LocalTest):
+                pending.future.cancel()
+            self.queue.task_done()
+
+    def _audit(self, event, outcome, request_id=None, *, exit_code=None, chunk_count=0):
+        with self.audit_lock:
+            if outcome in self.audit:
+                self.audit[outcome] += 1
+        if self.on_event is None:
+            return
+        sender = event.get("sender")
+        sender = sender if isinstance(sender, str) and NODE.fullmatch(sender) else None
+        safe = {
+            "kind": "shell_event",
+            "timestamp": time.time(),
+            "sender": sender,
+            "request_id": request_id
+            if isinstance(request_id, str)
+            and (REQUEST.fullmatch(request_id) or request_id == "localtst")
+            else None,
+            "category": command_category(event.get("text")),
+            "outcome": outcome,
+            "exit_code": exit_code if type(exit_code) is int else None,
+            "chunk_count": max(0, min(99, chunk_count)) if type(chunk_count) is int else 0,
+        }
+        try:
+            # The daemon callback only enqueues this small fixed-schema event.
+            self.on_event(safe)
+        except Exception:
+            pass
 
     @staticmethod
     def is_command(event):
@@ -172,7 +276,7 @@ class ShellBridge:
             return False
         # Never copy arbitrary huge input or block the radio callback.
         if len(event["text"].encode("utf-8", errors="replace")) > 233:
-            self.audit["rejected"] += 1
+            self._audit(event, "rejected")
             return True
         item = dict(event)
         item["_local_id"] = local_id
@@ -180,7 +284,7 @@ class ShellBridge:
         try:
             self.queue.put_nowait(item)
         except queue.Full:
-            self.audit["queue_full"] += 1
+            self._audit(event, "queue_full")
         return True
 
     def _open(self):
@@ -214,17 +318,176 @@ class ShellBridge:
             except queue.Empty:
                 continue
             try:
-                self._process(event)
+                if isinstance(event, _LocalTest):
+                    self._local_test(event)
+                else:
+                    self._process(event)
             except Exception:
                 # Do not log exceptions carrying command text or output.
                 self.error = "request failed; any accepted execution outcome may be uncertain"
+                if isinstance(event, _LocalTest):
+                    if not event.future.done():
+                        event.future.set_exception(ValueError("Local test outcome uncertain"))
+                else:
+                    self._audit(event, "uncertain")
             finally:
                 self.queue.task_done()
         self.db.close()
         self.ledger_lock.close()
 
+    def _probe(self, *, force=False):
+        with self.probe_lock:
+            if not force and time.monotonic() - self.probe_checked < 30:
+                return self.probe_result
+            try:
+                ok, reason = self.runner.probe()
+                self.probe_result = (ok is True, str(reason)[:240])
+            except Exception:
+                self.probe_result = (False, "sandbox probe unavailable")
+            self.probe_checked = time.monotonic()
+            return self.probe_result
+
+    def _host_status(self):
+        from meshdeck import host_status
+
+        snapshot = self.snapshot_provider() if self.snapshot_provider else None
+        return host_status.collect(mesh_snapshot=snapshot)
+
     def status(self):
-        return {"error": self.error, "queue_size": self.queue.qsize(), **self.audit}
+        from meshdeck import shell_scripts
+
+        try:
+            cfg = load_config(self.path)
+        except (ValueError, OSError):
+            cfg = dict(DEFAULTS)
+        if self.execution_lock.acquire(blocking=False):
+            try:
+                ok, reason = self._probe()
+            finally:
+                self.execution_lock.release()
+        elif time.monotonic() - self.probe_checked < 30:
+            ok, reason = self.probe_result
+        else:
+            ok, reason = False, "sandbox busy; waiting for verification"
+        ledger_count = None
+        try:
+            with sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=0.2) as db:
+                ledger_count = db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+        except sqlite3.Error:
+            pass
+        try:
+            scripts = shell_scripts.discover()
+        except shell_scripts.ScriptError:
+            scripts = []
+        with self.audit_lock:
+            audit = dict(self.audit)
+        worker_ok = bool(self.thread and self.thread.is_alive() and not self.stop_event.is_set())
+        return {
+            "enabled": cfg["enabled"],
+            "execution_enabled": bool(
+                cfg["enabled"]
+                and cfg["public_key"]
+                and ok
+                and worker_ok
+                and ledger_count is not None
+                and ledger_count < cfg["max_requests"]
+            ),
+            "pinned_node": cfg["node_id"] if cfg["public_key"] else None,
+            "fingerprint_prefix": fingerprint(cfg["public_key"])[:12]
+            if cfg["public_key"]
+            else None,
+            "sandbox_ok": ok,
+            "sandbox": reason,
+            "queue_size": self.queue.qsize(),
+            "ledger_count": ledger_count,
+            "audit": audit,
+            "scripts": scripts,
+            "error": self.error,
+            **audit,
+        }
+
+    def test_script(self, name, args=None):
+        """Socket-local preview; uses the same bounded execution queue and never RF."""
+        from meshdeck import shell_scripts
+
+        # Validate the request at the local interface, but load the file in the worker.
+        if not isinstance(name, str) or not shell_scripts.NAME.fullmatch(name):
+            raise ValueError("Invalid script name")
+        args = [] if args is None else args
+        if (
+            not isinstance(args, list)
+            or len(args) > 16
+            or any(not isinstance(arg, str) or "\x00" in arg for arg in args)
+            or sum(len(arg.encode("utf-8")) for arg in args) > 1024
+        ):
+            raise ValueError("Invalid script arguments")
+        if not self.thread or not self.thread.is_alive() or self.stop_event.is_set():
+            raise ValueError("Shell worker unavailable")
+        job = _LocalTest(name, list(args), Future())
+        try:
+            self.queue.put_nowait(job)
+        except queue.Full as exc:
+            raise ValueError("Shell queue is full; try again later") from exc
+        try:
+            return job.future.result(timeout=LOCAL_TEST_WAIT)
+        except CancelledError as exc:
+            raise ValueError("Local test cancelled before execution") from exc
+        except TimeoutError as exc:
+            cancelled = job.future.cancel()
+            raise ValueError(
+                "Local test cancelled before execution"
+                if cancelled
+                else "Local test outcome uncertain; do not retry automatically"
+            ) from exc
+
+    def _local_test(self, job):
+        from meshdeck import shell_scripts
+
+        if not job.future.set_running_or_notify_cancel():
+            return
+        event = {"text": "!sh ." + job.name}
+        executing = False
+        try:
+            cfg = load_config(self.path)
+            script = shell_scripts.load(job.name, job.args)
+            with self.execution_lock:
+                ok, reason = self._probe(force=True)
+                if not ok:
+                    raise ValueError("Local test refused: " + reason)
+                telemetry = self._host_status()
+                self._audit(event, "accepted", "localtst")
+                executing = True
+                result = self.runner.run_script(
+                    script,
+                    timeout=cfg["timeout"],
+                    capture_limit=cfg["capture_limit"],
+                    host_status=telemetry,
+                )
+            response = format_result(result, cfg["capture_limit"])
+            output = str(result.get("output", "")).encode("utf-8", errors="replace")
+            output = output[: cfg["capture_limit"]].decode("utf-8", errors="ignore")
+            pages = chunks(response, "localtst")
+            self._audit(
+                event, "done", "localtst", exit_code=result.get("exit_code"), chunk_count=len(pages)
+            )
+            job.future.set_result(
+                {
+                    "output": output,
+                    "response": response,
+                    "exit_code": result.get("exit_code"),
+                    "byte_length": len(output.encode("utf-8")),
+                    "response_bytes": len(response.encode("utf-8")),
+                    "chunks": pages,
+                }
+            )
+        except (shell_scripts.ScriptError, ValueError) as exc:
+            self._audit(event, "uncertain" if executing else "rejected", "localtst")
+            job.future.set_exception(
+                ValueError("Local test outcome uncertain" if executing else str(exc))
+            )
+        except Exception:
+            self._audit(event, "uncertain", "localtst")
+            job.future.set_exception(ValueError("Local test outcome uncertain"))
 
     def _authenticate(self, event, cfg):
         if not cfg["public_key"] or event.get("pki_encrypted") is not True:
@@ -285,13 +548,14 @@ class ShellBridge:
         try:
             self.send(text, event["sender"], cfg["public_key"], event["packet_id"])
         except Exception:
-            self.audit["send_failed"] += 1
+            with self.audit_lock:
+                self.audit["send_failed"] += 1
             # No retry: API failure can mean transmission outcome is ambiguous.
 
     def _process(self, event):
         cfg = load_config(self.path)
         if not self._authenticate(event, cfg):
-            self.audit["rejected"] += 1
+            self._audit(event, "rejected")
             return
         identity = fingerprint(cfg["public_key"])
         packet = event["packet_id"]
@@ -301,6 +565,7 @@ class ShellBridge:
         if previous:
             if previous[1] == "uncertain":
                 self._state(identity, packet, "uncertain_reported")
+                self._audit(event, "uncertain", previous[0])
                 self._reply(
                     f"[{previous[0]}] outcome uncertain after restart; not rerun", event, cfg
                 )
@@ -308,6 +573,7 @@ class ShellBridge:
         count = self.db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
         if count >= cfg["max_requests"]:
             self.error = "dedup ledger full; new requests disabled (no automatic eviction)"
+            self._audit(event, "rejected")
             return
         last = self.db.execute(
             "SELECT MAX(created) FROM requests WHERE identity=?", (identity,)
@@ -324,19 +590,25 @@ class ShellBridge:
         self.db.commit()
         if last is not None and event["_arrived"] - last < cfg["rate_seconds"]:
             self._state(identity, packet, "rate_limited")
+            self._audit(event, "rate_limited", request_id)
             return
         self._expire(cfg)
         text = event["text"].lstrip()
         if not text.startswith("!sh") or (len(text) > 3 and not text[3].isspace()):
             self._state(identity, packet, "malformed")
+            self._audit(event, "rejected", request_id)
             return
         command = text[3:].strip()
         if not command or "\x00" in command:
             self._state(identity, packet, "malformed")
+            self._audit(event, "rejected", request_id)
             return
+        self._audit(event, "accepted", request_id)
+        exit_code = None
         if command == "help":
             response = (
-                "!sh COMMAND; !sh scripts; !sh run NAME [args]; !sh status; !sh more [ID]. "
+                "!sh COMMAND; !sh scripts; !sh .NAME [args] or !sh run NAME [args]; "
+                "!sh status; !sh more [ID]. "
                 "Fresh /work each time. No prompts/editors/host control sockets."
             )
         elif command == "scripts":
@@ -354,7 +626,8 @@ class ShellBridge:
             except shell_scripts.ScriptError as exc:
                 response = f"Script library unavailable: {exc}"
         elif command == "status":
-            ok, reason = self.runner.probe()
+            with self.execution_lock:
+                ok, reason = self._probe()
             uncertain = self.db.execute(
                 "SELECT COUNT(*) FROM requests WHERE state LIKE 'uncertain%'"
             ).fetchone()[0]
@@ -379,6 +652,7 @@ class ShellBridge:
                     # Durable acceptance precedes cursor advancement; duplicates never advance.
                     result["cursor"] += 1
             self._state(identity, packet, "done")
+            self._audit(event, "done", request_id, chunk_count=1)
             self._reply(response[:180], event, cfg)
             return
         elif not cfg["enabled"]:
@@ -387,44 +661,45 @@ class ShellBridge:
             from meshdeck import shell_scripts
 
             operation, payload = self.runner.run, command
-            if command.split(maxsplit=1)[0] == "run":
+            if command.split(maxsplit=1)[0] == "run" or command.startswith("."):
                 try:
                     words = shlex.split(command)
-                    if len(words) < 2:
-                        raise shell_scripts.ScriptError("Use !sh run NAME [arguments]")
-                    payload = shell_scripts.load(words[1], words[2:])
+                    if words[0].startswith("."):
+                        name, arguments = words[0][1:], words[1:]
+                    elif len(words) >= 2:
+                        name, arguments = words[1], words[2:]
+                    else:
+                        raise shell_scripts.ScriptError("Use !sh .NAME [arguments]")
+                    payload = shell_scripts.load(name, arguments)
                     operation = self.runner.run_script
                 except (shell_scripts.ScriptError, ValueError) as exc:
                     self._state(identity, packet, "done")
                     pages = chunks(f"Script refused: {exc}", request_id)
+                    self._audit(event, "rejected", request_id, chunk_count=len(pages))
                     self._reply(pages[0], event, cfg)
                     return
-            ok, reason = self.runner.probe()
-            if not ok:
-                response = "Execution disabled: " + reason
-            else:
-                self._state(identity, packet, "running")
-                try:
-                    result = operation(
-                        payload, timeout=cfg["timeout"], capture_limit=cfg["capture_limit"]
-                    )
-                except Exception:
-                    self._state(identity, packet, "uncertain")
-                    self._reply(
-                        f"[{request_id}] execution outcome uncertain; not rerun", event, cfg
-                    )
-                    return
-                output = str(result.get("output", ""))
-                # Defense in depth: runner itself must bound capture while the child runs.
-                raw = output.encode("utf-8")
-                clipped = len(raw) > cfg["capture_limit"]
-                output = raw[: cfg["capture_limit"]].decode("utf-8", errors="ignore")
-                response = (
-                    f"{result.get('status', 'uncertain')}; exit={result.get('exit_code')}"
-                    + ("; TRUNCATED" if clipped or result.get("truncated") else "")
-                    + "\n"
-                    + (output or "(no output)")
-                )
+            with self.execution_lock:
+                ok, reason = self._probe(force=True)
+                if not ok:
+                    response = "Execution disabled: " + reason
+                else:
+                    self._state(identity, packet, "running")
+                    try:
+                        result = operation(
+                            payload,
+                            timeout=cfg["timeout"],
+                            capture_limit=cfg["capture_limit"],
+                            host_status=self._host_status(),
+                        )
+                    except Exception:
+                        self._state(identity, packet, "uncertain")
+                        self._audit(event, "uncertain", request_id)
+                        self._reply(
+                            f"[{request_id}] execution outcome uncertain; not rerun", event, cfg
+                        )
+                        return
+                    exit_code = result.get("exit_code")
+                    response = format_result(result, cfg["capture_limit"])
         pages = chunks(response, request_id)
         self.cache[(identity, request_id)] = {
             "chunks": pages,
@@ -434,28 +709,54 @@ class ShellBridge:
         }
         self._expire(cfg)
         self._state(identity, packet, "done")
+        self._audit(event, "done", request_id, exit_code=exit_code, chunk_count=len(pages))
         self._reply(pages[0], event, cfg)
 
 
 class DisabledBridge:
     """Preserve exclusive prefix routing even if local setup cannot be read."""
 
+    def __init__(self, on_event=None):
+        self.on_event = on_event
+        self.audit_lock = threading.Lock()
+        self.audit = {"rejected": 0}
+
+    _audit = ShellBridge._audit
+
     def consume(self, event, local_id):
-        return ShellBridge.is_command(event)
+        if not ShellBridge.is_command(event):
+            return False
+        self._audit(event, "rejected")
+        return True
 
     def close(self):
         pass
 
     def status(self):
-        return {"error": "bridge configuration/state unavailable; execution disabled"}
+        return {
+            "error": "bridge configuration/state unavailable; execution disabled",
+            "enabled": False,
+            "execution_enabled": False,
+            "pinned_node": None,
+            "fingerprint_prefix": None,
+            "sandbox_ok": False,
+            "sandbox": "unavailable",
+            "queue_size": 0,
+            "ledger_count": None,
+            "audit": dict(self.audit),
+            "scripts": [],
+        }
+
+    def test_script(self, name, args=None):
+        raise ValueError("Shell worker unavailable")
 
 
-def create_bridge(send):
+def create_bridge(send, **kwargs):
     try:
-        return ShellBridge(send)
+        return ShellBridge(send, **kwargs)
     except Exception:
         # Invalid config must neither stop mesh reception nor expose commands to AI.
-        return DisabledBridge()
+        return DisabledBridge(on_event=kwargs.get("on_event"))
 
 
 def main(argv=None):

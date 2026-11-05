@@ -277,7 +277,10 @@ class SocketClient:
             with self.lock:
                 self.pending.pop(ident, None)
             raise MeshError("Daemon connection lost.") from exc
-        return self._wait(ident, self.spec.timeout)
+        return self._wait(
+            ident,
+            max(40, self.spec.timeout) if operation == "shell_test_script" else self.spec.timeout,
+        )
 
     def close(self, *, force=False):
         if self.closed:
@@ -329,6 +332,20 @@ class Session:
     def _event(self, event):
         from meshdeck.shell_transport import reserved
 
+        # Refresh received signal metadata before a reserved request reads its snapshot.
+        # Authentication still uses only the original firmware packet evidence.
+        if event.get("direction") == "in":
+            with self.event_lock:
+                for node in self.snapshot.get("nodes", []):
+                    if node.get("id") == event.get("sender"):
+                        stamp = event.get("rx_time") or event.get("time")
+                        if type(stamp) in (int, float) and stamp > 0:
+                            node["last_heard"] = stamp
+                        for field in ("snr", "rssi"):
+                            value = event.get(field)
+                            if type(value) in (int, float):
+                                node[field] = value
+                        break
         if reserved(event):
             # Reserved input never enters persistent chat history or other consumers.
             if self.on_event_cb:
@@ -336,6 +353,9 @@ class Session:
                     self.on_event_cb(event)
             return
         with self.event_lock:
+            if event["kind"] == "snapshot":
+                self.snapshot = {k: v for k, v in event.items() if k != "kind"}
+                self.connected = bool(event.get("connected"))
             if event["kind"] == "connection":
                 self.connected = event["state"] == "connected"
             if self.scope:
@@ -350,7 +370,13 @@ class Session:
                     pass
 
     def call(self, operation, **args):
-        if not self.client or not self.connected:
+        if not self.client or (
+            not self.connected
+            and not (
+                self.spec.kind in {"socket", "daemon"}
+                and operation in {"shell_status", "shell_test_script"}
+            )
+        ):
             raise MeshError("Connect to a radio first.")
         try:
             result = self.client.call(operation, **args)

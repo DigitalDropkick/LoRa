@@ -11,6 +11,13 @@ import pytest
 from meshdeck import shell_runner
 
 
+@pytest.fixture(autouse=True)
+def offline_host_probes(monkeypatch):
+    from meshdeck import host_status
+
+    monkeypatch.setattr(host_status, "collect", lambda mesh_snapshot=None: host_status.sanitize({}))
+
+
 @pytest.fixture(scope="module")
 def boundary():
     ready, reason = shell_runner.probe()
@@ -200,3 +207,41 @@ def test_stalled_request_reader_cannot_block_timeout(monkeypatch, tmp_path):
     )
     assert result["status"] == "timeout"
     assert time.monotonic() - started < 2
+
+
+def test_host_status_is_readonly_whitelisted_and_closes_descriptor(boundary):
+    source = """import json, os, stat
+path = '/run/host-status.json'
+with open(path) as stream:
+    data = json.load(stream)
+assert data['vitals']['cpu_temp_c'] == 53
+assert data['services']['meshdeck'] == 'active'
+assert 'credentials' not in data and 'secret' not in data['vitals']
+assert stat.S_IMODE(os.stat(path).st_mode) == 0o400
+try:
+    open(path, 'w')
+except OSError:
+    pass
+else:
+    raise AssertionError('telemetry writable')
+assert not os.path.exists('/run/systemd/private')
+assert not os.path.exists('/home/ddropkick')
+assert not os.path.exists('/sys')
+for fd in range(3, 64):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    raise AssertionError('telemetry descriptor leaked')
+print('safe read-only telemetry')
+"""
+    result = shell_runner.run_script(
+        {"name": "telemetry", "language": "python", "source": source, "args": []},
+        host_status={
+            "credentials": "SYNTHETIC",
+            "vitals": {"cpu_temp_c": 53, "secret": "SYNTHETIC"},
+            "services": {"meshdeck": "active"},
+        },
+    )
+    assert result["status"] == "completed" and result["exit_code"] == 0, result
+    assert result["output"] == "safe read-only telemetry\n"

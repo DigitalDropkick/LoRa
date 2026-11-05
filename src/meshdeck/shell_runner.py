@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import fcntl
+import importlib.util
 import json
 import math
 import os
@@ -61,7 +62,9 @@ def _available() -> tuple[bool, str]:
     return True, "available"
 
 
-def sandbox_argv(command: str | None, *, script: dict | None = None, script_fd=None) -> list[str]:
+def sandbox_argv(
+    command: str | None, *, script: dict | None = None, script_fd=None, status_fd=None
+) -> list[str]:
     """Explicit allowlist mounts; host homes, configs, devices and sockets stay hidden."""
     argv = [
         str(BWRAP),
@@ -122,6 +125,8 @@ def sandbox_argv(command: str | None, *, script: dict | None = None, script_fd=N
         "--dir",
         "/run",
     ]
+    if status_fd is not None:
+        argv += ["--perms", "0400", "--ro-bind-data", str(status_fd), "/run/host-status.json"]
     if script is not None:
         suffix = "sh" if script["language"] == "sh" else "py"
         script_path = f"/commands/{script['name']}.{suffix}"
@@ -179,10 +184,9 @@ def _validated_script(script: dict) -> dict:
     return {"name": name, "language": language, "source": source, "args": list(args)}
 
 
-def _script_memfd(script: dict) -> int:
-    fd = os.memfd_create("meshdeck-script", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+def _sealed_memfd(name: str, data: bytes) -> int:
+    fd = os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
-        data = script["source"].encode("utf-8")
         while data:
             data = data[os.write(fd, data) :]
         os.lseek(fd, 0, os.SEEK_SET)
@@ -196,6 +200,30 @@ def _script_memfd(script: dict) -> int:
     except BaseException:
         os.close(fd)
         raise
+
+
+def _script_memfd(script: dict) -> int:
+    return _sealed_memfd("meshdeck-script", script["source"].encode("utf-8"))
+
+
+def _status_module():
+    # The transient worker executes this file with python -I, outside package import
+    # paths. Load only the sibling trusted module, never caller-selected code or paths.
+    if __package__:
+        from meshdeck import host_status
+
+        return host_status
+    name = "meshdeck_host_status"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name("host_status.py")
+        )
+        if spec is None or spec.loader is None:
+            raise RuntimeError("host telemetry validator unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
 
 
 def _verify_cgroup() -> None:
@@ -230,6 +258,7 @@ def _worker() -> None:
     command = request.get("command")
     script = _validated_script(request["script"]) if "script" in request else None
     timeout = request["timeout"]
+    status_data = _status_module().encode(request.get("host_status"))
     if script is None and (
         not isinstance(command, str)
         or not command
@@ -255,9 +284,15 @@ def _worker() -> None:
     if null > 2:
         os.close(null)
     script_fd = _script_memfd(script) if script is not None else None
+    status_fd = _sealed_memfd("meshdeck-host-status", status_data)
     try:
-        os.execve(str(BWRAP), sandbox_argv(command, script=script, script_fd=script_fd), SAFE_ENV)
+        os.execve(
+            str(BWRAP),
+            sandbox_argv(command, script=script, script_fd=script_fd, status_fd=status_fd),
+            SAFE_ENV,
+        )
     finally:
+        os.close(status_fd)
         if script_fd is not None:
             os.close(script_fd)
 
@@ -283,7 +318,7 @@ def _kill_worker(unit: str) -> None:
             pass  # RuntimeMaxSec + KillMode=control-group remain independently enforced.
 
 
-def run(command: str, timeout: float = 15, capture_limit: int = 1024) -> dict:
+def run(command: str, timeout: float = 15, capture_limit: int = 1024, *, host_status=None) -> dict:
     """Run one literal shell command; returned output is at most capture_limit bytes."""
     if (
         not isinstance(command, str)
@@ -292,23 +327,25 @@ def run(command: str, timeout: float = 15, capture_limit: int = 1024) -> dict:
         or len(command.encode()) > 2048
     ):
         return _failed("invalid command")
-    return _run_request({"command": command}, timeout, capture_limit)
+    return _run_request({"command": command}, timeout, capture_limit, host_status)
 
 
-def run_script(script: dict, timeout: float = 15, capture_limit: int = 1024) -> dict:
+def run_script(
+    script: dict, timeout: float = 15, capture_limit: int = 1024, *, host_status=None
+) -> dict:
     """Execute one locally loaded script with literal arguments inside the existing boundary."""
     try:
         script = _validated_script(script)
     except (ValueError, UnicodeError):
         return _failed("invalid script")
-    return _run_request({"script": script}, timeout, capture_limit)
+    return _run_request({"script": script}, timeout, capture_limit, host_status)
 
 
 def _failed(message):
     return {"output": message, "exit_code": None, "status": "failed", "truncated": False}
 
 
-def _run_request(request: dict, timeout: float, capture_limit: int) -> dict:
+def _run_request(request: dict, timeout: float, capture_limit: int, host_status=None) -> dict:
     result = {"output": "", "exit_code": None, "status": "unavailable", "truncated": False}
     available, reason = _available()
     if not available:
@@ -320,7 +357,15 @@ def _run_request(request: dict, timeout: float, capture_limit: int) -> dict:
         or not 0 < capture_limit <= 1024
     ):
         return {**result, "output": "invalid worker limits", "status": "failed"}
-    encoded = json.dumps({**request, "timeout": timeout}, ensure_ascii=False).encode() + b"\n"
+    status_module = _status_module()
+    snapshot = status_module.collect() if host_status is None else host_status
+    safe_status = json.loads(status_module.encode(snapshot))
+    encoded = (
+        json.dumps(
+            {**request, "timeout": timeout, "host_status": safe_status}, ensure_ascii=False
+        ).encode()
+        + b"\n"
+    )
     if len(encoded) > REQUEST_MAX:
         return _failed("worker request too large")
     unit = f"meshdeck-shell-{uuid.uuid4().hex}.service"
@@ -432,6 +477,7 @@ def probe() -> tuple[bool, str]:
         'test "$(hostname)" = meshdeck-worker && '
         "grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status && printf sandbox-ready",
         timeout=5,
+        host_status={},  # Boundary health probes must not perform WAN or service probes.
     )
     if (
         result["status"] == "completed"

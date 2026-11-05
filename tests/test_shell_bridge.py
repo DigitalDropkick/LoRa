@@ -48,6 +48,7 @@ def bridge(tmp_path):
     }
     send = Mock()
     result = ShellBridge(send, tmp_path / "config", runner, tmp_path / "state")
+    result._host_status = lambda: {"mesh": {"connected": False}}
     # Remove the actual sleep only: assertions still verify production interval settings.
     result._reply = lambda text, e, c: send(text, e["sender"], c["public_key"], e["packet_id"])
     yield result
@@ -67,7 +68,9 @@ def next_request(bridge):
 
 def test_authenticated_execution_and_reply_route(bridge):
     deliver(bridge, event())
-    bridge.runner.run.assert_called_once_with("hostname", timeout=15, capture_limit=1024)
+    bridge.runner.run.assert_called_once_with(
+        "hostname", timeout=15, capture_limit=1024, host_status={"mesh": {"connected": False}}
+    )
     text, to, key, reply = bridge.send.call_args.args
     assert "completed; exit=0" in text and "ser3d" in text
     assert (to, key, reply) == ("!bd63d91c", KEY, 1)
@@ -317,7 +320,9 @@ def test_script_dispatch_literal_arguments_dedup_and_pagination(bridge, monkeypa
     request = event(text='!sh run hello "a; $(touch /work/unexpected)"')
     deliver(bridge, request)
     loader.assert_called_once_with("hello", source["args"])
-    bridge.runner.run_script.assert_called_once_with(source, timeout=15, capture_limit=1024)
+    bridge.runner.run_script.assert_called_once_with(
+        source, timeout=15, capture_limit=1024, host_status={"mesh": {"connected": False}}
+    )
     bridge.runner.run.assert_not_called()
     deliver(bridge, request)
     next_request(bridge)
@@ -355,3 +360,185 @@ def test_script_listing_is_bounded_and_does_not_execute(bridge, monkeypatch):
     assert all(len(page.encode()) <= 180 for page in pages)
     bridge.runner.run.assert_not_called()
     bridge.runner.run_script.assert_not_called()
+
+
+@pytest.mark.parametrize("word", ["vitals", "pwr", "net", "mesh", "svcs"])
+def test_shorthand_and_run_share_validated_loader(bridge, monkeypatch, word):
+    from meshdeck import shell_scripts
+
+    source = {"name": word, "language": "python", "source": "print('test')", "args": []}
+    loader = Mock(return_value=source)
+    monkeypatch.setattr(shell_scripts, "load", loader)
+    bridge.runner.run_script.return_value = {
+        "output": "x" * 144 + "\n",
+        "status": "completed",
+        "exit_code": 0,
+    }
+    deliver(bridge, event(text="!sh ." + word))
+    assert len(next(iter(bridge.cache.values()))["chunks"]) == 1
+    next_request(bridge)
+    deliver(bridge, event(packet=2, text="!sh run " + word))
+    assert loader.call_count == bridge.runner.run_script.call_count == 2
+    assert loader.call_args.args == (word, [])
+    assert all(len(call.args[0].encode()) <= 180 for call in bridge.send.call_args_list)
+
+
+def test_audit_stream_is_sanitized(bridge):
+    events = []
+    bridge.on_event = events.append
+    bridge.runner.run.return_value["output"] = "PRIVATE_OUTPUT"
+    deliver(bridge, event(text="!sh printf PRIVATE_COMMAND"))
+    next_request(bridge)
+    deliver(bridge, event(packet=2, text="!sh .../PRIVATE_NAME", public_key=OTHER))
+    assert [item["outcome"] for item in events] == ["accepted", "done", "rejected"]
+    assert events[0]["category"] == events[1]["category"] == events[2]["category"] == "cmd"
+    assert events[1]["exit_code"] == 0 and events[1]["chunk_count"] == 1
+    serialized = json.dumps(events)
+    assert "PRIVATE_" not in serialized and KEY not in serialized and OTHER not in serialized
+    assert all(
+        set(item)
+        == {
+            "kind",
+            "timestamp",
+            "sender",
+            "request_id",
+            "category",
+            "outcome",
+            "exit_code",
+            "chunk_count",
+        }
+        for item in events
+    )
+
+
+def test_audit_bad_sender_and_rate_limit(bridge):
+    events = []
+    bridge.on_event = events.append
+    deliver(bridge, event(sender="!bad PRIVATE_ID"))
+    assert events[-1]["sender"] is None and events[-1]["outcome"] == "rejected"
+    deliver(bridge, event(packet=2, text="!sh help"))
+    deliver(bridge, event(packet=3, text="!sh help"))
+    assert events[-1]["outcome"] == "rate_limited"
+    assert bridge.audit["rate_limited"] == 1
+
+
+def test_status_readonly_snapshot_is_bounded_and_probe_cached(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+
+    monkeypatch.setattr(
+        shell_scripts, "discover", lambda: [{"name": "vitals", "language": "python"}]
+    )
+    deliver(bridge, event())
+    first = bridge.status()
+    second = bridge.status()
+    assert first["execution_enabled"] is True and second["sandbox_ok"] is True
+    assert first["pinned_node"] == "!bd63d91c"
+    assert first["fingerprint_prefix"] == fingerprint(KEY)[:12]
+    assert first["ledger_count"] == 1 and first["scripts"][0]["name"] == "vitals"
+    assert bridge.runner.probe.call_count == 1
+    assert KEY not in json.dumps(first) and fingerprint(KEY) not in json.dumps(first)
+
+
+def test_local_preview_uses_same_queue_without_rf_or_enrollment(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+    from meshdeck.shell_bridge import format_result
+
+    save_config(bridge.path, dict(DEFAULTS))
+    source = {"name": "vitals", "language": "python", "source": "print('safe')", "args": []}
+    monkeypatch.setattr(shell_scripts, "load", lambda name, args: source)
+    result = {"output": "UP:1h\n", "exit_code": 0, "status": "completed", "truncated": False}
+    bridge.runner.run_script.return_value = result
+    events = []
+    bridge.on_event = events.append
+    preview = bridge.test_script("vitals")
+    assert preview["output"] == "UP:1h\n" and preview["exit_code"] == 0
+    assert preview["byte_length"] == len(preview["output"].encode())
+    assert preview["response"] == format_result(result)
+    assert preview["chunks"] == chunks(preview["response"], "localtst")
+    bridge.send.assert_not_called()
+    assert [item["outcome"] for item in events] == ["accepted", "done"]
+    assert all(item["category"] == "script:vitals" for item in events)
+    assert "UP:1h" not in json.dumps(events)
+    assert bridge.status()["ledger_count"] == 0
+
+
+def test_local_and_rf_commands_never_execute_concurrently(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+
+    gate, entered = threading.Event(), threading.Event()
+    order = []
+
+    def slow(*args, **kwargs):
+        order.append("rf_started")
+        entered.set()
+        assert gate.wait(2)
+        order.append("rf_finished")
+        return {"output": "", "exit_code": 0, "status": "completed"}
+
+    bridge.runner.run.side_effect = slow
+    bridge.runner.run_script.side_effect = lambda *a, **kw: (
+        order.append("local") or {"output": "", "exit_code": 0, "status": "completed"}
+    )
+    monkeypatch.setattr(shell_scripts, "load", lambda name, args: {"name": name})
+    bridge.consume(event(), "!cba00f77")
+    assert entered.wait(1)
+    previews = []
+    test = threading.Thread(target=lambda: previews.append(bridge.test_script("vitals")))
+    test.start()
+    time.sleep(0.05)
+    assert order == ["rf_started"]
+    gate.set()
+    test.join(2)
+    assert not test.is_alive() and previews
+    assert order == ["rf_started", "rf_finished", "local"]
+
+
+def test_local_test_rejects_invalid_name_and_missing_sandbox(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+
+    with pytest.raises(ValueError, match="name"):
+        bridge.test_script("../secret")
+    monkeypatch.setattr(shell_scripts, "load", lambda name, args: {"name": name})
+    bridge.runner.probe.return_value = (False, "sandbox unavailable")
+    with pytest.raises(ValueError, match="refused"):
+        bridge.test_script("vitals")
+    bridge.runner.run_script.assert_not_called()
+    bridge.send.assert_not_called()
+
+
+def test_timed_out_queued_local_test_never_runs_later(bridge, monkeypatch):
+    from meshdeck import shell_bridge, shell_scripts
+
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        gate.wait(2)
+        return {"output": "", "exit_code": 0, "status": "completed"}
+
+    bridge.runner.run.side_effect = slow
+    loader = Mock(return_value={"name": "vitals"})
+    monkeypatch.setattr(shell_scripts, "load", loader)
+    monkeypatch.setattr(shell_bridge, "LOCAL_TEST_WAIT", 0.03)
+    bridge.consume(event(), "!cba00f77")
+    assert entered.wait(1)
+    try:
+        with pytest.raises(ValueError, match="cancelled before"):
+            bridge.test_script("vitals")
+    finally:
+        gate.set()
+        bridge.queue.join()
+    loader.assert_not_called()
+    bridge.runner.run_script.assert_not_called()
+
+
+def test_disabled_fallback_keeps_sanitized_audit(monkeypatch):
+    from meshdeck import shell_bridge
+
+    monkeypatch.setattr(ShellBridge, "__init__", Mock(side_effect=ValueError("private config")))
+    events = []
+    fallback = shell_bridge.create_bridge(Mock(), on_event=events.append)
+    assert fallback.consume(event(text="!sh cat private-file"), "!cba00f77")
+    assert events[0]["outcome"] == "rejected"
+    assert "private" not in json.dumps(events)
+    assert fallback.status()["audit"]["rejected"] == 1

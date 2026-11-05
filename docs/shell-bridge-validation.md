@@ -144,3 +144,66 @@ mounted. Existing literal shell commands and security gates are retained.
 Ready RF examples: `!sh scripts` and `!sh run hello Addam`. Actual RF script
 receipt/response still requires the portable-radio test; no synthetic request
 was injected into the live bridge. Later script edits need no daemon restart.
+
+## Shell cockpit, safe telemetry, and starter pack (2026-11-05)
+
+Implemented the Shell tab and local RPCs in the existing daemon/cockpit, with
+sanitized audit events, named-script shorthand, read-only host telemetry, node
+radar/filter/quick-DM, and message metadata/history/unread improvements. See the
+[operator guide](shell-cockpit.md) for use, telemetry semantics and rollback.
+
+- Full repository suite: **155 passed in 36.75 seconds**. This includes
+  authenticated shorthand/normal script dispatch, sanitized audit/RPC behavior,
+  local queue bounds, telemetry whitelist/cache/probe limits, real local sandbox
+  read-only injection and descriptor closure, byte/chunk bounds, preserved
+  history, stalled IPC clients and UI actions. Existing auth/replay/dedup,
+  timeout/escaped-descendant cleanup and output-flood tests remained passing.
+- An additional live cockpit check exposed a Textual focus race: switching from
+  a focused Nodes table could immediately switch back to that hidden pane.
+  Fixed by releasing old pane focus before tab activation. Strengthened the
+  regression test; all **4 cockpit tests passed in 8.39 seconds** afterward.
+  No further full-suite rerun was needed for this focused UI correction.
+- Ruff passed for the new modules, updated bridge/runner/daemon/radio/UI/storage,
+  tests and installer. `git diff --check` and `uv build --wheel --offline` passed.
+  Full-repository lint/format remains blocked by six pre-existing lint issues
+  (three in cli.py, three in connection.py), verified against the previous
+  commit. No dependencies were upgraded. A direct no-isolation build attempt
+  lacked Hatchling; the repository's offline isolated build succeeded.
+- On ser3d, backed up source/docs/service and SQLite history under
+  `~/mesh-bridge-backups/cockpit-20261105-174002`. Checked source hashes before
+  installing, and verified no accepted/running jobs. Applied the daemon changes
+  to a staging copy while comparing ASTs of the existing agent, ping and
+  reconnect handlers. The merge helper is idempotent. Local MQTT/agent code and
+  credentials were not copied into the GitHub checkout.
+- Installed 13 source modules and the five mode-0600 starters. Existing
+  `hello.sh`, enrollment configuration and service definition hashes remained
+  identical. `mesh scripts check` passed for hello, mesh, net, pwr, svcs, vitals.
+- One controlled service restart succeeded. Inspection-time MainPID **451386**,
+  sole visible serial owner **451389**, node **!cba00f77** connected, MQTT proxy
+  connected, IPC ping `pong`, no bridge error, queue empty. Socket status reports
+  `execution_enabled=true`, `sandbox_ok=true`, six scripts and unchanged pin
+  fingerprint prefix `76d2192dbcb5`; the full pin comparison marks one node PINNED.
+- Ran the **installed Textual cockpit against the actual daemon socket** with a
+  temporary local UI history store. Key 7 opened Shell; selecting each starter
+  and pressing Enter executed it through `shell_test_script` in the real sandbox.
+  Every result had exit 0 and exactly one labeled LoRa preview chunk. Output
+  lengths: vitals **71 B**, pwr **33 B**, net **63 B**, mesh **65 B**, svcs **55 B**.
+  Local output stayed out of the audit/Activity stream. No RF send was requested.
+- On the actual target, a harmless boundary script verified mode **0400**, write
+  denial, snapshot size below 8 KiB, no host home/systemd sockets/radio device/sysfs,
+  only loopback in its network namespace, `NoNewPrivs: 1`, and no inherited file
+  descriptors above stderr. The staging telemetry snapshot was **1207 B**.
+
+Target dependency observations remain Python 3.12, MeshDeck 0.3.0,
+Meshtastic 2.7.11, Textual 8.2.8, protobuf 7.36.2, pypubsub 4.0.7,
+pyserial 3.5, paho-mqtt 2.1.0, and bubblewrap 0.9.0-1ubuntu0.3.
+
+Limits: power currently reports UNKNOWN because usable UPS measurements are not
+exposed. Tailscale UP is interface/IP presence; WAN checks one TCP destination;
+MQTT checks a listener. DDM1 RSSI can remain unknown until a packet exposing it
+is observed. These are operational observations, not end-to-end service proofs.
+Live OpenClaw/ping RF exchanges and a portable DDM1 shell request/response are
+still **pending physical RF validation**. Source preservation and synthetic
+routing tests do not establish live agent or RF delivery. Send a separate DM
+`!sh .vitals` to Rook Radio `!cba00f77` from the paired portable app with its
+internet disabled to start that test.

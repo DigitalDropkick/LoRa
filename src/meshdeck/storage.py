@@ -55,6 +55,11 @@ class Store:
                 PRIMARY KEY(scope, packet_id)
             );
             CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, spec TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS message_metadata (
+                scope TEXT NOT NULL, packet_id INTEGER NOT NULL, sender TEXT NOT NULL,
+                pki_encrypted INTEGER, snr REAL, rssi REAL,
+                PRIMARY KEY(scope, packet_id, sender)
+            );
         """)
 
     def record(self, scope: str, event: dict) -> None:
@@ -84,7 +89,9 @@ class Store:
                     if ack:
                         status = ack["status"]
                 self.db.execute(
-                    "INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO messages "
+                    "(scope,packet_id,sender,target,channel,text,direction,status,time,reply_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         scope,
                         event["packet_id"],
@@ -98,19 +105,34 @@ class Store:
                         event.get("reply_id"),
                     ),
                 )
+                self.db.execute(
+                    "INSERT OR IGNORE INTO message_metadata VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        scope,
+                        event["packet_id"],
+                        event["sender"],
+                        event.get("pki_encrypted"),
+                        event.get("snr"),
+                        event.get("rssi"),
+                    ),
+                )
 
     def history(
         self, scope: str, *, channel: int | None = None, peer: str | None = None, limit: int = 200
     ) -> list[dict]:
-        sql = "SELECT * FROM messages WHERE scope=?"
+        sql = (
+            "SELECT m.*, meta.pki_encrypted, meta.snr, meta.rssi FROM messages m "
+            "LEFT JOIN message_metadata meta ON m.scope=meta.scope "
+            "AND m.packet_id=meta.packet_id AND m.sender=meta.sender WHERE m.scope=?"
+        )
         args: list = [scope]
         if peer:
-            sql += " AND target != ? AND (sender=? OR target=?)"
+            sql += " AND m.target != ? AND (m.sender=? OR m.target=?)"
             args.extend([BROADCAST, peer, peer])
         elif channel is not None:
-            sql += " AND channel=? AND target=?"
+            sql += " AND m.channel=? AND m.target=?"
             args.extend([channel, BROADCAST])
-        sql += " ORDER BY time DESC, rowid DESC LIMIT ?"
+        sql += " ORDER BY m.time DESC, m.rowid DESC LIMIT ?"
         args.append(max(1, min(limit, 10000)))
         with self.lock:
             self.expire_unconfirmed(scope)

@@ -60,6 +60,8 @@ def receive(packet, spec, iface):
         target=f"!{raw.to:08x}",
         packet_id=raw.id,
         rx_time=raw.rx_time,
+        snr=packet.get("rxSnr"),
+        rssi=packet.get("rxRssi"),
         pki_encrypted=raw.pki_encrypted,
         public_key=base64.b64encode(raw.public_key).decode("ascii"),
         via_mqtt=raw.via_mqtt,
