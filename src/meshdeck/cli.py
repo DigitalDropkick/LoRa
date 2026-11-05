@@ -40,6 +40,17 @@ def parser() -> argparse.ArgumentParser:
     daemon_p = sub.add_parser("daemon", help="Run 24/7 radio background service with IPC socket")
     daemon_p.add_argument("--listen", dest="listen_socket", type=Path, help="Custom socket path to listen on")
     sub.add_parser("devices", help="List USB serial ports without opening them")
+    scripts = sub.add_parser(
+        "scripts", help="Manage local scripts for authenticated radio commands"
+    )
+    scripts.add_argument("--directory", type=Path, help="Alternate local script library")
+    actions = scripts.add_subparsers(dest="script_action", required=True)
+    actions.add_parser("list", help="List available run words without opening the radio")
+    new_script = actions.add_parser("new", help="Create a script template; never overwrite")
+    new_script.add_argument("name")
+    new_script.add_argument("--language", choices=["sh", "python"], default="sh")
+    check_script = actions.add_parser("check", help="Validate scripts without executing them")
+    check_script.add_argument("name", nargs="?")
     sub.add_parser("info", help="Read connected radio identity and firmware")
     nodes = sub.add_parser("nodes", help="Read node list, signal and device metrics")
     nodes.add_argument("--search", default="")
@@ -200,6 +211,16 @@ def confirmed(args):
 def execute(args, store, output=emit) -> int:
     out = lambda value: output(value, as_json=args.json)  # noqa: E731
     command = args.command or "ui"
+    if command == "scripts":
+        from meshdeck.shell_scripts import main as scripts_main
+
+        options = ["--directory", str(args.directory)] if args.directory else []
+        options.append(args.script_action)
+        if args.script_action == "new":
+            options.extend([args.name, "--language", args.language])
+        elif args.script_action == "check" and args.name:
+            options.append(args.name)
+        return scripts_main(options, as_json=args.json)
     if command == "daemon":
         radio_spec = connection_spec(args, store, default_to_socket=False)
         if not radio_spec:

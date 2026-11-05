@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -97,3 +98,105 @@ def test_shell_state_is_fresh_and_host_systemd_unavailable(boundary):
     assert first["exit_code"] == 0
     assert second["output"].startswith("/work\n")
     assert second["exit_code"] != 0
+
+
+def test_named_shell_arguments_are_literal(boundary):
+    arguments = ["hello world", "$(touch /work/injected)", "; printf bad", "'quoted'", "é"]
+    result = shell_runner.run_script(
+        {
+            "name": "say",
+            "language": "sh",
+            "args": arguments,
+            "source": 'printf "%s\\n" "$@"; test ! -e /work/injected',
+        }
+    )
+    assert result["status"] == "completed" and result["exit_code"] == 0
+    assert result["output"] == "\n".join(arguments) + "\n"
+
+
+def test_named_python_is_readonly_selected_only_and_closes_script_fd(boundary):
+    source = """import os, sys
+assert sys.flags.isolated == 1
+assert os.listdir('/commands') == ['verify.py']
+assert not os.path.exists('/home/astro')
+assert not os.path.exists('/home/ddropkick')
+assert sys.argv[1:] == ['$(false)', 'two words']
+try:
+    open(__file__, 'a')
+except OSError:
+    pass
+else:
+    raise AssertionError('script writable')
+for fd in range(3, 64):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    raise AssertionError('inherited descriptor')
+print('isolated named script')
+"""
+    result = shell_runner.run_script(
+        {
+            "name": "verify",
+            "language": "python",
+            "source": source,
+            "args": ["$(false)", "two words"],
+        }
+    )
+    assert result["status"] == "completed" and result["exit_code"] == 0
+    assert result["output"] == "isolated named script\n"
+
+
+def test_invalid_named_scripts_do_not_launch(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("invalid script started a subprocess")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    script = {"name": "hello", "language": "sh", "source": "echo hello", "args": []}
+    for change in (
+        {"name": "../../secret"},
+        {"language": "bash -c"},
+        {"source": "x" * 32769},
+        {"source": "\x00"},
+        {"args": ["x"] * 17},
+        {"args": ["é" * 513]},
+        {"args": ["\x00"]},
+        {"args": "eval me"},
+    ):
+        assert shell_runner.run_script(script | change)["status"] == "failed"
+
+
+def test_large_script_transport_is_bounded_and_works(boundary):
+    source = "#" + "x" * 32700 + "\nprintf large-script-ok\n"
+    result = shell_runner.run_script(
+        {
+            "name": "large",
+            "language": "sh",
+            "source": source,
+            "args": [],
+        }
+    )
+    assert result["exit_code"] == 0 and result["output"] == "large-script-ok"
+
+
+def test_stalled_request_reader_cannot_block_timeout(monkeypatch, tmp_path):
+    # A harmless stand-in for systemd-run accepts no stdin. A request larger than
+    # its pipe capacity must still hit the deadline, before any script executes.
+    stub = tmp_path / "stalled-manager"
+    stub.write_text("#!/usr/bin/python3\nimport time\ntime.sleep(20)\n")
+    stub.chmod(0o700)
+    monkeypatch.setattr(shell_runner, "SYSTEMD_RUN", str(stub))
+    monkeypatch.setattr(shell_runner, "_available", lambda: (True, "test stub"))
+    monkeypatch.setattr(shell_runner, "_kill_worker", lambda unit: None)
+    started = time.monotonic()
+    result = shell_runner.run_script(
+        {
+            "name": "large",
+            "language": "sh",
+            "source": "#" + "x" * 32700,
+            "args": [],
+        },
+        timeout=0.3,
+    )
+    assert result["status"] == "timeout"
+    assert time.monotonic() - started < 2

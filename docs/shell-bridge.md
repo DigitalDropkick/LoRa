@@ -128,7 +128,8 @@ Send these as **five separate direct messages** to Rook Radio `!cba00f77`:
 !sh id
 ```
 
-Also available: `!sh help`, `!sh status`, `!sh more`, `!sh more REQUEST_ID`.
+Also available: `!sh help`, `!sh status`, `!sh scripts`, `!sh run NAME [arguments]`,
+`!sh more`, and `!sh more REQUEST_ID`.
 Use lowercase `!sh`. Each shell starts fresh in `/work`: cwd, variables and files
 do not survive. stdin is closed; interactive programs, password prompts, editors
 and sudo are unsupported. stdout and stderr are merged in actual arrival order;
@@ -168,6 +169,96 @@ Output cache is lost on restart. This is duplicate suppression, **not cryptograp
 replay protection or exactly-once execution**: an old valid ciphertext never
 previously seen can still be accepted. Local rx_time is an arrival timestamp.
 See [the source audit](shell-bridge-security.md) for the precise trust boundary.
+
+## Add your own scripts and run words
+
+This is a built-in MeshDeck feature in the existing LoRa package. On ser3d the
+installed launcher is `~/.local/bin/mesh`; standard installations use `meshdeck`.
+No second bridge, radio connection or custom sending application is introduced.
+
+A harmless `hello` script is installed. Send separate DMs to Rook:
+
+```text
+!sh scripts
+!sh run hello Addam
+```
+
+To create a new run word **locally on ser3d**:
+
+```sh
+~/.local/bin/mesh scripts new health
+nano ~/.local/share/meshdeck/scripts/health.sh
+~/.local/bin/mesh scripts check health
+```
+
+Replace the template contents with the actions you want. For example:
+
+```sh
+#!/bin/sh
+set -eu
+printf '%s\n' 'Kernel uptime:'
+uptime
+```
+
+Then send `!sh run health`. Add or edit scripts whenever you like: the next request
+reads the new contents, with no restart or re-enrollment. An in-flight request uses
+its already selected source snapshot. Create a Python template with:
+
+```sh
+~/.local/bin/mesh scripts new report --language python
+~/.local/bin/mesh scripts check report
+~/.local/bin/mesh scripts list
+```
+
+You can also drop a standalone `NAME.sh` or `NAME.py` into
+`/home/ddropkick/.local/share/meshdeck/scripts/`. The filename without its extension
+is the run word; it starts with a lowercase letter and contains at most 32
+lowercase letters, digits, underscores or hyphens. The folder and files must belong
+to ddropkick and must not be writable by group/others; use directory mode 0700 and
+file mode 0600. Scripts do not need executable permission. Symlinks, hardlinks,
+nonregular files, ambiguous `.sh`/`.py` names and invalid UTF-8 are refused. Keep
+only the script library here: at most 64 directory entries, 32 KiB per script.
+`new` never overwrites an existing script; `check` checks safety and syntax without
+executing its contents. `meshdeck --json scripts list` supports local tooling.
+The optional `scripts --directory DIR ...` flag manages an alternate local folder;
+RF requests always use the default folder above.
+
+Arguments are parsed using shell-style quoting and forwarded as literal values:
+
+```text
+!sh run hello "hello there" "a; $(false)"
+```
+
+A shell script receives `$1`, `$2`, etc.; Python receives `sys.argv[1:]`.
+Arguments do not undergo shell expansion. At most 16 arguments and 1024 argument
+bytes are allowed, still subject to the much smaller RF message limit. Ordinary
+`!sh COMMAND` retains its original literal shell syntax. `scripts` and `run` are
+reserved bridge words; use `!sh run NAME`, not just `!sh NAME`, for the library.
+
+Only the selected script's bounded source is copied through the private worker
+pipe, sealed, and mounted read-only at `/commands/NAME.sh` or `.py`. The host script
+folder, other scripts and host home directories are **not** mounted. Scripts run
+under `/bin/sh` or isolated `python3 -I` in fresh `/work`; Python standard-library
+modules are available, sibling imports/data and host-installed virtualenv packages
+are not. Commands cannot edit the source library, enrollment or ledger remotely.
+The existing authentication, duplicate suppression, timeout, output capture,
+packet pacing and `!sh more` pagination also apply to scripts.
+
+This gives you reusable local code and short run words within the existing sandbox.
+A future action needing host files, network access, service control or privileges
+requires a separately reviewed capability/helper for that action; placing a script
+in this folder does not grant those privileges. Do not embed credentials or customer
+data in scripts: script source and printed output are intentionally available to
+the authorized radio user. Your personal library is not automatically committed
+or published to GitHub; only the feature and templates are part of this repository.
+
+The script-feature deployment backup is
+`~/mesh-bridge-backups/scripts-20261105-170751`. To roll back just this feature,
+first disable remote execution, restore `cli.py`, `shell_bridge.py` and
+`shell_runner.py` from that backup's `src/meshdeck/` into `~/LoRa/src/meshdeck/`,
+then restart `meshdeck.service` and re-enable after checking status. Keep the
+current enrollment and request ledger. The new library module and personal script
+files may remain inert. Review any later edits before restoring a backup.
 
 ## Status, stop, rollback, repeat installation
 

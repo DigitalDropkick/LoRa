@@ -10,6 +10,9 @@ For authenticated, literal shell commands over radio DMs, see the
 [firmware security audit](docs/shell-bridge-security.md), and
 [validation record](docs/shell-bridge-validation.md). Execution defaults to disabled
 until explicit sender enrollment and a working isolation boundary are verified.
+The bridge also supports [named local shell/Python scripts](docs/shell-bridge.md#add-your-own-scripts-and-run-words):
+manage them with `meshdeck scripts`, then send `!sh run NAME [arguments]` from the
+standard Meshtastic app or radio. Script edits take effect without a restart.
 
 ## Start
 

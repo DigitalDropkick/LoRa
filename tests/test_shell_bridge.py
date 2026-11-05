@@ -295,3 +295,63 @@ def test_setup_failure_still_exclusively_consumes_prefix(monkeypatch):
     assert disabled.consume(event(text="!SH id"), "!cba00f77")
     assert not disabled.consume(event(text="ping"), "!cba00f77")
     assert "disabled" in disabled.status()["error"]
+
+
+def test_script_dispatch_literal_arguments_dedup_and_pagination(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+
+    source = {
+        "name": "hello",
+        "language": "sh",
+        "source": "printf '%s\\n' \"$1\"\n",
+        "args": ["a; $(touch /work/unexpected)"],
+    }
+    loader = Mock(return_value=source)
+    monkeypatch.setattr(shell_scripts, "load", loader)
+    bridge.runner.run_script.return_value = {
+        "output": "script output\n" * 50,
+        "status": "completed",
+        "exit_code": 0,
+        "truncated": False,
+    }
+    request = event(text='!sh run hello "a; $(touch /work/unexpected)"')
+    deliver(bridge, request)
+    loader.assert_called_once_with("hello", source["args"])
+    bridge.runner.run_script.assert_called_once_with(source, timeout=15, capture_limit=1024)
+    bridge.runner.run.assert_not_called()
+    deliver(bridge, request)
+    next_request(bridge)
+    deliver(bridge, event(packet=2, text="!sh more"))
+    assert bridge.runner.run_script.call_count == 1
+    assert "2/" in bridge.send.call_args.args[0]
+
+
+def test_script_auth_gate_and_malformed_run_never_execute(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+
+    loader = Mock(side_effect=shell_scripts.ScriptError("Unknown run word"))
+    monkeypatch.setattr(shell_scripts, "load", loader)
+    deliver(bridge, event(text="!sh run hello", pki_encrypted=False))
+    loader.assert_not_called()
+    for ident, text in enumerate(["!sh run", '!sh run hello "', "!sh run ../hidden"], 2):
+        next_request(bridge)
+        deliver(bridge, event(packet=ident, text=text))
+        assert "Script refused" in bridge.send.call_args.args[0]
+    bridge.runner.run_script.assert_not_called()
+    bridge.runner.run.assert_not_called()
+
+
+def test_script_listing_is_bounded_and_does_not_execute(bridge, monkeypatch):
+    from meshdeck import shell_scripts
+
+    monkeypatch.setattr(
+        shell_scripts,
+        "discover",
+        lambda: [{"name": "script" + str(i) + "x" * 20, "language": "python"} for i in range(64)],
+    )
+    deliver(bridge, event(text="!sh scripts"))
+    pages = next(iter(bridge.cache.values()))["chunks"]
+    assert "TRUNCATED" in "".join(pages)
+    assert all(len(page.encode()) <= 180 for page in pages)
+    bridge.runner.run.assert_not_called()
+    bridge.runner.run_script.assert_not_called()

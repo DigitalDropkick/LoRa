@@ -114,3 +114,18 @@ def test_cli_rejects_invalid_listen_duration(tmp_path, seconds):
     result = cli(tmp_path, "--demo", "listen", "--seconds", seconds)
     assert result.returncode == 2
     assert "--seconds must be" in result.stderr
+
+
+def test_script_management_never_connects_radio(tmp_path, monkeypatch, capsys):
+    from meshdeck import cli as cli_module
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Local script management attempted a radio connection")
+
+    monkeypatch.setattr(cli_module, "connection_spec", forbidden)
+    library = tmp_path / "scripts"
+    for tail in (["new", "hello"], ["list"], ["check", "hello"]):
+        args = cli_module.parser().parse_args(["scripts", "--directory", str(library), *tail])
+        assert cli_module.execute(args, None) == 0
+    assert (library / "hello.sh").is_file()
+    assert "hello" in capsys.readouterr().out

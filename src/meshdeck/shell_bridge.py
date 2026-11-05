@@ -17,6 +17,7 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import sqlite3
 import threading
 import time
@@ -335,9 +336,23 @@ class ShellBridge:
             return
         if command == "help":
             response = (
-                "!sh COMMAND; !sh status; !sh more [ID]. Each command starts in /work. "
-                "No persistent cwd/state, prompts, editors or host control sockets."
+                "!sh COMMAND; !sh scripts; !sh run NAME [args]; !sh status; !sh more [ID]. "
+                "Fresh /work each time. No prompts/editors/host control sockets."
             )
+        elif command == "scripts":
+            from meshdeck import shell_scripts
+
+            try:
+                available = shell_scripts.discover()
+                response = "Scripts (!sh run NAME [args]):\n" + (
+                    "\n".join(f"{item['name']} ({item['language']})" for item in available)
+                    or "None installed. Add locally with meshdeck scripts new NAME."
+                )
+                if len(response.encode()) > 1024:
+                    response = response.encode()[:950].decode("utf-8", errors="ignore")
+                    response += "\nTRUNCATED; full list: meshdeck scripts list locally"
+            except shell_scripts.ScriptError as exc:
+                response = f"Script library unavailable: {exc}"
         elif command == "status":
             ok, reason = self.runner.probe()
             uncertain = self.db.execute(
@@ -369,14 +384,29 @@ class ShellBridge:
         elif not cfg["enabled"]:
             response = "Execution disabled. Local verified enrollment and sandbox enable required."
         else:
+            from meshdeck import shell_scripts
+
+            operation, payload = self.runner.run, command
+            if command.split(maxsplit=1)[0] == "run":
+                try:
+                    words = shlex.split(command)
+                    if len(words) < 2:
+                        raise shell_scripts.ScriptError("Use !sh run NAME [arguments]")
+                    payload = shell_scripts.load(words[1], words[2:])
+                    operation = self.runner.run_script
+                except (shell_scripts.ScriptError, ValueError) as exc:
+                    self._state(identity, packet, "done")
+                    pages = chunks(f"Script refused: {exc}", request_id)
+                    self._reply(pages[0], event, cfg)
+                    return
             ok, reason = self.runner.probe()
             if not ok:
                 response = "Execution disabled: " + reason
             else:
                 self._state(identity, packet, "running")
                 try:
-                    result = self.runner.run(
-                        command, timeout=cfg["timeout"], capture_limit=cfg["capture_limit"]
+                    result = operation(
+                        payload, timeout=cfg["timeout"], capture_limit=cfg["capture_limit"]
                     )
                 except Exception:
                     self._state(identity, packet, "uncertain")

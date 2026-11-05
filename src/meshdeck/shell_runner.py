@@ -9,9 +9,11 @@ opens the radio. Commands reach the worker over stdin, never argv or the journal
 from __future__ import annotations
 
 import ctypes
+import fcntl
 import json
 import math
 import os
+import re
 import resource
 import selectors
 import signal
@@ -24,6 +26,9 @@ from pathlib import Path
 
 MEMORY_MAX = 128 * 1024 * 1024
 TASKS_MAX = 32
+SCRIPT_MAX = 32 * 1024
+REQUEST_MAX = 256 * 1024
+SCRIPT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 BWRAP = Path("/usr/bin/bwrap")
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -56,7 +61,7 @@ def _available() -> tuple[bool, str]:
     return True, "available"
 
 
-def sandbox_argv(command: str) -> list[str]:
+def sandbox_argv(command: str | None, *, script: dict | None = None, script_fd=None) -> list[str]:
     """Explicit allowlist mounts; host homes, configs, devices and sockets stay hidden."""
     argv = [
         str(BWRAP),
@@ -116,6 +121,24 @@ def sandbox_argv(command: str) -> list[str]:
         "/etc",
         "--dir",
         "/run",
+    ]
+    if script is not None:
+        suffix = "sh" if script["language"] == "sh" else "py"
+        script_path = f"/commands/{script['name']}.{suffix}"
+        argv += [
+            "--dir",
+            "/commands",
+            "--perms",
+            "0400",
+            "--ro-bind-data",
+            str(script_fd),
+            script_path,
+        ]
+        interpreter = ["/bin/sh"] if suffix == "sh" else ["/usr/bin/python3", "-I"]
+        execute = [*interpreter, script_path, *script["args"]]
+    else:
+        execute = ["/bin/sh", "-c", command]
+    argv += [
         "--remount-ro",
         "/proc",
         "--remount-ro",
@@ -127,7 +150,52 @@ def sandbox_argv(command: str) -> list[str]:
     ]
     for key, value in SAFE_ENV.items():
         argv += ["--setenv", key, value]
-    return argv + ["--", "/bin/sh", "-c", command]
+    return argv + ["--", *execute]
+
+
+def _validated_script(script: dict) -> dict:
+    """Copy the bounded job description; never accept host paths or caller-selected interpreters."""
+    if not isinstance(script, dict):
+        raise ValueError("invalid script")
+    name, language, source, args = (script.get(k) for k in ("name", "language", "source", "args"))
+    if not isinstance(name, str) or not SCRIPT_NAME.fullmatch(name):
+        raise ValueError("invalid script name")
+    if language not in ("sh", "python"):
+        raise ValueError("unsupported script language")
+    if (
+        not isinstance(source, str)
+        or not source
+        or "\x00" in source
+        or len(source.encode("utf-8")) > SCRIPT_MAX
+    ):
+        raise ValueError("invalid script source")
+    if (
+        not isinstance(args, list)
+        or len(args) > 16
+        or any(not isinstance(arg, str) or "\x00" in arg for arg in args)
+        or sum(len(arg.encode("utf-8")) for arg in args) > 1024
+    ):
+        raise ValueError("invalid script arguments")
+    return {"name": name, "language": language, "source": source, "args": list(args)}
+
+
+def _script_memfd(script: dict) -> int:
+    fd = os.memfd_create("meshdeck-script", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        data = script["source"].encode("utf-8")
+        while data:
+            data = data[os.write(fd, data) :]
+        os.lseek(fd, 0, os.SEEK_SET)
+        fcntl.fcntl(
+            fd,
+            fcntl.F_ADD_SEALS,
+            fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL,
+        )
+        os.set_inheritable(fd, True)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _verify_cgroup() -> None:
@@ -155,11 +223,22 @@ def _verify_cgroup() -> None:
 
 def _worker() -> None:
     """Single-threaded child: safe place to apply prctl/rlimits before exec."""
-    request = json.loads(sys.stdin.buffer.readline(4097))
-    command = request["command"]
+    line = sys.stdin.buffer.readline(REQUEST_MAX + 1)
+    if len(line) > REQUEST_MAX or not line.endswith(b"\n"):
+        raise ValueError("invalid worker request")
+    request = json.loads(line)
+    command = request.get("command")
+    script = _validated_script(request["script"]) if "script" in request else None
     timeout = request["timeout"]
-    if not isinstance(command, str) or len(command.encode()) > 2048 or "\x00" in command:
+    if script is None and (
+        not isinstance(command, str)
+        or not command
+        or len(command.encode()) > 2048
+        or "\x00" in command
+    ):
         raise ValueError("invalid command")
+    if type(timeout) not in (int, float) or not 0 < timeout <= 60:
+        raise ValueError("invalid worker timeout")
     _verify_cgroup()
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
@@ -175,7 +254,12 @@ def _worker() -> None:
     os.dup2(null, 0)
     if null > 2:
         os.close(null)
-    os.execve(str(BWRAP), sandbox_argv(command), SAFE_ENV)
+    script_fd = _script_memfd(script) if script is not None else None
+    try:
+        os.execve(str(BWRAP), sandbox_argv(command, script=script, script_fd=script_fd), SAFE_ENV)
+    finally:
+        if script_fd is not None:
+            os.close(script_fd)
 
 
 def _kill_worker(unit: str) -> None:
@@ -201,19 +285,44 @@ def _kill_worker(unit: str) -> None:
 
 def run(command: str, timeout: float = 15, capture_limit: int = 1024) -> dict:
     """Run one literal shell command; returned output is at most capture_limit bytes."""
-    result = {"output": "", "exit_code": None, "status": "unavailable", "truncated": False}
-    available, reason = _available()
-    if not available:
-        return {**result, "output": reason}
     if (
         not isinstance(command, str)
         or not command
         or "\x00" in command
         or len(command.encode()) > 2048
     ):
-        return {**result, "output": "invalid command", "status": "failed"}
-    if not 0 < timeout <= 60 or not 0 < capture_limit <= 1024:
+        return _failed("invalid command")
+    return _run_request({"command": command}, timeout, capture_limit)
+
+
+def run_script(script: dict, timeout: float = 15, capture_limit: int = 1024) -> dict:
+    """Execute one locally loaded script with literal arguments inside the existing boundary."""
+    try:
+        script = _validated_script(script)
+    except (ValueError, UnicodeError):
+        return _failed("invalid script")
+    return _run_request({"script": script}, timeout, capture_limit)
+
+
+def _failed(message):
+    return {"output": message, "exit_code": None, "status": "failed", "truncated": False}
+
+
+def _run_request(request: dict, timeout: float, capture_limit: int) -> dict:
+    result = {"output": "", "exit_code": None, "status": "unavailable", "truncated": False}
+    available, reason = _available()
+    if not available:
+        return {**result, "output": reason}
+    if (
+        type(timeout) not in (int, float)
+        or not 0 < timeout <= 60
+        or type(capture_limit) is not int
+        or not 0 < capture_limit <= 1024
+    ):
         return {**result, "output": "invalid worker limits", "status": "failed"}
+    encoded = json.dumps({**request, "timeout": timeout}, ensure_ascii=False).encode() + b"\n"
+    if len(encoded) > REQUEST_MAX:
+        return _failed("worker request too large")
     unit = f"meshdeck-shell-{uuid.uuid4().hex}.service"
     argv = [SYSTEMD_RUN, "--user", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}"]
     for prop in (
@@ -254,12 +363,11 @@ def run(command: str, timeout: float = 15, capture_limit: int = 1024) -> dict:
         return {**result, "output": "cannot start isolated worker"}
     timed_out = False
     try:
-        process.stdin.write(
-            json.dumps({"command": command, "timeout": timeout}, ensure_ascii=False).encode()
-            + b"\n"
-        )
-        process.stdin.close()
+        # Script payloads can exceed a pipe buffer; a stalled worker must not block the timeout.
+        os.set_blocking(process.stdin.fileno(), False)
+        written = 0
         with selectors.DefaultSelector() as selector:
+            selector.register(process.stdin, selectors.EVENT_WRITE)
             selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
                 if time.monotonic() - started >= timeout:
@@ -269,6 +377,12 @@ def run(command: str, timeout: float = 15, capture_limit: int = 1024) -> dict:
                         os.killpg(process.pid, signal.SIGKILL)
                     break
                 for key, _ in selector.select(min(0.1, timeout)):
+                    if key.fileobj is process.stdin:
+                        written += os.write(key.fd, encoded[written : written + 4096])
+                        if written == len(encoded):
+                            selector.unregister(key.fileobj)
+                            process.stdin.close()
+                        continue
                     data = os.read(key.fd, 4096)
                     if not data:
                         selector.unregister(key.fileobj)
@@ -303,6 +417,7 @@ def run(command: str, timeout: float = 15, capture_limit: int = 1024) -> dict:
             process.kill()
             process.wait(timeout=3)
         process.stdout.close()
+        process.stdin.close()
 
 
 def probe() -> tuple[bool, str]:

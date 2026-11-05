@@ -107,3 +107,40 @@ NRestarts=2 remained unchanged. The MQTT reply-policy check reports safe.
 No incoming command was fabricated and no RF packet was transmitted during local
 activation. The operator's next test is a physical DM to Rook Radio `!cba00f77`
 containing `!sh uptime`, using DDM1/the standard paired app with internet disabled.
+
+## Named local scripts feature
+
+Added script-library management to the existing MeshDeck CLI (`scripts list`,
+`scripts new NAME --language sh|python`, `scripts check [NAME]`) and authenticated
+RF commands `!sh scripts` / `!sh run NAME [arguments]`. The worker receives only
+the selected source snapshot and mounts it read-only; the host library is not
+mounted. Existing literal shell commands and security gates are retained.
+
+- Full repository suite: **118 passed in 24.28 seconds**. Coverage includes
+  library ownership/permissions, symlink/hardlink/FIFO refusal, size/entry limits,
+  nonclobbering creation, syntax checking, literal arguments, selected-script-only
+  visibility, read-only script source, descriptor closure, a near-limit script,
+  blocked-input timeout, auth gating, duplicate suppression, pagination, bounded
+  listing, and CLI management without radio discovery.
+- Changed bridge/runner/library/test code passes Ruff lint and formatting checks;
+  wheel build and `git diff --check` pass. The three existing cli.py line-length
+  issues remain unchanged; full-repository lint is still not claimed to pass.
+- On ser3d, staged the exact package changes before touching live modules.
+  Created, checked and executed both shell and Python scripts under the actual
+  AppArmor policy. `a; $(false)` was returned as a literal argument by both.
+  No serial connections or RF transmissions were involved in these smoke tests.
+- Backed up replaced source and documentation plus the unchanged service unit
+  under `~/mesh-bridge-backups/scripts-20261105-170751`. Verified source hashes
+  still matched before replacement; observed no accepted/running or queued jobs.
+- Replaced only cli.py, shell_bridge.py and shell_runner.py; added shell_scripts.py.
+  Created the private `hello.sh` template through the installed CLI at
+  `~/.local/share/meshdeck/scripts/hello.sh`; its syntax check passed.
+- One controlled daemon reload: final observed MainPID 448694, sole visible serial
+  owner 448697, physical node `!cba00f77` connected, IPC ping `pong`, controller
+  error empty and queue empty. Enrollment fingerprint is unchanged; execution and
+  sandbox verification remain enabled. Radio settings/service definition were
+  not changed. PIDs are inspection-time evidence only.
+
+Ready RF examples: `!sh scripts` and `!sh run hello Addam`. Actual RF script
+receipt/response still requires the portable-radio test; no synthetic request
+was injected into the live bridge. Later script edits need no daemon restart.
