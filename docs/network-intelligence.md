@@ -142,8 +142,9 @@ All history is retained indefinitely. Views offer 24h, 7d, 30d and 90d windows;
 automatic retention/compaction is deferred to avoid discarding baseline evidence.
 Monitoring reads at most 50,000 telemetry samples and 5,000 route tests per view;
 coverage uses at most 10,000 observation rows. Limits are included in reports.
-The displayed last-low event is within the selected sample window; alert episodes
-persist beyond it. Very large histories may require indexed rollups later.
+The last-low event is drawn from the retained source sample set, even outside
+the selected graph window; alert episodes persist independently. Changing a graph
+window does not change current telemetry freshness. Very large histories may require indexed rollups later.
 
 Take consistent SQLite and source backups, test on a copied database, verify no
 active sweep/request/shell work, then restart the existing daemon once. No radio

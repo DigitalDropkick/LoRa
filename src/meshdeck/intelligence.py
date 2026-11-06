@@ -112,7 +112,11 @@ def intelligence_report(store, snapshot, now=None, days=7):
         )
     policies = store.monitoring_policies(scope)
     history = store.diagnostic_history(scope, now=now, limit=5000)
-    samples = store.telemetry_history(scope, since=now - days * 86400, limit=50000)
+    # Current power/freshness must not change when a viewer selects a shorter plot window.
+    samples = store.telemetry_history(scope, limit=50000)
+    grouped = {}
+    for sample in samples:
+        grouped.setdefault(sample["node"], []).append(sample)
     observations = store.diagnostic_observations(scope)
     nodes = {n["id"]: n for n in snapshot.get("nodes", [])}
     for ident in set(policies) | {s["node"] for s in samples} | {r["destination"] for r in history}:
@@ -122,8 +126,14 @@ def intelligence_report(store, snapshot, now=None, days=7):
     for node in nodes.values():
         config = dict(policies.get(node["id"], {}))
         enrolled = config.pop("enrolled_at", now)
-        rows = [s for s in samples if s["node"] == node["id"]]
+        rows = grouped.get(node["id"], [])
         power = power_report(node, rows, config, now)
+        power["samples"] = [
+            s for s in power["samples"] if s["effective_time"] >= now - days * 86400
+        ]
+        power["possible_restarts"] = [
+            r for r in power["possible_restarts"] if r["observed"] >= now - days * 86400
+        ]
         if (
             not power["last_telemetry"]
             and config.get("enabled")
@@ -194,6 +204,7 @@ def intelligence_report(store, snapshot, now=None, days=7):
         drills=drills,
         notification_delivery="disabled",
         sample_limit=50000,
+        sample_limit_hit=len(samples) >= 50000,
         history_limit=5000,
         safety="Observations describe recorded evidence, not guaranteed availability "
         "or internet-independent reachability.",
