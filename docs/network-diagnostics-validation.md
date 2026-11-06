@@ -1,6 +1,7 @@
 # SER3D diagnostics staging record — 2026-11-06
 
-Implemented and validated in isolation; **not deployed** to the live service.
+Historical staging record: initially validated in isolation. The subsequent
+owner-approved deployment is recorded in [the combined release record](ser3d-release-20261106.md).
 
 ## Locations and safe preview
 
