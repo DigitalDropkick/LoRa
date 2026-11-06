@@ -431,7 +431,8 @@ class RadioDaemon:
                 if not self.monitor_error:
                     self.fanout.broadcast({
                         "kind": "notice",
-                        "text": "Passive monitoring evaluation unavailable; radio operation continues.",
+                        "text": "Passive monitoring evaluation unavailable; "
+                        "radio operation continues.",
                     })
                 self.monitor_error = True
 
