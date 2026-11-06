@@ -97,7 +97,18 @@ def intelligence_report(store, snapshot, now=None, days=7):
     scope = snapshot.get("scope")
     if not scope:
         return dict(
-            power=[], health=[], paths=[], critical_nodes=[], alerts=[], stations=[], drills=[]
+            generated_at=now,
+            scope=None,
+            days=days,
+            power=[],
+            health=[],
+            paths=[],
+            critical_nodes=[],
+            alerts=[],
+            stations=[],
+            drills=[],
+            shared_packets=[],
+            notification_delivery="disabled",
         )
     policies = store.monitoring_policies(scope)
     history = store.diagnostic_history(scope, now=now, limit=5000)
