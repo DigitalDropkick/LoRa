@@ -367,6 +367,9 @@ class RadioDaemon:
 
                             result = safe_snapshot(self.session.snapshot, self.session.connected)
                             result["observatory_version"] = 1
+                            result["monitoring_status"] = (
+                                "unavailable" if self.monitor_error else "enabled"
+                            )
                         elif op == "sweep":
                             result = self.sweeps.command(**args)
                         elif op == "shell_status":
