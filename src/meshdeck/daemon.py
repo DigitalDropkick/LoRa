@@ -71,6 +71,9 @@ class RadioDaemon:
 
         self.fanout = SocketFanout()
         self.shell_stop = threading.Event()
+        from meshdeck.sweeps import SweepController
+
+        self.sweeps = SweepController(store, lambda: self.session)
         self.shell_bridge = create_bridge(
             self._send_shell_reply, on_event=self.fanout.broadcast,
             snapshot_provider=self._shell_snapshot,
@@ -303,6 +306,7 @@ class RadioDaemon:
         self.socket_path.chmod(0o600)
 
         self.session.start()
+        self.sweeps.start_thread()
 
         accept_thread = threading.Thread(target=self._accept_loop, daemon=True, name="daemon-accept")
         accept_thread.start()
@@ -354,7 +358,14 @@ class RadioDaemon:
                     if not isinstance(args, dict):
                         raise ValueError("Invalid RPC arguments")
                     try:
-                        if op == "shell_status":
+                        if op == "observatory_snapshot":
+                            from meshdeck.observatory import safe_snapshot
+
+                            result = safe_snapshot(self.session.snapshot, self.session.connected)
+                            result["observatory_version"] = 1
+                        elif op == "sweep":
+                            result = self.sweeps.command(**args)
+                        elif op == "shell_status":
                             result = self.shell_bridge.status()
                         elif op == "shell_test_script":
                             result = self.shell_bridge.test_script(
@@ -371,6 +382,11 @@ class RadioDaemon:
                         else:
                             if hasattr(self, "_ensure_connected"):
                                 self._ensure_connected()
+                            if (op == "traceroute"
+                                    and self.sweeps.command("status")["state"] == "running"):
+                                raise MeshError(
+                                    "Pause the active sweep before a manual traceroute."
+                                )
                             result = self.session.call(op, **args)
                         response = {"id": req_id, "result": result}
                     except Exception as exc:
@@ -383,6 +399,7 @@ class RadioDaemon:
     def stop(self):
         self.running.clear()
         self.shell_stop.set()
+        self.sweeps.close()
         self.shell_bridge.close()
         self.fanout.close()
         if self.server_sock:
@@ -406,4 +423,5 @@ class RadioDaemon:
     def _ui_snapshot(self):
         result = enrich_snapshot(self.session.snapshot, self.shell_bridge, self.session.connected)
         result["diagnostics_version"] = 1
+        result["observatory_version"] = 1
         return result

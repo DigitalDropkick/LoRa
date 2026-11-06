@@ -79,6 +79,7 @@ def safe_event(event):
         "target",
         "time",
         "observed_at",
+        "ingested_at",
         "snr",
         "rssi",
         "transport",

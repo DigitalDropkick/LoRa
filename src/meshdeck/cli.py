@@ -80,14 +80,27 @@ def parser() -> argparse.ArgumentParser:
     diagnostics.add_argument("--label")
     diagnostics.add_argument("--evidence", action="store_true")
     sweep = sub.add_parser("sweep", help="Traceroute all discovered nodes from closest to farthest")
-    sweep.add_argument("--interval", type=float, default=35.0, help="Seconds between sends (>=31)")
-    sweep.add_argument("--wait", type=float, default=60.0, help="Response timeout window in seconds")
+    sweep.add_argument(
+        "--interval", type=float, default=60.0, help="Seconds between sends (minimum 60)"
+    )
+    sweep.add_argument(
+        "--action", choices=["start", "preview", "status", "pause", "resume", "cancel"],
+        default="start",
+    )
+    sweep.add_argument("--target", action="append", help="Select explicit node IDs (repeatable)")
+    sweep.add_argument(
+        "--wait", type=float, default=60.0, help="Response timeout window in seconds"
+    )
     sweep.add_argument("--hops", type=int, default=7, help="Hop limit (0-7)")
     sweep.add_argument("--channel", type=int, default=0, help="Channel index")
     sweep.add_argument("--label", default="Sweep (closest-out)", help="Diagnostic session label")
-    sweep.add_argument("--max-age-minutes", type=float, default=None, help="Only nodes heard within N minutes")
+    sweep.add_argument(
+        "--max-age-minutes", type=float, default=None, help="Only nodes heard within N minutes"
+    )
     sweep.add_argument("--limit", type=int, default=None, help="Max number of nodes to trace")
-    sweep.add_argument("--dry-run", action="store_true", help="Preview ordered node list without transmitting")
+    sweep.add_argument(
+        "--dry-run", action="store_true", help="Preview ordered node list without transmitting"
+    )
     for operation in ("telemetry", "traceroute", "position-request"):
         request = sub.add_parser(operation, help=f"Request {operation} from a specific node")
         request.add_argument("to")
@@ -231,6 +244,7 @@ def execute(args, store, output=emit) -> int:
         from meshdeck.trace_sweep import run_sweep
 
         sweep_argv = [
+            "--action", args.action,
             "--interval", str(args.interval),
             "--timeout", str(args.wait),
             "--hops", str(args.hops),
@@ -245,6 +259,8 @@ def execute(args, store, output=emit) -> int:
             sweep_argv.extend(["--max-age-minutes", str(args.max_age_minutes)])
         if args.limit is not None:
             sweep_argv.extend(["--limit", str(args.limit)])
+        for target in args.target or []:
+            sweep_argv.extend(["--target", target])
         if args.dry_run:
             sweep_argv.append("--dry-run")
         return run_sweep(sweep_argv)

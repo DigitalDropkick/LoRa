@@ -442,7 +442,9 @@ class MeshDeckApp(App):
         if self.busy:
             self.notify("A radio operation is already in progress.")
             return
-        local_rpc = operation in {"shell_status", "shell_test_script"} and self.daemon_session()
+        local_rpc = (
+            operation in {"shell_status", "shell_test_script", "sweep"} and self.daemon_session()
+        )
         if not self.session or (not self.session.connected and not local_rpc):
             self.notify("Connect to a radio first.", severity="warning")
             return

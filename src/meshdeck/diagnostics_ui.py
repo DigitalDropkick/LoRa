@@ -7,12 +7,18 @@ from datetime import UTC, datetime
 
 from rich.text import Text
 from textual import on
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Collapsible, DataTable, Input, Label, Select, Static
 
-from meshdeck.diagnostics import SUCCESS, finite, transport
+from meshdeck.diagnostics import SUCCESS, finite
 from meshdeck.model import MeshError, display
-from meshdeck.presentation import _coordinates, heard_age
+from meshdeck.observatory import (  # re-export
+    node_rows,
+    power_text,
+    session_comparisons,
+)
+from meshdeck.presentation import heard_age
+from meshdeck.sweeps import load_sweep
 
 STATES = (
     "submitted",
@@ -87,74 +93,40 @@ def route_text(route, names):
     return "\n".join(lines)
 
 
-def distance_km(base, node):
-    a, b = _coordinates(base), _coordinates(node)
-    if a is None or b is None:
-        return None
-    x, y, u, v = map(math.radians, (*a, *b))
-    h = math.sin((u - x) / 2) ** 2 + math.cos(x) * math.cos(u) * math.sin((v - y) / 2) ** 2
-    return 6371 * 2 * math.asin(math.sqrt(min(1, max(0, h))))
-
-
-def node_rows(nodes, history, observations, window, now):
-    base = next((n.get("position", {}) for n in nodes if n.get("local")), {})
-    result = []
-    for node in nodes:
-        ident = node["id"]
-        observation = observations.get(ident, {})
-        h = [r for r in history if r["destination"] == ident]
-        last = max(
-            (
-                x
-                for x in [
-                    node.get("last_heard"),
-                    observation.get("observed_at"),
-                    h[0]["requested"] if h else None,
-                ]
-                if finite(x)
-            ),
-            default=0,
-        )
-        recent = 0 <= now - last <= window if last else False
-        successes = [r for r in h if r["state"] in SUCCESS]
-        start, limit = observation.get("hop_start"), observation.get("hop_limit")
-        lora = transport(observation).startswith("LoRa reception")
-        valid_hops = type(start) is int and type(limit) is int and 0 <= limit <= start <= 7
-        observed_recent = finite(observation.get("observed_at")) and (
-            0 <= now - observation["observed_at"] <= window
-        )
-        reception = (
-            ("Direct indication" if start == limit else "Relayed indication")
-            if (observed_recent and lora and valid_hops)
-            else "Unknown"
-        )
-        if observed_recent and transport(observation) == "MQTT-assisted":
-            reception = "MQTT-reported"
-        result.append(
-            dict(
-                node,
-                age=now - last if last else None,
-                recent=recent,
-                reception=reception,
-                history=h,
-                success=successes[0] if successes else None,
-                state=h[0]["state"] if h else "Known",
-                distance=distance_km(base, node.get("position", {})),
-            )
-        )
-    return result
-
-
 class DiagnosticsPane(VerticalScroll):
+    BINDINGS = [("f10", "maximize", "Expand panel"), ("escape", "restore", "Restore panels")]
     DEFAULT_CSS = """
     DiagnosticsPane { height: 1fr; }
     DiagnosticsPane .diag-line { height: 3; }
-    DiagnosticsPane .diag-line Input, DiagnosticsPane .diag-line Select { width: 1fr; }
-    DiagnosticsPane Button { min-width: 12; }
-    #diag-summary, #diag-health, #diag-detail, #diag-raw { height: auto; padding: 0 1; }
-    #diag-nodes { height: 9; }
-    #diag-history { height: 8; }
-    #diag-detail { border: round #244a54; }
+    DiagnosticsPane .diag-line Input, DiagnosticsPane .diag-line Select {
+        width: 1fr; min-width: 8;
+    }
+    DiagnosticsPane Button { min-width: 8; }
+    #diag-summary { height: 3; padding: 0 1; }
+    #diag-health, #diag-sweep-status { height: 1; padding: 0 1; }
+    #diag-controls { height: auto; padding: 0; }
+    #diag-panels { height: 1fr; min-height: 15; }
+    DiagnosticsPane .diag-panel { height: 1fr; min-height: 5; border: round #244a54; }
+    DiagnosticsPane .panel-title { height: 3; }
+    DiagnosticsPane .panel-title Label { width: 1fr; padding: 1 1; }
+    DiagnosticsPane .panel-title Button { width: 10; min-width: 8; }
+    #diag-nodes, #diag-history, #diag-route-scroll { height: 1fr; }
+    #diag-detail, #diag-raw, #diag-compare { height: auto; padding: 0 1; }
+    DiagnosticsPane.compact #diag-route-panel, DiagnosticsPane.compact #diag-health {
+        display: none;
+    }
+    DiagnosticsPane.compact #diag-summary { height: 2; }
+    DiagnosticsPane.compact .panel-title { height: 1; }
+    DiagnosticsPane.compact .panel-title Label { padding: 0 1; }
+    DiagnosticsPane.compact .panel-title Button { height: 1; border: none; padding: 0; }
+    DiagnosticsPane.compact #diag-panels { min-height: 10; }
+    DiagnosticsPane.expanded #diag-summary, DiagnosticsPane.expanded #diag-health,
+    DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status {
+        display: none;
+    }
+    DiagnosticsPane.expanded #diag-panels { min-height: 5; }
+    DiagnosticsPane.expanded .diag-panel { display: none; }
+    DiagnosticsPane.expanded .diag-panel.maximized { display: block; }
     """
 
     def __init__(self):
@@ -164,51 +136,131 @@ class DiagnosticsPane(VerticalScroll):
         self.rows = []
         self.last_signature = None
         self.active_label = ""
-        self.sweep_proc = None
+        self.visible_targets = []
+        self.preview = None
+        self.maximized = None
 
     def compose(self):
         yield Static("Connect to inspect diagnostics.", id="diag-summary", markup=False)
         yield Static("", id="diag-health", markup=False)
-        with Horizontal(classes="diag-line"):
-            yield Input(placeholder="Node name / ID", id="diag-filter")
-            yield Input(
-                value="",
-                placeholder="Freshness window (minutes, blank=all)",
-                id="diag-age",
-                tooltip="Recent window in minutes; blank includes all ages",
-            )
-            yield Input(placeholder="Max cached hops", id="diag-hops")
-            yield Input(placeholder="Max distance km", id="diag-distance")
-        with Horizontal(classes="diag-line"):
-            yield Select(
-                [("All response states", "all")] + [(s, s) for s in STATES],
-                value="all",
-                allow_blank=False,
-                id="diag-status",
-            )
-            yield Select(
-                [(s, s) for s in ("name", "last heard", "hops", "distance", "status")],
-                value="name",
-                allow_blank=False,
-                id="diag-sort",
-            )
-            yield Button("Clear node", id="diag-clear")
-        with Horizontal(classes="diag-line"):
-            yield Input(
-                placeholder="Session: Indoor/window, Solar M6, Alfa antenna…", id="diag-label"
-            )
-            yield Button("Save session", id="diag-save")
-            yield Button("Trace selected", id="diag-trace", variant="primary")
-            yield Button("Sweep closest → out", id="diag-sweep", variant="success")
-        yield Label("Known node cache · cached hops/distance do not establish reachability")
-        yield DataTable(id="diag-nodes", cursor_type="row")
-        yield Label("Tests across sessions · select a node to compare, then a test to expand")
-        yield DataTable(id="diag-history", cursor_type="row")
+        with Collapsible(
+            title="Filters · session · sweep controls", collapsed=True, id="diag-controls"
+        ):
+            with Horizontal(classes="diag-line"):
+                yield Input(placeholder="Node name / ID", id="diag-filter")
+                yield Input(placeholder="Max age, minutes (all)", id="diag-age")
+                yield Input(placeholder="Max cached hops", id="diag-hops")
+                yield Input(placeholder="Max distance km", id="diag-distance")
+            with Horizontal(classes="diag-line"):
+                yield Select(
+                    [("All states", "all")] + [(s, s) for s in STATES],
+                    value="all",
+                    allow_blank=False,
+                    id="diag-status",
+                )
+                yield Select(
+                    [(s, s) for s in ("name", "last heard", "hops", "distance", "status")],
+                    value="name",
+                    allow_blank=False,
+                    id="diag-sort",
+                )
+                yield Select(
+                    [(s, s) for s in ("balanced", "nodes", "history", "routes")],
+                    value="balanced",
+                    allow_blank=False,
+                    id="diag-layout",
+                    tooltip="Allocate extra height to a panel",
+                )
+                yield Button("Clear node", id="diag-clear")
+            with Horizontal(classes="diag-line"):
+                yield Input(placeholder="Session / configuration label", id="diag-label")
+                yield Button("Save session", id="diag-save")
+                yield Button("Trace selected", id="diag-trace", variant="primary")
+            with Horizontal(classes="diag-line"):
+                yield Button("Preview sweep", id="diag-sweep")
+                yield Button("Start preview", id="diag-start", variant="warning", disabled=True)
+                yield Button("Pause", id="diag-pause")
+                yield Button("Resume", id="diag-resume")
+                yield Button("Cancel", id="diag-cancel", variant="error")
         yield Static(
-            "Select a test for forward/return paths and evidence.", id="diag-detail", markup=False
+            "Sweep idle · no automatic transmissions", id="diag-sweep-status", markup=False
         )
-        with Collapsible(title="Raw diagnostics evidence (allowlisted metadata)", collapsed=True):
-            yield Static("", id="diag-raw", markup=False)
+        with Vertical(id="diag-panels"):
+            with Vertical(id="diag-node-panel", classes="diag-panel"):
+                with Horizontal(classes="panel-title"):
+                    yield Label("Known nodes · cache ≠ reachability")
+                    yield Button("Expand", id="diag-expand-node")
+                yield DataTable(id="diag-nodes", cursor_type="row")
+            with Vertical(id="diag-test-panel", classes="diag-panel"):
+                with Horizontal(classes="panel-title"):
+                    yield Label("Route tests · Enter to inspect")
+                    yield Button("Expand", id="diag-expand-test")
+                yield DataTable(id="diag-history", cursor_type="row")
+            with Vertical(id="diag-route-panel", classes="diag-panel"):
+                with Horizontal(classes="panel-title"):
+                    yield Label("Paths & session comparison")
+                    yield Button("Expand", id="diag-expand-route")
+                with VerticalScroll(id="diag-route-scroll"):
+                    yield Static(
+                        "Select a test for forward/return paths and evidence.",
+                        id="diag-detail",
+                        markup=False,
+                    )
+                    yield Static("", id="diag-compare", markup=False)
+                    with Collapsible(
+                        title="Raw diagnostics evidence (allowlisted metadata)", collapsed=True
+                    ):
+                        yield Static("", id="diag-raw", markup=False)
+
+    def on_resize(self, event):
+        self.set_class(event.size.height < 32, "compact")
+
+    def action_maximize(self):
+        focused = self.app.focused
+        kind = (
+            "node"
+            if focused and focused.id == "diag-nodes"
+            else "test"
+            if focused and focused.id == "diag-history"
+            else "route"
+        )
+        self.expand_panel(kind)
+
+    def expand_panel(self, kind):
+        if self.maximized == kind:
+            self.action_restore()
+            return
+        self.maximized = kind
+        self.add_class("expanded")
+        for name in ("node", "test", "route"):
+            self.query_one(f"#diag-{name}-panel").set_class(name == kind, "maximized")
+            self.query_one(f"#diag-expand-{name}", Button).label = (
+                "Restore" if name == kind else "Expand"
+            )
+        target = {"node": "nodes", "test": "history", "route": "route-scroll"}[kind]
+        self.query_one(f"#diag-{target}").focus()
+
+    def action_restore(self):
+        self.maximized = None
+        self.remove_class("expanded")
+        for name in ("node", "test", "route"):
+            self.query_one(f"#diag-expand-{name}", Button).label = "Expand"
+
+    def sweep_result(self, result):
+        if result["state"] == "preview":
+            self.preview = result
+            count = result["total"]
+            self.query_one("#diag-start", Button).disabled = not count
+            self.app.notify(
+                f"Preview: {count} filtered targets, closest first, ≥60s spacing. "
+                "Start preview transmits.",
+                timeout=10,
+            )
+        else:
+            self.preview = None
+            self.query_one("#diag-start", Button).disabled = True
+            self.app.notify("Sweep " + result["state"])
+        self.refresh_data()
 
     def on_mount(self):
         self.query_one("#diag-nodes", DataTable).add_columns(
@@ -241,6 +293,11 @@ class DiagnosticsPane(VerticalScroll):
     @on(Select.Changed)
     def filters_changed(self, event):
         event.stop()
+        if event.control.id == "diag-layout":
+            for kind, choice in (("node", "nodes"), ("test", "history"), ("route", "routes")):
+                self.query_one(f"#diag-{kind}-panel").styles.height = (
+                    "3fr" if event.value == choice else "1fr"
+                )
         if event.control.id != "diag-label":
             self.last_signature = None
             self.refresh_data()
@@ -249,6 +306,9 @@ class DiagnosticsPane(VerticalScroll):
     def clicked(self, event):
         event.stop()
         session = self.app.session
+        if event.button.id.startswith("diag-expand-"):
+            self.expand_panel(event.button.id.removeprefix("diag-expand-"))
+            return
         if event.button.id == "diag-clear":
             self.selected = self.selected_request = None
         elif event.button.id == "diag-save":
@@ -267,20 +327,40 @@ class DiagnosticsPane(VerticalScroll):
                 self.app.notify("Select a destination node first.")
                 return
             self.app.run_command("traceroute", {"to": self.selected, "label": self.active_label})
-        elif event.button.id == "diag-sweep":
-            import subprocess, sys
-            if self.sweep_proc and self.sweep_proc.poll() is None:
-                self.sweep_proc.terminate()
-                self.sweep_proc = None
-                self.app.notify("Stopped active traceroute sweep.")
-            else:
-                label = self.query_one("#diag-label", Input).value.strip() or self.active_label or "Sweep (closest-out)"
-                self.active_label = label
-                self.query_one("#diag-age", Input).value = ""
-                self.selected = None
-                cmd = [sys.executable, "-m", "meshdeck.trace_sweep", "--label", label, "--interval", "35"]
-                self.sweep_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.app.notify(f"Started full closest-out sweep of all nodes (35s interval, session: {label}).")
+        elif event.button.id in {
+            "diag-sweep",
+            "diag-start",
+            "diag-pause",
+            "diag-resume",
+            "diag-cancel",
+        }:
+            if not session or session.spec.kind not in {"socket", "daemon"}:
+                self.app.notify(
+                    "Sweeps require the persistent daemon; individual traces remain available."
+                )
+                return
+            action = {
+                "diag-sweep": "preview",
+                "diag-start": "start",
+                "diag-pause": "pause",
+                "diag-resume": "resume",
+                "diag-cancel": "cancel",
+            }[event.button.id]
+            args = {"action": action}
+            if action == "preview":
+                args.update(
+                    targets=self.visible_targets[:250],
+                    label=self.query_one("#diag-label", Input).value.strip()
+                    or self.active_label
+                    or "Sweep (closest-out)",
+                )
+            elif action == "start":
+                if not self.preview:
+                    return
+                args.update(
+                    self.preview["options"], targets=[t["node"] for t in self.preview["targets"]]
+                )
+            self.app.run_command("sweep", args, callback=self.sweep_result)
         self.last_signature = None
         self.refresh_data()
 
@@ -292,6 +372,8 @@ class DiagnosticsPane(VerticalScroll):
             self.selected_request = None
         else:
             self.selected_request = event.row_key.value
+            if self.has_class("compact") or self.maximized:
+                self.expand_panel("route")
         self.last_signature = None
         self.refresh_data()
 
@@ -305,10 +387,18 @@ class DiagnosticsPane(VerticalScroll):
         history = store.diagnostic_history(session.scope)
         observations = store.diagnostic_observations(session.scope)
         nodes = self.app.snap.get("nodes", [])
+        job = load_sweep(store, session.scope)
+        self.query_one("#diag-sweep-status", Static).update(
+            f"Sweep {job['state']} · {job['completed']} done / {job['remaining']} remaining / "
+            f"{job['skipped']} skipped · "
+            + (job.get("current") or "")
+            + " · "
+            + job.get("phase", "No automatic transmissions")
+        )
         names = {n["id"]: n["name"] for n in nodes}
         try:
             age_text = self.query_one("#diag-age", Input).value.strip()
-            window = float(age_text) * 60 if age_text else math.inf
+            window = float(age_text) * 60 if age_text else 3600
             hop_text = self.query_one("#diag-hops", Input).value.strip()
             max_hops = int(hop_text) if hop_text else None
             distance_text = self.query_one("#diag-distance", Input).value.strip()
@@ -340,14 +430,14 @@ class DiagnosticsPane(VerticalScroll):
                 f"Complete routes {sum(r['route_complete'] for r in successes)} · "
                 f"Pending {len(pending)} · Unconfirmed {len(unconfirmed)}\n"
                 f"Session: {self.active_label or 'Unlabeled'} · No automatic transmissions. "
-                "Recent/cache visibility ≠ RF connectivity. Latest 500 tests."
+                "Recent window: " + str(round(window / 60)) + "m · cache ≠ RF. Latest 500 tests."
             )
         )
         local = next((n for n in nodes if n.get("local")), {})
         metrics = local.get("metrics", {})
         self.query_one("#diag-health", Static).update(
             Text(
-                f"Radio cache: battery {number(metrics.get('batteryLevel'), '%')} · "
+                f"Radio cache: battery {power_text(metrics)} · "
                 f"{number(metrics.get('voltage'), ' V')} · "
                 f"Channel {number(metrics.get('channelUtilization'), '%')} · "
                 f"TX airtime {number(metrics.get('airUtilTx'), '%')} · "
@@ -369,6 +459,7 @@ class DiagnosticsPane(VerticalScroll):
         ]
         eligible = {r["id"] for r in visible}
         visible = [r for r in visible if status == "all" or r["state"] == status]
+        self.visible_targets = [r["id"] for r in visible if not r.get("local")]
         sort = self.query_one("#diag-sort", Select).value
         key = {"last heard": "age", "hops": "hops", "distance": "distance"}.get(sort)
         visible.sort(
@@ -390,32 +481,29 @@ class DiagnosticsPane(VerticalScroll):
             )
         ]
         # Preserve keyboard and scroll position unless actual diagnostic state changes.
-        signature = (
-            json.dumps([
-                (
-                    r["id"],
-                    r["state"],
-                    r["reception"],
-                    r.get("hops"),
-                    r.get("snr"),
-                    r.get("rssi"),
-                    len(r["history"]),
-                    r["success"]["response_time"] if r["success"] else None,
-                )
-                for r in visible
-            ])
-            + json.dumps([
-                (t["ident"], t["state"], t["ack_count"], t["response_time"])
-                for t in tests
-            ])
-            + str(self.selected)
-            + str(self.selected_request)
+        # Round age for freshness updates without rebuilding tables every second.
+        signature = json.dumps(
+            [
+                [
+                    {k: (int(v / 60) if k == "age" and v is not None else v) for k, v in r.items()}
+                    for r in visible
+                ],
+                tests,
+                self.selected,
+                self.selected_request,
+            ],
+            default=str,
         )
         if signature == self.last_signature:
             return
         self.last_signature = signature
         table = self.query_one("#diag-nodes", DataTable)
         cursor = table.cursor_row
+        cursor_key = (
+            table.ordered_rows[cursor].key.value
+            if table.row_count and cursor < table.row_count
+            else None
+        )
         sx, sy = table.scroll_x, table.scroll_y
         table.clear()
         for r in visible:
@@ -437,10 +525,21 @@ class DiagnosticsPane(VerticalScroll):
                 "".join(SYMBOLS[x["state"]] for x in reversed(r["history"][:20])),
                 key=r["id"],
             )
-        table.move_cursor(row=min(cursor, max(0, len(visible) - 1)), scroll=False)
-        table.scroll_to(x=sx, y=sy, animate=False)
+        table.move_cursor(
+            row=next(
+                (i for i, r in enumerate(visible) if r["id"] == cursor_key),
+                min(cursor, max(0, len(visible) - 1)),
+            ),
+            scroll=False,
+        )
+        self.call_after_refresh(table.scroll_to, x=sx, y=sy, animate=False)
         table = self.query_one("#diag-history", DataTable)
         cursor = table.cursor_row
+        cursor_key = (
+            table.ordered_rows[cursor].key.value
+            if table.row_count and cursor < table.row_count
+            else None
+        )
         hsx, hsy = table.scroll_x, table.scroll_y
         table.clear()
         for r in tests:
@@ -459,12 +558,32 @@ class DiagnosticsPane(VerticalScroll):
                 str(r["packet_id"]),
                 key=r["ident"],
             )
-        table.move_cursor(row=min(cursor, max(0, len(tests) - 1)), scroll=False)
-        table.scroll_to(x=hsx, y=hsy, animate=False)
+        table.move_cursor(
+            row=next(
+                (i for i, r in enumerate(tests) if r["ident"] == cursor_key),
+                min(cursor, max(0, len(tests) - 1)),
+            ),
+            scroll=False,
+        )
+        self.call_after_refresh(table.scroll_to, x=hsx, y=hsy, animate=False)
         selected = next(
             (r for r in tests if r["ident"] == self.selected_request), tests[0] if tests else None
         )
         self.rows = tests
+        comparisons = session_comparisons(
+            [r for r in history if not self.selected or r["destination"] == self.selected]
+        )
+        lines = [
+            "SESSION COMPARISONS · same destination · responses / settled tests (pending excluded)"
+        ]
+        for c in comparisons:
+            lines.append(
+                f"{c['label'] or 'Unlabeled'} · {names.get(c['destination'], c['destination'])}: "
+                f"{c['responses']}/{c['settled']} · median {number(c['median_seconds'], 's')} · "
+                f"min-forward SNR median {number(c['median_min_forward_snr'], 'dB')} · "
+                f"links {number(c['median_forward_links'])}/{number(c['median_return_links'])}"
+            )
+        self.query_one("#diag-compare", Static).update(Text("\n".join(lines)))
         if not selected:
             self.query_one("#diag-detail", Static).update("No recorded tests for this selection.")
             self.query_one("#diag-raw", Static).update(
@@ -496,7 +615,7 @@ class DiagnosticsPane(VerticalScroll):
         node = next((n for n in nodes if n["id"] == r["destination"]), {})
         metrics = node.get("metrics", {})
         detail.append(
-            f"Destination cache: battery {number(metrics.get('batteryLevel'), '%')} · "
+            f"Destination cache: battery {power_text(metrics)} · "
             f"{number(metrics.get('voltage'), ' V')} · "
             f"Channel {number(metrics.get('channelUtilization'), '%')} · "
             f"TX {number(metrics.get('airUtilTx'), '%')}\n"

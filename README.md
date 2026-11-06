@@ -174,3 +174,5 @@ environment, creates no service, and does not change the host's agent setup.
 Keep the history directory if you want to retain conversations. Changes you
 deliberately applied to the radio require restoring their previous values on
 that radio; removing the client does not undo them.
+
+Network panels, durable sweeps, telemetry history and extension points: [Observatory guide](docs/observatory.md).

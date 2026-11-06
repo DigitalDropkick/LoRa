@@ -13,6 +13,8 @@ from platformdirs import user_data_path
 
 from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
 from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
+from meshdeck.observations import SCHEMA as OBSERVATION_SCHEMA
+from meshdeck.observations import ObservationStore
 
 
 def data_dir(path: Path | None = None) -> Path:
@@ -30,7 +32,7 @@ def private_create(path: Path, content: str) -> None:
         stream.write(content)
 
 
-class Store(DiagnosticsStore):
+class Store(DiagnosticsStore, ObservationStore):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
         path = self.root / "history.sqlite3"
@@ -64,10 +66,15 @@ class Store(DiagnosticsStore):
         """)
 
         self.db.executescript(SCHEMA)
+        self.db.executescript(OBSERVATION_SCHEMA)
+        from meshdeck.sweeps import SCHEMA as SWEEP_SCHEMA
+
+        self.db.executescript(SWEEP_SCHEMA)
 
     def record(self, scope: str, event: dict) -> None:
         with self.lock, self.db:
             self.record_diagnostic(scope, event)
+            self.record_observation(scope, event)
             if event["kind"] == "ack":
                 status = (
                     "acknowledged"

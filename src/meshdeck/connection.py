@@ -321,6 +321,7 @@ class Session:
             if self.stopped.is_set():
                 raise MeshError("Connection was cancelled.")
             self.snapshot = self.client.ready()
+            self.snapshot.setdefault("snapshot_at", time.time())
             if self.stopped.is_set():
                 raise MeshError("Connection was cancelled.")
             with self.event_lock:
@@ -364,6 +365,7 @@ class Session:
         }:
             event.setdefault("event_id", uuid.uuid4().hex)
             event.setdefault("observed_at", time.time())
+            event.setdefault("ingested_at", time.time())
         with self.event_lock:
             if event["kind"] == "snapshot":
                 self.snapshot = {k: v for k, v in event.items() if k != "kind"}
@@ -410,7 +412,9 @@ class Session:
             not self.connected
             and not (
                 self.spec.kind in {"socket", "daemon"}
-                and operation in {"shell_status", "shell_test_script"}
+                and operation in {
+                    "shell_status", "shell_test_script", "sweep", "observatory_snapshot"
+                }
             )
         ):
             raise MeshError("Connect to a radio first.")
@@ -421,7 +425,7 @@ class Session:
                 self.connected = False
             raise
         if operation == "snapshot":
-            self.snapshot = result
+            self.snapshot = dict(result, snapshot_at=time.time())
         return result
 
     def drain(self):
