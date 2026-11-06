@@ -67,6 +67,8 @@ sanitized shell-event shape.
 The [original staging record](network-diagnostics-validation.md) documents the
 initial 73-test diagnostics pass and deployment discovery. That record describes
 the pre-deployment stage; this release is the subsequent owner-approved
-consolidation. Repository-wide lint/format and lockfile checks still have the
-previously documented baseline issues; no unrelated formatting or dependency
-upgrade is bundled into the release.
+consolidation. Repository-wide lint/format checks still have the previously documented
+baseline issues. The lockfile now matches package version 0.3.0 and declares
+`paho-mqtt==2.1.0`, which was already installed in the live environment but
+missing from project metadata. No existing dependency version was upgraded.
+`uv lock --check --offline` passes.
