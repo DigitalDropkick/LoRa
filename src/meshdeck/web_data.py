@@ -1,0 +1,332 @@
+"""Read-only projection for the optional dashboard. No Session or radio worker."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import socket
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from meshdeck.diagnostics import DiagnosticsStore
+from meshdeck.observations import ObservationStore
+from meshdeck.observatory import node_rows, overview, safe_snapshot, session_comparisons
+from meshdeck.sweeps import load_sweep
+
+
+class ReadOnlyHistory(DiagnosticsStore, ObservationStore):
+    def __init__(self, path):
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(
+            Path(path).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False, timeout=2
+        )
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA query_only=ON")
+        required = {
+            "diagnostic_requests",
+            "diagnostic_events",
+            "network_observations",
+            "diagnostic_sweeps",
+        }
+        present = {
+            r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if not required <= present:
+            self.db.close()
+            raise RuntimeError(
+                "Daemon observatory storage upgrade required. Web never migrates databases."
+            )
+
+    def close(self):
+        self.db.close()
+
+
+def cached_daemon_snapshot(path):
+    """Exactly one fixed read RPC; ignore unsolicited events and never request reconnect."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2)
+        sock.connect(str(path))
+        sock.sendall(b'{"id":"observatory","operation":"observatory_snapshot","args":{}}\n')
+        buffer, received = b"", 0
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            data = sock.recv(65536)
+            if not data:
+                break
+            received += len(data)
+            if received > 4 * 1024 * 1024:
+                raise RuntimeError("Daemon response exceeded read limit")
+            buffer += data
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                reply = json.loads(line)
+                if reply.get("id") != "observatory":
+                    continue
+                result = reply.get("result") or {}
+                if result.get("observatory_version") != 1:
+                    raise RuntimeError("Incompatible daemon observatory protocol")
+                return safe_snapshot(result)
+        raise RuntimeError("Daemon cached snapshot unavailable")
+
+
+class ObservatoryData:
+    def __init__(self, database, socket_path, *, snapshot_reader=cached_daemon_snapshot):
+        self.history = ReadOnlyHistory(database)
+        self.socket_path, self.snapshot_reader = socket_path, snapshot_reader
+        self.lock = threading.Lock()
+        self.snapshot = {}
+        self.cached = {}
+        self.last_poll = 0
+        self.daemon_available = False
+
+    def state(self, window_minutes=60):
+        with self.lock:
+            now = time.time()
+            if now - self.last_poll >= 5:
+                try:
+                    self.snapshot = self.snapshot_reader(self.socket_path)
+                    self.daemon_available = True
+                except (OSError, ValueError, RuntimeError):
+                    self.daemon_available = False
+                self.last_poll = now
+                self.cached.clear()
+            if window_minutes in self.cached:
+                return self.cached[window_minutes]
+            scope = self.snapshot.get("scope")
+            if not scope:
+                with self.history.lock:
+                    row = self.history.db.execute(
+                        "SELECT scope FROM diagnostic_requests ORDER BY requested DESC LIMIT 1"
+                    ).fetchone()
+                    scope = row[0] if row else None
+            history = self.history.diagnostic_history(scope, limit=1000) if scope else []
+            observations = self.history.diagnostic_observations(scope) if scope else {}
+            nodes = list(self.snapshot.get("nodes", []))
+            ids = {n["id"] for n in nodes}
+            for ident in {r["destination"] for r in history} - ids:
+                nodes.append(dict(id=ident, name=ident, position={}, metrics={}))
+            rows = node_rows(nodes, history, observations, window_minutes * 60, now)
+            summary = overview(rows, history)
+            for node in rows:
+                node.pop("history", None)
+                success = node.pop("success", None)
+                node["last_response"] = success["response_time"] if success else None
+                node["last_success_id"] = success["ident"] if success else None
+                node["observation"] = observations.get(node["id"])
+            with self.history.lock:
+                total = self.history.db.execute(
+                    "SELECT count(*) FROM diagnostic_requests WHERE scope=?", (scope,)
+                ).fetchone()[0]
+                sessions = [
+                    dict(r)
+                    for r in self.history.db.execute(
+                        "SELECT label,created FROM diagnostic_sessions WHERE scope=? "
+                        "ORDER BY created",
+                        (scope,),
+                    )
+                ]
+                observed_total = self.history.db.execute(
+                    "SELECT count(*) FROM network_observations WHERE scope=?", (scope,)
+                ).fetchone()[0]
+            for result in history:
+                response = next(
+                    (
+                        e
+                        for e in result["events"]
+                        if e["kind"] == "traceroute" and e.get("sender") == result["destination"]
+                    ),
+                    {},
+                )
+                result["response_rssi"] = response.get("rssi")
+                result["response_snr"] = response.get("snr")
+                result.pop("events", None)
+                result.pop("submission", None)
+            samples = self.history.observation_history(scope, limit=500) if scope else []
+            result = dict(
+                schema_version=1,
+                scope=scope,
+                generated_at=now,
+                daemon_available=self.daemon_available,
+                connected=self.daemon_available and self.snapshot.get("connected", False),
+                snapshot_at=self.snapshot.get("snapshot_at"),
+                local_id=self.snapshot.get("local_id"),
+                demo=self.snapshot.get("demo", False),
+                mqtt_proxy=self.snapshot.get("mqtt_proxy", "Unknown"),
+                summary=summary,
+                nodes=rows,
+                history=history,
+                sessions=sessions,
+                comparisons=session_comparisons(history),
+                observations=samples,
+                sweep=load_sweep(self.history, scope),
+                window_minutes=window_minutes,
+                total_tests=total,
+                total_observations=observed_total,
+                history_limit=1000,
+                observation_limit=500,
+            )
+            self.cached[window_minutes] = result
+            return result
+
+    def evidence(self, ident):
+        state = self.state()
+        return next(
+            (
+                r
+                for r in self.history.diagnostic_history(state["scope"], limit=5000)
+                if r["ident"] == ident
+            ),
+            None,
+        )
+
+    def close(self):
+        self.history.close()
+
+
+def export_report(state, *, identities=False, coordinates="omit", session=None):
+    """Explicit portable schema. Default exports omit precise location and real identities."""
+    aliases = {}
+
+    def alias(value, prefix="node"):
+        if value is None:
+            return None
+        if identities:
+            return value
+        key = (prefix, value)
+        if key not in aliases:
+            aliases[key] = f"{prefix}-{sum(k[0] == prefix for k in aliases) + 1:03}"
+        return aliases[key]
+
+    nodes = []
+    for node in state["nodes"]:
+        row = dict(
+            id=alias(node["id"]),
+            name=node["name"] if identities else alias(node["id"]),
+            last_heard=node.get("last_heard"),
+            reception=node["reception"],
+            metrics=node.get("metrics", {}),
+        )
+        pos = node.get("position", {})
+        if coordinates != "omit" and "latitude" in pos and "longitude" in pos:
+            row["position"] = {
+                k: round(pos[k], 2) if coordinates == "coarse" else pos[k]
+                for k in ("latitude", "longitude")
+            }
+        nodes.append(row)
+    tests = []
+    for row in state["history"]:
+        if session is not None and row["label"] != session:
+            continue
+        item = {
+            k: row.get(k)
+            for k in (
+                "requested",
+                "response_time",
+                "elapsed",
+                "state",
+                "transport",
+                "rf_verified",
+                "route_complete",
+                "response_rssi",
+                "response_snr",
+            )
+        }
+        item.update(
+            source=alias(row["source"]),
+            destination=alias(row["destination"]),
+            session=alias(row["label"], "session"),
+        )
+        for direction in ("forward", "back"):
+            route = row[direction]
+            item[direction] = (
+                dict(route, nodes=[alias(n) for n in route["nodes"]]) if route else None
+            )
+        tests.append(item)
+    measurements = []
+    for observation in state.get("observations", []):
+        values = dict(observation["measurements"])
+        position = values.pop("position", None)
+        if position and coordinates != "omit":
+            values["position"] = {
+                k: round(v, 2) if coordinates == "coarse" else v
+                for k, v in position.items()
+                if k in {"latitude", "longitude"}
+            }
+        from meshdeck.diagnostics import transport
+
+        measurements.append(
+            dict(
+                node=alias(observation["node"]),
+                kind=observation["kind"],
+                observed=observation["observed"],
+                ingested=observation["ingested"],
+                measurement_time=observation["measurement_time"],
+                values=values,
+                transport=transport(observation["evidence"]),
+            )
+        )
+    return dict(
+        schema_version=1,
+        exported_at=state["generated_at"],
+        observer=alias(state["scope"], "observer"),
+        identities=identities,
+        coordinate_precision=coordinates,
+        total_stored_tests=state["total_tests"],
+        included_tests=len(tests),
+        measurements=measurements,
+        measurement_window="Latest 500 observations; not restricted to test session labels",
+        history_limit=state["history_limit"],
+        nodes=nodes,
+        tests=tests,
+        interpretation="Responses confirm exchanges at recorded times, "
+        "not current RF-only reachability. "
+        "Pseudonyms and coarse positions are privacy aids, not guaranteed anonymity.",
+    )
+
+
+def csv_export(report):
+    fields = (
+        "requested",
+        "response_time",
+        "source",
+        "destination",
+        "session",
+        "state",
+        "elapsed",
+        "transport",
+        "forward",
+        "back",
+        "forward_snr_db",
+        "return_snr_db",
+        "forward_links",
+        "return_links",
+    )
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=fields)
+    writer.writeheader()
+    for test in report["tests"]:
+        row = {k: test.get(k) for k in fields}
+        for direction, snr, hops in (
+            ("forward", "forward_snr_db", "forward_links"),
+            ("back", "return_snr_db", "return_links"),
+        ):
+            route = test[direction] or {}
+            row[direction] = " → ".join(n or "Unknown hop" for n in route.get("nodes", []))
+            row[snr], row[hops] = json.dumps(route.get("snr_db", [])), route.get("hops")
+        writer.writerow(
+            {
+                k: "'" + v
+                if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
+                else v
+                for k, v in row.items()
+            }
+        )
+    return stream.getvalue()
+
+
+def etag(value):
+    return '"' + hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest() + '"'

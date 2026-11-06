@@ -1,0 +1,130 @@
+"""Optional read-only private dashboard. Install with the separate `web` extra."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from meshdeck.web_auth import AccessPolicy, ServeAccess
+from meshdeck.web_data import ObservatoryData, csv_export, etag, export_report
+
+ASSETS = Path(__file__).with_name("web_assets")
+
+
+def create_app(data, access):
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        data.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def boundary(request: Request, call_next):
+        if not await run_in_threadpool(access.allowed, request):
+            response = Response(
+                "This private observatory requires an authorized Tailscale device.", status_code=403
+            )
+        elif request.method not in {"GET", "HEAD"}:
+            response = Response(
+                "Read-only interface", status_code=405, headers={"Allow": "GET, HEAD"}
+            )
+        else:
+            response = await call_next(request)
+        response.headers.update(
+            {
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; "
+                "style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; "
+                "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+            }
+        )
+        return response
+
+    @app.get("/")
+    def index():
+        return FileResponse(ASSETS / "index.html")
+
+    @app.get("/assets/{name}")
+    def asset(name: Literal["app.js", "style.css"]):
+        return FileResponse(ASSETS / name)
+
+    @app.get("/api/state")
+    def state(request: Request, window_minutes: int = Query(60, ge=1, le=10080)):
+        value = data.state(window_minutes)
+        tag = etag(value)
+        if request.headers.get("if-none-match") == tag:
+            return Response(status_code=304, headers={"ETag": tag})
+        return JSONResponse(value, headers={"ETag": tag})
+
+    @app.get("/api/evidence/{ident}")
+    def evidence(ident: str):
+        if len(ident) > 64:
+            raise HTTPException(404)
+        result = data.evidence(ident)
+        if not result:
+            raise HTTPException(404)
+        return result
+
+    @app.get("/api/export.{format}")
+    def export(
+        format: Literal["json", "csv"],
+        identities: bool = False,
+        coordinates: Literal["omit", "coarse", "precise"] = "omit",
+        session: str | None = Query(None, max_length=80),
+    ):
+        report = export_report(
+            data.state(), identities=identities, coordinates=coordinates, session=session
+        )
+        content = (
+            json.dumps(report, indent=2, allow_nan=False)
+            if format == "json"
+            else csv_export(report)
+        )
+        return Response(
+            content,
+            media_type="application/json" if format == "json" else "text/csv",
+            headers={"Content-Disposition": f'attachment; filename="meshdeck-report.{format}"'},
+        )
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Private read-only MeshDeck web dashboard")
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text())
+    policy = AccessPolicy(
+        config["serve_host"],
+        tuple(config.get("allowed_logins", [])),
+        tuple(config.get("allowed_devices", [])),
+    )
+    data = ObservatoryData(config["database"], config["socket"])
+    app = create_app(data, ServeAccess(policy))
+    import uvicorn
+
+    # Deliberately no bind-address flag: Serve is the only remote entry point.
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=int(config.get("port", 8765)),
+        proxy_headers=False,
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

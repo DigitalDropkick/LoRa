@@ -1,0 +1,32 @@
+[Unit]
+Description=MeshDeck private read-only network observatory
+After=network.target meshdeck.service tailscaled.service
+
+[Service]
+Type=simple
+User=ddropkick
+Group=ddropkick
+WorkingDirectory=/home/ddropkick/LoRa-web
+ExecStart=/home/ddropkick/LoRa-web/.venv/bin/python -m meshdeck.web --config /home/ddropkick/.config/meshdeck/web.json
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

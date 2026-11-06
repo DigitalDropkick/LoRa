@@ -12,3 +12,6 @@ dist/
 
 # Host-only MQTT credentials; never publish these values.
 mqtt-proxy.json
+
+# Host-only web access policy; never publish owner identities.
+web.json
