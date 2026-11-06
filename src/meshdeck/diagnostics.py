@@ -314,12 +314,13 @@ class DiagnosticsStore:
                 (scope, safe["sender"], stamp, json.dumps(safe)),
             )
 
-    def diagnostic_history(self, scope, now=None, limit=500):
+    def diagnostic_history(self, scope, now=None, limit=500, ident=None):
         now = time.time() if now is None else now
         with self.lock:
             rows = self.db.execute(
-                "SELECT * FROM diagnostic_requests WHERE scope=? ORDER BY requested DESC LIMIT ?",
-                (scope, max(1, min(limit, 5000))),
+                "SELECT * FROM diagnostic_requests WHERE scope=? AND (? IS NULL OR ident=?) "
+                "ORDER BY requested DESC LIMIT ?",
+                (scope, ident, ident, max(1, min(limit, 5000))),
             ).fetchall()
             result = []
             for row in rows:

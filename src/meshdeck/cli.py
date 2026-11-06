@@ -74,6 +74,9 @@ def parser() -> argparse.ArgumentParser:
     history.add_argument("--channel", type=int)
     history.add_argument("--peer")
     history.add_argument("--limit", type=int, default=200)
+    from meshdeck.monitor_cli import add_parser as add_monitor_parser
+
+    add_monitor_parser(sub)
     diagnostics = sub.add_parser("diagnostics", help="Read local diagnostics without radio traffic")
     diagnostics.add_argument("--scope", required=True)
     diagnostics.add_argument("--to")
@@ -240,6 +243,11 @@ def confirmed(args):
 def execute(args, store, output=emit) -> int:
     out = lambda value: output(value, as_json=args.json)  # noqa: E731
     command = args.command or "ui"
+    if command == "monitor":
+        from meshdeck.monitor_cli import execute as monitor_execute
+
+        out(monitor_execute(args, store))
+        return 0
     if command == "sweep":
         from meshdeck.trace_sweep import run_sweep
 

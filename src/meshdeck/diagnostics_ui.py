@@ -11,6 +11,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Collapsible, DataTable, Input, Label, Select, Static
 
 from meshdeck.diagnostics import SUCCESS, finite
+from meshdeck.intelligence import intelligence_report
 from meshdeck.model import MeshError, display
 from meshdeck.observatory import (  # re-export
     node_rows,
@@ -117,11 +118,13 @@ class DiagnosticsPane(VerticalScroll):
     }
     DiagnosticsPane.compact #diag-summary { height: 2; }
     DiagnosticsPane.compact .panel-title { height: 1; }
+    #diag-monitor-scroll { height: auto; max-height: 12; }
     DiagnosticsPane.compact .panel-title Label { padding: 0 1; }
     DiagnosticsPane.compact .panel-title Button { height: 1; border: none; padding: 0; }
     DiagnosticsPane.compact #diag-panels { min-height: 10; }
     DiagnosticsPane.expanded #diag-summary, DiagnosticsPane.expanded #diag-health,
-    DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status {
+    DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status,
+    DiagnosticsPane.expanded #diag-monitoring {
         display: none;
     }
     DiagnosticsPane.expanded #diag-panels { min-height: 5; }
@@ -139,10 +142,14 @@ class DiagnosticsPane(VerticalScroll):
         self.visible_targets = []
         self.preview = None
         self.maximized = None
+        self.monitor_at = 0
 
     def compose(self):
         yield Static("Connect to inspect diagnostics.", id="diag-summary", markup=False)
         yield Static("", id="diag-health", markup=False)
+        with Collapsible(title="Power · critical nodes · local alerts", id="diag-monitoring"):
+            with VerticalScroll(id="diag-monitor-scroll"):
+                yield Static("Monitoring not configured.", id="diag-monitor-detail", markup=False)
         with Collapsible(
             title="Filters · session · sweep controls", collapsed=True, id="diag-controls"
         ):
@@ -384,6 +391,31 @@ class DiagnosticsPane(VerticalScroll):
         if not self.display or self.app.view("#tabs").active != "diagnostics-tab":
             return
         session, store = self.app.session, self.app.store
+        if time.monotonic() - self.monitor_at >= 30:
+            self.monitor_at = time.monotonic()
+            report = intelligence_report(store, dict(self.app.snap, scope=session.scope))
+            lines = ["Passive monitoring · notifications disabled · cache ≠ current power"]
+            for power in report["power"]:
+                if not (power["policy"]["enabled"] or power["policy"]["critical"]):
+                    continue
+                level = (
+                    "Powered (charge unknown)"
+                    if power["external_power"]
+                    else number(power["reported_percent"], "% reported")
+                )
+                lines.append(
+                    f"{power['name']} · {power['status']} · {number(power['voltage'], ' V')} · "
+                    f"{level} · telemetry {stamp(power['last_telemetry'])}"
+                )
+            for path in report["paths"]:
+                lines.append(f"{path['label']}: {path['status']}")
+            for alert in report["alerts"]:
+                if alert["resolved"] is None:
+                    lines.append(
+                        f"[{alert['severity']}] {alert['node']} {alert['rule']}: "
+                        + alert["evidence"]["detail"]
+                    )
+            self.query_one("#diag-monitor-detail", Static).update(Text("\n".join(lines)))
         history = store.diagnostic_history(session.scope)
         observations = store.diagnostic_observations(session.scope)
         nodes = self.app.snap.get("nodes", [])

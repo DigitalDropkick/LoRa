@@ -24,6 +24,9 @@ On **SER3D**, use the existing 24/7 daemon socket:
 ~/.local/bin/mesh --socket "$HOME/.local/state/meshdeck/meshdeck.sock" ui
 ```
 
+Passive solar monitoring, local alerts, critical-node readiness and field-test records
+are documented in [Network intelligence](docs/network-intelligence.md).
+
 Press **7** for Shell and **8** for Network diagnostics. See the
 [SER3D release record](docs/ser3d-release-20261106.md) for deployment and rollback.
 

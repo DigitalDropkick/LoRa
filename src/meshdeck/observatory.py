@@ -63,6 +63,7 @@ def safe_snapshot(snapshot, connected=None):
         "nodes": nodes,
         "mqtt_proxy": snapshot.get("mqtt_proxy", "Unknown"),
         "snapshot_at": snapshot.get("snapshot_at"),
+        "monitoring_status": snapshot.get("monitoring_status", "Unknown"),
     }
 
 

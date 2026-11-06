@@ -74,6 +74,10 @@ class RadioDaemon:
         from meshdeck.sweeps import SweepController
 
         self.sweeps = SweepController(store, lambda: self.session)
+        from meshdeck.intelligence import MonitorEngine
+
+        self.monitor = MonitorEngine(store)
+        self.monitor_error = False
         self.shell_bridge = create_bridge(
             self._send_shell_reply, on_event=self.fanout.broadcast,
             snapshot_provider=self._shell_snapshot,
@@ -417,6 +421,17 @@ class RadioDaemon:
                     self.session.call("snapshot")
                     self.fanout.broadcast({"kind": "snapshot", **self._ui_snapshot()})
 
+            try:
+                self.monitor.tick(self.session.snapshot, self.session.connected)
+                self.monitor_error = False
+            except Exception:
+                if not self.monitor_error:
+                    self.fanout.broadcast({
+                        "kind": "notice",
+                        "text": "Passive monitoring evaluation unavailable; radio operation continues.",
+                    })
+                self.monitor_error = True
+
     def _shell_snapshot(self):
         return dict(self.session.snapshot or {}, connected=bool(self.session.connected))
 
@@ -424,4 +439,5 @@ class RadioDaemon:
         result = enrich_snapshot(self.session.snapshot, self.shell_bridge, self.session.connected)
         result["diagnostics_version"] = 1
         result["observatory_version"] = 1
+        result["monitoring_status"] = "unavailable" if self.monitor_error else "enabled"
         return result
