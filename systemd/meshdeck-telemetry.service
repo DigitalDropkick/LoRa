@@ -1,0 +1,27 @@
+[Unit]
+Description=MeshDeck stale-only device telemetry collection
+After=meshdeck.service
+ConditionPathExists=/home/ddropkick/.local/state/meshdeck/meshdeck.sock
+
+[Service]
+Type=oneshot
+User=ddropkick
+Group=ddropkick
+WorkingDirectory=/home/ddropkick/LoRa
+ExecStart=/home/ddropkick/.local/bin/mesh --socket /home/ddropkick/.local/state/meshdeck/meshdeck.sock --json monitor --scope radio:!cba00f77 collection run --allow-transmit
+TimeoutStartSec=60
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ddropkick/.local/share/meshdeck
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryMax=192M
+CPUQuota=20%
+TasksMax=32

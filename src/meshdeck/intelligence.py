@@ -203,6 +203,7 @@ def intelligence_report(store, snapshot, now=None, days=7):
         shared_packets=store.shared_packet_receipts(),
         drills=drills,
         notification_delivery="disabled",
+        collection=store.collection_status(scope, now),
         sample_limit=50000,
         sample_limit_hit=len(samples) >= 50000,
         history_limit=5000,

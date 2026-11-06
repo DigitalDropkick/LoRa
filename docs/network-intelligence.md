@@ -1,8 +1,10 @@
 # Passive power monitoring and network intelligence
 
 This release adds daemon-local monitoring, a terminal summary, and shared read
-models for the separately installed web dashboard. It adds **no radio polling**,
-background sweeps, radio-setting writes or external notification delivery.
+models for the separately installed web dashboard. Monitoring itself is passive.
+An optional, separately enabled [stale telemetry collector](telemetry-collection.md)
+can request overdue device metrics. There are no background sweeps, radio-setting
+writes or external notification delivery.
 
 ## Solar / power interpretation
 
