@@ -166,3 +166,11 @@ rollback, use the separately preserved terminal release and leave additive table
 and all newer history intact. A fresh full source backup and consistent SQLite
 backup precede production integration; deploy evidence records the exact paths
 and commits. Never restore an old database over newer observations.
+
+## Optional regular telemetry
+
+Solar & power monitoring shows the separate collector's last check, per-node minimum
+interval, next eligible time, last attempt result and backoff. These are read-only
+status fields; opening a browser never enables or triggers collection. A stale
+check warns that the scheduler may not be running. See
+[telemetry collection](telemetry-collection.md) for owner-enabled setup and rollback.

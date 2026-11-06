@@ -3,6 +3,18 @@
  let report=null, selected=null, polled=0, loading=false, force=false, signature='';
  const status = s => `<span class="power-state ${esc(s)}">${esc(s)}</span>`;
  const byId = id => report?.power.find(n=>n.node===id);
+ function collectionText(n){
+  const target=report.collection?.targets?.find(t=>t.node===n.node);
+  if(!target?.enabled)return 'Listening for telemetry · scheduled requests disabled for this node.';
+  if(!n.policy.enabled||n.policy.maintenance_until>report.generated_at)return 'Scheduled requests paused by monitoring preferences or maintenance.';
+  const last=target.last_request;
+  return `Stale-only collection · minimum ${target.interval_seconds/60} minutes. Fresh readings postpone requests. ${last?'Last scheduled attempt '+last.state+' at '+stamp(last.requested)+'.':'No scheduled attempt yet.'} Earliest next request ${stamp(target.next_eligible)}, subject to airtime and activity checks.${target.failures?' Backoff '+target.backoff_seconds/60+' minutes.':''}`;
+ }
+ function renderCollection(){
+  const collection=report.collection||{}, targets=(collection.targets||[]).filter(t=>t.enabled), check=collection.collector;
+  const current=check?`${report.generated_at-check.checked>720?'Check is stale':'Last check'} ${stamp(check.checked)} · ${check.state}. ${check.detail}`:'Collector has not checked yet.';
+  $('power-collection').textContent=targets.length?`Stale-only collection configured for ${targets.length} remote node(s). ${current} Browser refreshes only read stored data.`:'Automatic telemetry requests disabled. Power history grows from received observations.';
+ }
  function renderCards(){
   const enrolled=report.power.filter(n=>n.policy.enabled||n.policy.critical);
   $('power-cards').innerHTML=enrolled.length?enrolled.map(n=>`<button class="card power-card ${selected===n.node?'selected':''}" data-power="${esc(n.node)}">${status(n.status)}<h3>${esc(n.name)}</h3><span class="mono">${esc(n.node)} · ${esc(n.hardware)}</span><div class="voltage">${finite(n.voltage)?num(n.voltage):'—'}<small>V</small></div><p>${n.external_power?'Powered · charge unknown':num(n.reported_percent,'% reported')}</p><p class="caption">${n.last_telemetry?'Measurement '+age(n.telemetry_age):'Awaiting retained device telemetry'}</p></button>`).join(''):'<div class="card power-empty">No monitored nodes configured. Passive telemetry remains available below.</div>';
@@ -30,12 +42,13 @@
  }
  function renderPower(){
   if(state.demo){['power','readiness','reliability','geography'].forEach(id=>{const e=$(id).querySelector('.eyebrow');if(!e.textContent.startsWith('SIMULATED'))e.textContent='SIMULATED DATA / '+e.textContent;});}
-  renderCards();const n=byId(selected);if(!n)return;
+  renderCards();renderCollection();const n=byId(selected);if(!n)return;
   const old=$('power-node').value;
   $('power-node').replaceChildren(...report.power.map(n=>new Option(`${n.name} · ${n.node}`,n.node)));$('power-node').value=selected||old;
   $('power-count').textContent=`${n.total_samples} retained samples in ${report.days===1?'24 hours':report.days+' days'} · ${n.samples.length} plot points`;
   const fields=[['Reported battery',num(n.reported_percent,'%')],['Battery voltage',num(n.voltage,' V')],['Powered indication',n.external_power?'Yes · protocol 101':'Unknown'],['Charging / solar input','Unknown'],['Device uptime',num(n.uptime_seconds,' seconds')],['Measurement age',age(n.telemetry_age)],['Observed at collector',stamp(n.last_telemetry)],['Source/effective time',stamp(n.measurement_at)]];
   $('power-detail').innerHTML=`<div class="card-head"><h3>${esc(n.name)} <span class="mono">${esc(n.hardware)}</span></h3>${status(n.status)}</div><div class="power-detail-grid">${fields.map(([k,v])=>`<div><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('')}</div><p class="caption">${n.warnings.map(esc).join(' ')}</p><p class="caption">Last retained low observation: ${n.latest_low_event?esc(stamp(n.latest_low_event.observed))+' · '+num(n.latest_low_event.voltage,' V'):'None retained'}. Silence policy ${n.policy.silence_hours}h · ${n.policy.maintenance_until>report.generated_at?'Maintenance until '+esc(stamp(n.policy.maintenance_until)):'Monitoring '+(n.policy.enabled?'enabled':'not enrolled')}.</p><details><summary>Inspect retained measurement evidence</summary><pre>${esc(JSON.stringify(n.samples.slice(-20),null,2))}</pre><p class="caption">Latest 20 displayed samples; source times and transport evidence preserved.</p></details><p id="power-chart-reading" class="caption" aria-live="polite">Focus or point to a graph measurement for its timestamp.</p>`;
+  const collectionNote=document.createElement('p');collectionNote.className='caption';collectionNote.id='power-collection-node';collectionNote.textContent=collectionText(n);$('power-detail').prepend(collectionNote);
   graph('voltage-chart',n,'voltage');graph('battery-chart',n,'batteryLevel',true);
   $('voltage-note').textContent=`Voltage is not a charge estimate. Warning ${num(n.policy.warning_voltage,' V')} / critical ${num(n.policy.critical_voltage,' V')} are configurable application policies. Observed slope ${num(n.voltage_slope_v_per_hour,' V/hour')}. Gaps longer than the silence policy break the line.`;
   const powered=n.samples.filter(s=>s.metrics.batteryLevel===101),resets=n.possible_restarts;

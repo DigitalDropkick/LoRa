@@ -288,6 +288,8 @@ def test_monitor_api_is_readonly_and_exports_power_safely(data):
         assert result.status_code == 200, result.text
         report = result.json()
         assert report["notification_delivery"] == "disabled"
+        assert report["collection"]["targets"] == []
+        assert client.post("/api/collection", headers=HEADERS).status_code == 405
         solar = next(n for n in report["power"] if n["node"] == DEST)
         assert solar["external_power"] is True and solar["reported_percent"] is None
         assert solar["charging"] is None
@@ -391,3 +393,32 @@ def test_concurrent_analysis_stays_readonly(data):
         reports = list(pool.map(lambda i: data.analysis(1 if i % 2 else 7), range(20)))
     assert all(len(r["power"]) == 2 for r in reports)
     assert data.history.db.total_changes == before
+
+
+def test_collection_status_readonly_and_missing_optional_tables(tmp_path):
+    store = Store(tmp_path)
+    store.set_monitoring_policy(SCOPE, DEST, {"enabled": True})
+    store.configure_collection(SCOPE, DEST, 30, now=time.time())
+    store.collection_note(SCOPE, "waiting", "Fresh data; no request.", time.time())
+    reader = ReadOnlyHistory(tmp_path / "history.sqlite3")
+    status = reader.collection_status(SCOPE)
+    assert status["targets"][0]["interval_seconds"] == 1800
+    assert status["collector"]["state"] == "waiting"
+    assert not status["requests"]
+    with pytest.raises(sqlite3.OperationalError):
+        reader.configure_collection(SCOPE, DEST, 60)
+    reader.close()
+    with store.db:
+        for name in (
+            "telemetry_collection",
+            "telemetry_collection_requests",
+            "telemetry_collection_status",
+        ):
+            store.db.execute(f'DROP TABLE "{name}"')
+    store.close()
+    reader = ReadOnlyHistory(tmp_path / "history.sqlite3")
+    assert reader.collection_status(SCOPE)["targets"] == []
+    assert not reader.db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='telemetry_collection'"
+    ).fetchone()
+    reader.close()

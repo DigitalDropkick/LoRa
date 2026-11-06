@@ -19,9 +19,10 @@ from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import ObservationStore
 from meshdeck.observatory import node_rows, overview, safe_snapshot, session_comparisons
 from meshdeck.sweeps import load_sweep
+from meshdeck.telemetry_collection import CollectionStore
 
 
-class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore):
+class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore):
     def __init__(self, path):
         self.lock = threading.RLock()
         self.db = sqlite3.connect(

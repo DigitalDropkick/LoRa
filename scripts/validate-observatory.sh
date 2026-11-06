@@ -3,8 +3,8 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 uv sync --frozen --extra dev --extra web
 uv run --frozen --extra dev --extra web ruff check \
-  src/meshdeck/{observatory,observations,sweeps,diagnostics_ui,trace_sweep,power,monitoring_storage,intelligence,coverage,monitor_cli,web,web_auth,web_data}.py \
-  tests/test_{observatory,monitoring,web}.py scripts/observatory-preview.py
+  src/meshdeck/{observatory,observations,sweeps,diagnostics_ui,trace_sweep,power,monitoring_storage,intelligence,coverage,monitor_cli,telemetry_collection,web,web_auth,web_data}.py \
+  tests/test_{observatory,monitoring,telemetry_collection,web}.py scripts/observatory-preview.py
 uv run --frozen --extra dev --extra web pytest -q
 uv lock --check --offline
 uv build --wheel --offline

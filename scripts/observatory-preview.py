@@ -195,6 +195,9 @@ def seed(root):
             label="Solar M6 on porch post",
         )
     snap = dict(scope=scope, local_id=source, connected=True, nodes=nodes)
+    store.configure_collection(scope, nodes[3]["id"], 30, now=now)
+    store.configure_collection(scope, nodes[2]["id"], 60, now=now)
+    store.collection_note(scope, "waiting", "Simulated status; no radio connection.", now)
     MonitorEngine(store).tick(snap, True, now)
     store.close()
     return dict(
