@@ -121,6 +121,7 @@ def test_alerts_persist_deduplicate_and_missing_data_cannot_recover(tmp_path):
     engine.tick(snapshot(), True, NOW + 30)
     assert store.db.execute("SELECT count(*) FROM monitor_alert_events").fetchone()[0] == count
     store.close()
+
     store = Store(tmp_path)
     engine = MonitorEngine(store)
     telemetry(store, NOW + 60, "partial", uptimeSeconds=1000)
@@ -153,6 +154,18 @@ def test_alerts_persist_deduplicate_and_missing_data_cannot_recover(tmp_path):
         ).fetchone()[0]
         >= 2
     )
+    store.close()
+
+
+def test_history_window_does_not_change_current_freshness(tmp_path):
+    store = Store(tmp_path)
+    store.set_monitoring_policy(SCOPE, DEST, POLICY)
+    telemetry(store, NOW - 2 * 86400, voltage=3.3)
+    day = intelligence_report(store, snapshot(), NOW, days=1)["power"][0]
+    week = intelligence_report(store, snapshot(), NOW, days=7)["power"][0]
+    assert day["status"] == week["status"] == "stale"
+    assert day["last_telemetry"] == week["last_telemetry"] == NOW - 2 * 86400
+    assert day["samples"] == [] and len(week["samples"]) == 1
     store.close()
 
 
