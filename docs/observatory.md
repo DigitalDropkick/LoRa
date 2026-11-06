@@ -102,6 +102,9 @@ it never reconnects or queries the radio. Other IPC behavior is retained.
 
 ## Future Extension Points
 
+Phase 2 now implements [passive power monitoring and local alerts](network-intelligence.md).
+The following original extension notes describe the Phase 1 boundary.
+
 Solar health can read the append-only observation timeline for voltage, battery,
 uptime and freshness without changing ingestion or either UI. Reboot detection
 and alerting remain future work; external power does not establish active charging.
