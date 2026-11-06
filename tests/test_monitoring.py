@@ -64,6 +64,8 @@ def test_cache_is_not_current_telemetry_unknown_profile_has_no_voltage_threshold
     r = power_report(dict(NODE, metrics={"voltage": 3.3}), [], POLICY, NOW)
     assert r["voltage"] == 3.3 and r["status"] == "unknown"
     assert r["conditions"]["critical_voltage"]["state"] == "unknown"
+    assert power_report(NODE, [sample(uptimeSeconds=100)], POLICY, NOW)["status"] == "unknown"
+    assert power_report(NODE, [sample(batteryLevel=101)], POLICY, NOW)["status"] == "unknown"
     r = power_report(NODE, [sample(voltage=3.3)], {}, NOW)
     assert r["conditions"]["critical_voltage"]["state"] == "unknown"
 

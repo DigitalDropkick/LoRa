@@ -270,6 +270,8 @@ def power_report(node, rows, policy, now):
         if "critical_voltage" in active
         else "degraded"
         if active
+        else "unknown"
+        if percent is None and (v is None or p["warning_voltage"] is None)
         else "observed-normal"
     )
     return dict(
