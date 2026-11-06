@@ -17,8 +17,21 @@ bridge or radio ownership. There is no dependency from the daemon to the web app
   without external tiles, CDNs or location requests. This release has no street
   basemap. Selected traceroute segments appear only when both adjacent endpoints
   have known coordinates. Unknown intermediate positions leave gaps. The map
-  uses current cached coordinates, not historical test-time locations. Dashed
-  links represent reported routes, never an assertion of RF-only connectivity.
+  uses retained positions from the hour before each historical test for route
+  segments. Current cached node markers remain separate. Dashed links represent
+  reported routes, never an assertion of RF-only connectivity. Leaflet 1.9.4 is
+  bundled locally under its BSD license. Locations default to 0.01° generalization
+  on screen; exact positions require the private-display checkbox. Evidence and
+  geographic-bounds filters synchronize with the node table.
+- Solar & power: 24h/7d/30d/90d histories, voltage and device percentage graphed
+  independently, 101 powered indications, possible uptime resets, freshness and
+  configurable policy thresholds. Graph hover/focus exposes timestamps; raw
+  measurement evidence is expandable. Missing metrics remain unknown.
+- Readiness & alerts: critical-node status, required paths, last exchanges, local
+  alert episodes, maintenance/recovery state and recorded outage drills. External
+  delivery is disabled. Configuration and field/drill annotation use local CLI.
+- Network health: seven-day settled-test response fractions, median RTT, last
+  exchange, route changes and power state; expandable tables and station freshness.
 - Experiments: session/destination comparisons, explicit response denominators,
   median timings/link counts/SNR and relative signal trends. Missing values are
   not plotted as zero. Route inspector separates forward/return paths and shows
@@ -36,7 +49,13 @@ The dashboard reviews the latest **1,000 tests** and **500 observations** for th
 observing radio and reports total stored counts. Nothing is deleted. Comparisons
 and exports describe that bounded window. Raw evidence can be fetched for the
 latest 5,000 tests. Older records remain in SQLite for future paginated analysis.
-There is no automatic test, sweep, telemetry request, alert, or retry on page load.
+There is no automatic test, sweep, telemetry request or retry on page load.
+Local alerts are evaluated passively by the existing daemon, independently of browsers.
+The intelligence endpoint shares a 30-second cache, reads up to 50,000 telemetry
+samples, and bounds graph output while retaining extrema. Power JSON/CSV exports
+use explicit allowlists and pseudonyms by default; private field-test coordinates
+are always omitted, shared field coordinates are at most 0.01° precision.
+Power exports contain the displayed sample set, not a full unbounded database dump.
 
 ## Architecture and safety
 
@@ -52,11 +71,12 @@ an old database cannot be silently migrated by the browser service.
 Five-second polling is bounded and shared across viewers; background tabs slow
 to 30 seconds and conditional requests use ETags. Missing daemon status is marked
 stale while history remains available. Snapshot freshness is cache age, not the
-age of every underlying telemetry sample. Future solar health, historical mapping,
-reliability metrics and observer aggregation can use the structured source,
-observation/ingestion/measurement times and provenance described in
-[Future Extension Points](observatory.md#future-extension-points). No additional
-automation or multi-station collection is implemented in this release.
+age of every underlying telemetry sample. Passive power, alert and reliability
+read models are documented in [Network intelligence](network-intelligence.md).
+Authenticated remote station ingestion, external notifications, automatic history
+compaction and terrain-based prediction are deferred. Measurement gaps are
+investigation prompts, not predicted repeater sites. No station enrollment or
+new write endpoints are exposed by this release.
 
 ## Tailscale access boundary
 

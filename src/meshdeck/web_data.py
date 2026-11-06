@@ -12,13 +12,16 @@ import threading
 import time
 from pathlib import Path
 
+from meshdeck.coverage import coverage_report
 from meshdeck.diagnostics import DiagnosticsStore
+from meshdeck.intelligence import intelligence_report
+from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import ObservationStore
 from meshdeck.observatory import node_rows, overview, safe_snapshot, session_comparisons
 from meshdeck.sweeps import load_sweep
 
 
-class ReadOnlyHistory(DiagnosticsStore, ObservationStore):
+class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore):
     def __init__(self, path):
         self.lock = threading.RLock()
         self.db = sqlite3.connect(
@@ -31,6 +34,14 @@ class ReadOnlyHistory(DiagnosticsStore, ObservationStore):
             "diagnostic_events",
             "network_observations",
             "diagnostic_sweeps",
+            "monitor_policies",
+            "monitor_alerts",
+            "monitor_alert_events",
+            "monitor_stations",
+            "station_receipts",
+            "readiness_paths",
+            "field_tests",
+            "outage_drills",
         }
         present = {
             r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -82,6 +93,7 @@ class ObservatoryData:
         self.cached = {}
         self.last_poll = 0
         self.daemon_available = False
+        self.analysis_cache = {}
 
     def state(self, window_minutes=60):
         with self.lock:
@@ -103,6 +115,14 @@ class ObservatoryData:
                         "SELECT scope FROM diagnostic_requests ORDER BY requested DESC LIMIT 1"
                     ).fetchone()
                     scope = row[0] if row else None
+                    if not scope:
+                        station = self.history.db.execute(
+                            "SELECT scope,snapshot FROM monitor_stations "
+                            "ORDER BY last_seen DESC LIMIT 1"
+                        ).fetchone()
+                        if station:
+                            scope = station["scope"]
+                            self.snapshot = json.loads(station["snapshot"])
             history = self.history.diagnostic_history(scope, limit=1000) if scope else []
             observations = self.history.diagnostic_observations(scope) if scope else {}
             nodes = list(self.snapshot.get("nodes", []))
@@ -156,6 +176,7 @@ class ObservatoryData:
                 local_id=self.snapshot.get("local_id"),
                 demo=self.snapshot.get("demo", False),
                 mqtt_proxy=self.snapshot.get("mqtt_proxy", "Unknown"),
+                monitoring_status=self.snapshot.get("monitoring_status", "Unknown"),
                 summary=summary,
                 nodes=rows,
                 history=history,
@@ -182,6 +203,44 @@ class ObservatoryData:
             ),
             None,
         )
+
+    def analysis(self, days=7):
+        state = self.state()
+        with self.lock:
+            now = time.time()
+            key = (state["scope"], days)
+            cached = self.analysis_cache.get(key)
+            if cached and now - cached["generated_at"] < 30:
+                return cached
+            snapshot = dict(self.snapshot, scope=state["scope"])
+            if not snapshot.get("nodes"):
+                station = next(
+                    (s for s in self.history.stations() if s["scope"] == state["scope"]), None
+                )
+                if station:
+                    snapshot = station["snapshot"]
+            value = intelligence_report(self.history, snapshot, now, days)
+            value["generated_at"] = now
+            value["coverage"] = coverage_report(self.history, snapshot, now)
+            # Station snapshots contain private positions; expose heartbeat metadata here.
+            value["stations"] = [
+                dict(
+                    station_id=s["station_id"],
+                    label=s["label"],
+                    last_seen=s["last_seen"],
+                    connected=bool(s["connected"]),
+                    fresh=0 <= now - s["last_seen"] <= 90,
+                )
+                for s in value["stations"]
+            ]
+            for power in value["power"]:
+                power["total_samples"] = len(power["samples"])
+                # Bounded plots preserve first/last and local voltage/percentage extrema per bucket.
+                power["samples"] = plot_samples(power["samples"])
+            if len(self.analysis_cache) >= 4:
+                self.analysis_cache.clear()
+            self.analysis_cache[key] = value
+            return value
 
     def close(self):
         self.history.close()
@@ -330,3 +389,122 @@ def csv_export(report):
 
 def etag(value):
     return '"' + hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest() + '"'
+
+
+def plot_samples(samples, buckets=150):
+    if len(samples) <= buckets * 4:
+        return samples
+    width = max(1, (len(samples) + buckets - 1) // buckets)
+    result = []
+    for start in range(0, len(samples), width):
+        part = samples[start : start + width]
+        chosen = {0, len(part) - 1}
+        for metric in ("voltage", "batteryLevel", "uptimeSeconds"):
+            valid = [i for i, s in enumerate(part) if metric in s["metrics"]]
+            if valid:
+                chosen.add(min(valid, key=lambda i: part[i]["metrics"][metric]))
+                chosen.add(max(valid, key=lambda i: part[i]["metrics"][metric]))
+        result.extend(part[i] for i in sorted(chosen))
+    return result
+
+
+def monitoring_export(report, *, identities=False, coordinates="omit", session=None):
+    """Separate positive-allowlist portable report; private field locations are always omitted."""
+    aliases = {}
+
+    def alias(value, prefix="node"):
+        if value is None:
+            return None
+        if identities:
+            return value
+        key = (prefix, value)
+        if key not in aliases:
+            aliases[key] = f"{prefix}-{len(aliases) + 1:03}"
+        return aliases[key]
+
+    nodes = []
+    measurements = []
+    for node in report["power"]:
+        nodes.append(
+            dict(
+                node=alias(node["node"]),
+                name=node["name"] if identities else alias(node["node"]),
+                status=node["status"],
+                voltage=node["voltage"],
+                reported_percent=node["reported_percent"],
+                external_power=node["external_power"],
+                charging=None,
+                last_telemetry=node["last_telemetry"],
+                total_samples=node["total_samples"],
+            )
+        )
+        for row in node["samples"]:
+            from meshdeck.diagnostics import transport
+
+            measurements.append(
+                dict(
+                    node=alias(node["node"]),
+                    observed=row["observed"],
+                    ingested=row["ingested"],
+                    measurement_time=row["measurement_time"],
+                    values=row["metrics"],
+                    transport=transport(row["evidence"]),
+                )
+            )
+    fields = []
+    for field in report["coverage"]["field_tests"]:
+        if session is not None and field["label"] != session:
+            continue
+        item = dict(
+            destination=alias(field["destination"]),
+            station=alias(field["station_id"], "station"),
+            tested=field["tested"],
+            outcome=field["outcome"],
+            transport=field["transport"],
+            session=alias(field["label"], "session"),
+            configuration=alias(field["configuration"], "configuration"),
+        )
+        if coordinates != "omit" and field["privacy"] != "private":
+            item["position"] = dict(
+                latitude=round(field["latitude"], 2), longitude=round(field["longitude"], 2)
+            )
+        fields.append(item)
+    return dict(
+        schema_version=1,
+        generated_at=report["generated_at"],
+        days=report["days"],
+        nodes=nodes,
+        measurements=measurements,
+        field_tests=fields,
+        privacy="Private field locations excluded; shared field locations "
+        "generalized to 0.01 degrees.",
+        limits="Plot samples retain extrema; at most 50000 source samples. "
+        "Telemetry is not session-filtered.",
+    )
+
+
+def monitoring_csv(report):
+    stream = io.StringIO()
+    fields = (
+        "node",
+        "observed",
+        "ingested",
+        "measurement_time",
+        "voltage",
+        "batteryLevel",
+        "uptimeSeconds",
+        "transport",
+    )
+    writer = csv.DictWriter(stream, fieldnames=fields)
+    writer.writeheader()
+    for sample in report["measurements"]:
+        row = {k: sample.get(k, sample["values"].get(k)) for k in fields}
+        writer.writerow(
+            {
+                k: "'" + v
+                if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
+                else v
+                for k, v in row.items()
+            }
+        )
+    return stream.getvalue()

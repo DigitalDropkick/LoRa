@@ -279,3 +279,115 @@ def test_web_does_not_migrate_old_database(tmp_path):
         "owner_work"
     ]
     conn.close()
+
+
+def test_monitor_api_is_readonly_and_exports_power_safely(data):
+    guard = ServeAccess(AccessPolicy(HOST, ("owner@example.test",)), lambda ip: IDENTITY)
+    with TestClient(create_app(data, guard), client=("127.0.0.1", 1234)) as client:
+        result = client.get("/api/intelligence?days=7", headers=HEADERS)
+        assert result.status_code == 200, result.text
+        report = result.json()
+        assert report["notification_delivery"] == "disabled"
+        solar = next(n for n in report["power"] if n["node"] == DEST)
+        assert solar["external_power"] is True and solar["reported_percent"] is None
+        assert solar["charging"] is None
+        assert solar["samples"][0]["evidence"]["sender"] == DEST
+        assert client.get("/api/intelligence").status_code == 403
+        assert client.post("/api/intelligence", headers=HEADERS).status_code == 405
+        assert client.get("/api/intelligence?days=2", headers=HEADERS).status_code == 422
+        exported = client.get("/api/intelligence/export.json?days=1", headers=HEADERS)
+        assert exported.status_code == 200, exported.text
+        for private in (SRC, DEST, "Solar relay", "latitude", "longitude"):
+            assert private not in exported.text
+        assert client.get("/api/intelligence/export.csv", headers=HEADERS).text.startswith(
+            "node,observed"
+        )
+        assert client.get("/assets/vendor/leaflet/leaflet.js", headers=HEADERS).status_code == 200
+        assert client.get("/assets/vendor/leaflet/../../web.py", headers=HEADERS).status_code != 200
+        assert client.get("/assets/intelligence.js", headers=HEADERS).status_code == 200
+        with pytest.raises(sqlite3.OperationalError):
+            data.history.set_monitoring_policy(SCOPE, DEST, {"enabled": True})
+
+
+def test_monitoring_exports_never_leak_private_fields(data):
+    from meshdeck.web_data import monitoring_export
+
+    report = data.analysis()
+    report["coverage"]["field_tests"] = [
+        dict(
+            destination=DEST,
+            station_id=SCOPE,
+            tested=1,
+            outcome="unconfirmed",
+            transport="Unknown",
+            label="Private field label",
+            configuration="Private antenna label",
+            privacy="private",
+            latitude=38.234567,
+            longitude=-84.567891,
+        )
+    ]
+    for precision in ("omit", "coarse"):
+        encoded = json.dumps(monitoring_export(report, coordinates=precision))
+        for private in (
+            DEST,
+            SCOPE,
+            "Private field label",
+            "Private antenna label",
+            "latitude",
+            "38.234567",
+        ):
+            assert private not in encoded
+    assert monitoring_export(report, session="other")["field_tests"] == []
+
+
+def test_plot_downsampling_keeps_extreme_power_and_restart_evidence():
+    from meshdeck.web_data import plot_samples
+
+    samples = [
+        dict(effective_time=i, metrics=dict(voltage=4.0, batteryLevel=80, uptimeSeconds=i))
+        for i in range(5000)
+    ]
+    samples[123]["metrics"].update(voltage=3.3, batteryLevel=0)
+    samples[130]["metrics"]["batteryLevel"] = 101
+    samples[141]["metrics"]["uptimeSeconds"] = 0
+    points = plot_samples(samples)
+    assert samples[0] in points and samples[-1] in points
+    assert samples[123] in points and samples[130] in points and samples[141] in points
+    assert len(points) < 1200
+
+
+def test_empty_monitoring_and_cold_daemon_outage(tmp_path):
+    store = Store(tmp_path)
+
+    def unavailable(path):
+        raise OSError("disconnected")
+
+    data = ObservatoryData(
+        tmp_path / "history.sqlite3", tmp_path / "unused.sock", snapshot_reader=unavailable
+    )
+    report = data.analysis(1)
+    assert report["power"] == [] and report["days"] == 1
+    from meshdeck.web_data import monitoring_export
+
+    assert monitoring_export(report)["nodes"] == []
+    store.set_monitoring_policy(SCOPE, DEST, {"critical": True})
+    store.station_heartbeat(
+        dict(scope=SCOPE, nodes=[dict(id=DEST, name="Retained name")]), False, time.time()
+    )
+    data.last_poll = 0
+    report = data.analysis(7)
+    assert report["critical_nodes"][0]["name"] == "Retained name"
+    assert not data.state()["connected"]
+    store.close()
+    data.close()
+
+
+def test_concurrent_analysis_stays_readonly(data):
+    from concurrent.futures import ThreadPoolExecutor
+
+    before = data.history.db.total_changes
+    with ThreadPoolExecutor(6) as pool:
+        reports = list(pool.map(lambda i: data.analysis(1 if i % 2 else 7), range(20)))
+    assert all(len(r["power"]) == 2 for r in reports)
+    assert data.history.db.total_changes == before

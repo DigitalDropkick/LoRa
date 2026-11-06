@@ -24,6 +24,9 @@ On **SER3D**, use the existing 24/7 daemon socket:
 ~/.local/bin/mesh --socket "$HOME/.local/state/meshdeck/meshdeck.sock" ui
 ```
 
+The web [Phase 2 intelligence guide](docs/phase2-web-intelligence.md) covers the
+Solar & Power, Readiness, Reliability and geographic evidence panels.
+
 Passive solar monitoring, local alerts, critical-node readiness and field-test records
 are documented in [Network intelligence](docs/network-intelligence.md).
 

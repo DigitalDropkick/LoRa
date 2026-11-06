@@ -131,6 +131,71 @@ def seed(root):
                 simulated=True,
             ),
         )
+    from meshdeck.intelligence import MonitorEngine
+
+    nodes[3]["hardware"] = "THINKNODE_M6"
+    for node in (nodes[0], nodes[2], nodes[3]):
+        store.set_monitoring_policy(
+            scope,
+            node["id"],
+            dict(
+                enabled=True,
+                critical=True,
+                solar=node is nodes[3],
+                profile="thinknode-m6" if node is nodes[3] else "unknown",
+            ),
+        )
+    for index in range(85):
+        at = now - (84 - index) * 1800
+        for offset, node in enumerate((nodes[0], nodes[2], nodes[3])):
+            voltage = 4.12 - 0.005 * index if offset == 2 else 3.95 + 0.04 * ((index % 12) / 12)
+            level = 101 if offset == 0 or (offset == 2 and index > 75) else max(0, 90 - index // 2)
+            if offset == 2 and index > 70:
+                voltage = 3.30 + (index - 70) * 0.012
+                level = 100 if index < 76 else 101
+            store.record(
+                scope,
+                dict(
+                    kind="telemetry",
+                    event_id=f"power-{offset}-{index}",
+                    sender=node["id"],
+                    observed_at=at,
+                    simulated=True,
+                    data=dict(
+                        time=at,
+                        deviceMetrics=dict(
+                            voltage=voltage,
+                            batteryLevel=level,
+                            uptimeSeconds=index * 1800 if index < 72 else (index - 72) * 1800,
+                        ),
+                    ),
+                ),
+            )
+        for node in nodes:
+            store.record(
+                scope,
+                dict(
+                    kind="position",
+                    event_id=f"pos-{node['id']}-{index}",
+                    sender=node["id"],
+                    observed_at=at,
+                    simulated=True,
+                    data=dict(node["position"], time=at),
+                ),
+            )
+    store.set_readiness_path(scope, source, nodes[3]["id"], "North → Porch solar", rf_required=True)
+    store.set_readiness_path(scope, source, nodes[2]["id"], "North → Mobile station")
+    for index in range(3):
+        store.save_field_test(
+            scope,
+            nodes[3]["id"],
+            38.21 + index * 0.01,
+            -84.53,
+            consent=True,
+            label="Solar M6 on porch post",
+        )
+    snap = dict(scope=scope, local_id=source, connected=True, nodes=nodes)
+    MonitorEngine(store).tick(snap, True, now)
     store.close()
     return dict(
         scope=scope,

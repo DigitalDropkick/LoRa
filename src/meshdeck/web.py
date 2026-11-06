@@ -13,7 +13,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from meshdeck.web_auth import AccessPolicy, ServeAccess
-from meshdeck.web_data import ObservatoryData, csv_export, etag, export_report
+from meshdeck.web_data import (
+    ObservatoryData,
+    csv_export,
+    etag,
+    export_report,
+    monitoring_csv,
+    monitoring_export,
+)
 
 ASSETS = Path(__file__).with_name("web_assets")
 
@@ -58,8 +65,52 @@ def create_app(data, access):
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/assets/{name}")
-    def asset(name: Literal["app.js", "style.css"]):
+    def asset(name: Literal["app.js", "style.css", "intelligence.js", "coverage.js"]):
         return FileResponse(ASSETS / name)
+
+    @app.get("/assets/vendor/leaflet/{name:path}")
+    def leaflet(name: str):
+        if name not in {
+            "leaflet.js",
+            "leaflet.css",
+            "LICENSE",
+            "images/layers.png",
+            "images/layers-2x.png",
+            "images/marker-icon.png",
+            "images/marker-icon-2x.png",
+            "images/marker-shadow.png",
+        }:
+            raise HTTPException(404)
+        return FileResponse(ASSETS / "vendor" / "leaflet" / name)
+
+    @app.get("/api/intelligence")
+    def intelligence(days: int = Query(7, ge=1, le=90)):
+        if days not in {1, 7, 30, 90}:
+            raise HTTPException(422, "Choose 1, 7, 30 or 90 days")
+        return data.analysis(days)
+
+    @app.get("/api/intelligence/export.{format}")
+    def intelligence_export(
+        format: Literal["json", "csv"],
+        days: int = Query(7, ge=1, le=90),
+        identities: bool = False,
+        coordinates: Literal["omit", "coarse"] = "omit",
+        session: str | None = Query(None, max_length=80),
+    ):
+        if days not in {1, 7, 30, 90}:
+            raise HTTPException(422, "Choose 1, 7, 30 or 90 days")
+        report = monitoring_export(
+            data.analysis(days), identities=identities, coordinates=coordinates, session=session
+        )
+        return Response(
+            json.dumps(report, indent=2, allow_nan=False)
+            if format == "json"
+            else monitoring_csv(report),
+            media_type="application/json" if format == "json" else "text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="meshdeck-power-report.{format}"'
+            },
+        )
 
     @app.get("/api/state")
     def state(request: Request, window_minutes: int = Query(60, ge=1, le=10080)):
