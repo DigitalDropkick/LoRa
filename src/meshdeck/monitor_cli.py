@@ -1,4 +1,4 @@
-"""Local monitoring configuration and evidence annotation; no RF commands."""
+"""Local monitoring; optional device collection requires explicit transmission opt-in."""
 
 import json
 
@@ -8,7 +8,7 @@ from meshdeck.model import MeshError
 
 def add_parser(sub):
     parser = sub.add_parser(
-        "monitor", help="Local power, alert and readiness evidence (no radio traffic)"
+        "monitor", help="Power/readiness evidence and opt-in stale telemetry collection"
     )
     parser.add_argument("--scope", required=True)
     actions = parser.add_subparsers(dest="monitor_action", required=True)
@@ -41,10 +41,30 @@ def add_parser(sub):
     drill = actions.add_parser("drill")
     drill.add_argument("--label", default="")
     drill.add_argument("--finish", metavar="DRILL_ID")
+    collection = actions.add_parser("collection", help="Stale-only device telemetry collection")
+    commands = collection.add_subparsers(dest="collection_action", required=True)
+    commands.add_parser("status")
+    setup = commands.add_parser("set")
+    setup.add_argument("node")
+    setup.add_argument("--minutes", type=float, default=60)
+    setup.add_argument("--disabled", action="store_true")
+    run = commands.add_parser("run", help="Preview due nodes; sending requires --allow-transmit")
+    run.add_argument("--allow-transmit", action="store_true")
 
 
 def execute(args, store):
     scope, action = args.scope, args.monitor_action
+    if action == "collection":
+        if args.collection_action == "set":
+            return store.configure_collection(scope, args.node, args.minutes, not args.disabled)
+        if args.collection_action == "status":
+            return store.collection_status(scope)
+        from meshdeck.daemon import default_socket_path
+        from meshdeck.telemetry_collection import collect_once
+
+        return collect_once(
+            store, scope, args.socket or default_socket_path(), allow_transmit=args.allow_transmit
+        )
     if action == "configure":
         changes = {}
         for entry in args.set:

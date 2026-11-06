@@ -394,7 +394,23 @@ class DiagnosticsPane(VerticalScroll):
         if time.monotonic() - self.monitor_at >= 30:
             self.monitor_at = time.monotonic()
             report = intelligence_report(store, dict(self.app.snap, scope=session.scope))
-            lines = ["Passive monitoring · notifications disabled · cache ≠ current power"]
+            lines = ["Power monitoring · notifications disabled · cache ≠ current power"]
+            collection = report.get("collection", {})
+            targets = [t for t in collection.get("targets", []) if t["enabled"]]
+            if targets:
+                state = collection.get("collector") or {}
+                lines.append(
+                    f"Stale-only collection: {len(targets)} enrolled · "
+                    f"last check {stamp(state.get('checked'))} · "
+                    f"{state.get('state', 'not checked')}"
+                )
+                for target in targets:
+                    lines.append(
+                        f"  {target['node']} ≥{target['interval_seconds'] // 60} min · "
+                        f"next eligible {stamp(target['next_eligible'])}"
+                    )
+            else:
+                lines.append("Automatic collection disabled; listening for telemetry.")
             for power in report["power"]:
                 if not (power["policy"]["enabled"] or power["policy"]["critical"]):
                     continue

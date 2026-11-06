@@ -1,0 +1,12 @@
+[Unit]
+Description=Check MeshDeck for stale device telemetry (no RF when fresh)
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=30s
+Unit=meshdeck-telemetry.service
+
+[Install]
+WantedBy=timers.target
