@@ -18,6 +18,16 @@ local sandbox previews, safe host snapshots, and starter words such as `!sh .vit
 
 ## Start
 
+On **SER3D**, use the existing 24/7 daemon socket:
+
+```sh
+~/.local/bin/mesh --socket "$HOME/.local/state/meshdeck/meshdeck.sock" ui
+```
+
+Press **7** for Shell and **8** for Network diagnostics. See the
+[SER3D release record](docs/ser3d-release-20261106.md) for deployment and rollback.
+
+
 The first tested copy is installed on **Frankenstein**, beside its USB radio.
 From the development computer, open it with:
 
@@ -111,6 +121,15 @@ does not echo the message body.
 Exit codes: `0` command completed (inspect its status), `2` error, `3` send
 unconfirmed, `4` negative acknowledgment, `130` interrupted. `--json listen`
 streams one JSON object per line; other JSON commands output one value.
+
+## Network diagnostics
+
+Press **8** for the Network view: evidence-aware node visibility, correlated
+traceroutes, forward/return diagrams, per-hop SNR, and labeled comparison sessions.
+Activity stays available separately. See [diagnostics usage and interpretation](docs/network-diagnostics.md)
+and the [SER3D staging and validation record](docs/network-diagnostics-validation.md).
+The upgrade requires an approved daemon restart to enable new tracing through
+the daemon; offline review is available with `meshdeck diagnostics --scope RADIO_SCOPE`.
 
 ## Local data and privacy
 

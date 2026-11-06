@@ -10,9 +10,11 @@ import json
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from concurrent.futures import Future, TimeoutError
 
+from meshdeck.diagnostics import DEFAULT_TIMEOUT, session_label, timeout_value
 from meshdeck.model import ConnectionSpec, MeshError
 
 
@@ -202,7 +204,9 @@ class SocketClient:
         self.closed = False
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            self.sock.connect(self.spec.target)
+            from meshdeck.daemon import default_socket_path
+            target_path = self.spec.target.strip() or str(default_socket_path())
+            self.sock.connect(target_path)
         except OSError as exc:
             self.sock.close()
             raise MeshError(f"Could not connect to MeshDeck daemon at {self.spec.target}. Is the service running?") from exc
@@ -304,6 +308,7 @@ class Session:
         self.connected = False
         self.client = None
         self.stopped = threading.Event()
+        self.trace_lock = threading.Lock()
 
     def start(self):
         if self.stopped.is_set():
@@ -352,6 +357,13 @@ class Session:
                 with contextlib.suppress(Exception):
                     self.on_event_cb(event)
             return
+        event = dict(event)
+        if event.get("kind") in {
+            "trace_submission", "trace_request", "traceroute", "ack", "packet",
+            "message", "telemetry", "position", "user", "neighborinfo",
+        }:
+            event.setdefault("event_id", uuid.uuid4().hex)
+            event.setdefault("observed_at", time.time())
         with self.event_lock:
             if event["kind"] == "snapshot":
                 self.snapshot = {k: v for k, v in event.items() if k != "kind"}
@@ -370,6 +382,30 @@ class Session:
                     pass
 
     def call(self, operation, **args):
+        if operation == "traceroute":
+            args["trace_timeout"] = timeout_value(args.get("trace_timeout", DEFAULT_TIMEOUT))
+            args["label"] = session_label(args.get("label", ""))
+            if self.spec.kind in {"socket", "daemon"}:
+                if not self.snapshot.get("diagnostics_version"):
+                    raise MeshError(
+                        "Daemon diagnostics upgrade required before tracing from this UI."
+                    )
+            else:
+                from meshdeck.model import node_id
+
+                if not self.connected:
+                    raise MeshError("Connect to a radio first.")
+                args["to"] = node_id(args["to"], broadcast=False)
+                with self.trace_lock:
+                    self.store.reserve_trace(self.scope)
+                    args["diagnostic_id"] = uuid.uuid4().hex
+                    args["requested_at"] = time.time()
+                    self._event({
+                        "kind": "trace_submission", "diagnostic_id": args["diagnostic_id"],
+                        "sender": self.snapshot["local_id"], "target": args["to"],
+                        "time": args["requested_at"], "timeout": args["trace_timeout"],
+                        "label": args["label"],
+                    })
         if not self.client or (
             not self.connected
             and not (
@@ -395,6 +431,31 @@ class Session:
             return result
 
     def await_response(self, result: dict, seconds: float):
+        if result.get("response_kind") == "traceroute":
+            seconds = timeout_value(seconds)
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                for row in self.store.diagnostic_history(self.scope):
+                    if (
+                        row["packet_id"] == result["packet_id"]
+                        and row["destination"] == result["to"]
+                        and (not result.get("diagnostic_id")
+                             or row["ident"] == result["diagnostic_id"])
+                    ):
+                        if row["state"] in {"responded", "late-response"}:
+                            return next(
+                                e for e in row["events"]
+                                if e["kind"] == "traceroute" and e["sender"] == result["to"]
+                            )
+                        if row["state"] == "failed":
+                            raise MeshError(
+                                "Radio rejected the request; inspect diagnostics evidence."
+                            )
+                        break  # Never fall back to an older request with a reused packet ID.
+                if not self.connected:
+                    raise MeshError("Disconnected; traceroute outcome is unconfirmed.")
+                time.sleep(0.05)
+            raise MeshError("No traceroute response before the deadline. Outcome is unconfirmed.")
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if not self.connected:

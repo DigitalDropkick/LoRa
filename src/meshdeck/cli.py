@@ -74,12 +74,19 @@ def parser() -> argparse.ArgumentParser:
     history.add_argument("--channel", type=int)
     history.add_argument("--peer")
     history.add_argument("--limit", type=int, default=200)
+    diagnostics = sub.add_parser("diagnostics", help="Read local diagnostics without radio traffic")
+    diagnostics.add_argument("--scope", required=True)
+    diagnostics.add_argument("--to")
+    diagnostics.add_argument("--label")
+    diagnostics.add_argument("--evidence", action="store_true")
     for operation in ("telemetry", "traceroute", "position-request"):
         request = sub.add_parser(operation, help=f"Request {operation} from a specific node")
         request.add_argument("to")
         request.add_argument("--channel", type=int, default=0)
         request.add_argument("--hops", type=int, default=3)
         request.add_argument("--wait", type=float, default=30)
+        if operation == "traceroute":
+            request.add_argument("--label", default="")
         if operation == "telemetry":
             request.add_argument(
                 "--metric",
@@ -211,6 +218,19 @@ def confirmed(args):
 def execute(args, store, output=emit) -> int:
     out = lambda value: output(value, as_json=args.json)  # noqa: E731
     command = args.command or "ui"
+    if command == "diagnostics":
+        rows = store.diagnostic_history(args.scope)
+        if args.to:
+            rows = [r for r in rows if r["destination"] == args.to]
+        if args.label is not None:
+            rows = [r for r in rows if r["label"] == args.label]
+        out({"requests": rows, "evidence": store.diagnostic_unmatched(args.scope)}
+            if args.evidence else rows)
+        return 0
+    if command == "traceroute":
+        from meshdeck.diagnostics import timeout_value
+
+        timeout_value(args.wait)
     if command == "scripts":
         from meshdeck.shell_scripts import main as scripts_main
 
@@ -330,6 +350,8 @@ def execute(args, store, output=emit) -> int:
                 channel=args.channel,
                 hops=args.hops,
                 metric=getattr(args, "metric", "device_metrics"),
+                **({"trace_timeout": args.wait, "label": args.label}
+                   if command == "traceroute" else {}),
             )
             out(session.await_response(result, args.wait))
         elif command == "config":

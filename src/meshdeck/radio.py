@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import secrets
 import time
+import uuid
 
 from meshtastic.protobuf import channel_pb2, mesh_pb2, portnums_pb2, telemetry_pb2
 from pubsub import pub
@@ -30,6 +31,12 @@ def packet_event(packet: dict) -> dict:
     target = node_id(packet.get("toId") or packet.get("to", 0xFFFFFFFF))
     base = {
         "kind": "packet",
+        "event_id": uuid.uuid4().hex,
+        "observed_at": time.time(),
+        "transport": packet.get("transportMechanism"),
+        "via_mqtt": packet.get("viaMqtt"),
+        "hop_start": packet.get("hopStart"),
+        "hop_limit": packet.get("hopLimit"),
         "port": port,
         "sender": sender,
         "target": target,
@@ -64,10 +71,12 @@ class Radio:
         self.iface = None
         self.spec = spec
         self.connected = False
+        self.mqtt_client = None
         self.subscriptions = [
             (self._receive, "meshtastic.receive"),
             (self._lost, "meshtastic.connection.lost"),
             (self._established, "meshtastic.connection.established"),
+            (self._mqtt_from_radio, "meshtastic.mqttclientproxymessage"),
         ]
         for callback, topic in self.subscriptions:
             pub.subscribe(callback, topic)
@@ -87,6 +96,61 @@ class Radio:
         if self.iface is None or not self.iface.myInfo or not self.iface.isConnected.is_set():
             raise MeshError("Radio did not finish its configuration handshake.")
         self.connected = True
+        if spec.kind == "serial":
+            self._start_mqtt_proxy()
+
+    def _start_mqtt_proxy(self):
+        try:
+            import paho.mqtt.client as mqtt
+
+            local_id = node_id(self.iface.myInfo.my_node_num, broadcast=False)
+            client_id = f"MeshDeckLinuxMqttProxy-{local_id}"
+            try:
+                client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+            except AttributeError:
+                client = mqtt.Client(client_id=client_id)
+            from meshdeck.mqtt_credentials import broker_credentials
+
+            username, password = broker_credentials()
+            client.username_pw_set(username, password)
+
+            def on_connect(c, userdata, flags, rc, *args):
+                c.subscribe("msh/#")
+
+            def on_message(c, userdata, msg):
+                if not self.iface or not self.connected:
+                    return
+                try:
+                    to_radio = mesh_pb2.ToRadio()
+                    to_radio.mqttClientProxyMessage.topic = msg.topic
+                    to_radio.mqttClientProxyMessage.data = msg.payload
+                    to_radio.mqttClientProxyMessage.retained = bool(msg.retain)
+                    self.iface._sendToRadio(to_radio)
+                except Exception:
+                    pass
+
+            client.on_connect = on_connect
+            client.on_message = on_message
+            client.connect_async("127.0.0.1", 1883, 60)
+            client.loop_start()
+            self.mqtt_client = client
+        except Exception:
+            self.mqtt_client = None
+
+    def _mqtt_from_radio(self, proxymessage, interface=None):
+        if self.iface is not None and interface is not None and interface is not self.iface:
+            return
+        if not self.mqtt_client:
+            return
+        try:
+            topic = getattr(proxymessage, "topic", "")
+            if not topic:
+                return
+            payload = getattr(proxymessage, "data", b"") or getattr(proxymessage, "text", "").encode("utf-8")
+            retained = bool(getattr(proxymessage, "retained", False))
+            self.mqtt_client.publish(topic, payload=payload, retain=retained)
+        except Exception:
+            pass
 
     def _receive(self, packet, interface):
         if self.iface is not None and interface is not self.iface:
@@ -242,6 +306,7 @@ class Radio:
             hops = args.get("hops", 3)
             if not 0 <= hops <= 7:
                 raise MeshError("Hop limit must be between 0 and 7.")
+            requested_at = args.get("requested_at", time.time())
             # sendData avoids SDK helpers that block waiting and print private raw packets.
             packet = self.iface.sendData(
                 message,
@@ -252,10 +317,21 @@ class Radio:
                 channelIndex=channel,
                 hopLimit=hops,
             )
+            if operation == "traceroute":
+                self.emit({
+                    "kind": "trace_request", "event_id": uuid.uuid4().hex,
+                    "diagnostic_id": args.get("diagnostic_id", uuid.uuid4().hex),
+                    "packet_id": packet.id, "target": dest,
+                    "sender": node_id(self.iface.myInfo.my_node_num, broadcast=False),
+                    "time": requested_at, "timeout": args.get("trace_timeout", 60),
+                    "label": args.get("label", ""),
+                })
             return {
                 "packet_id": packet.id,
                 "status": "requested",
                 "to": dest,
+                **({"diagnostic_id": args.get("diagnostic_id")}
+                   if operation == "traceroute" else {}),
                 "response_kind": "position" if operation == "position_request" else operation,
             }
         if operation == "config_preview":
@@ -338,6 +414,13 @@ class Radio:
         raise MeshError("Unsupported operation.")
 
     def close(self):
+        if getattr(self, "mqtt_client", None):
+            try:
+                self.mqtt_client.loop_stop()
+                self.mqtt_client.disconnect()
+            except Exception:
+                pass
+            self.mqtt_client = None
         for callback, topic in self.subscriptions:
             pub.unsubscribe(callback, topic)
         if self.iface:

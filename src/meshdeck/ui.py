@@ -29,6 +29,7 @@ from textual.widgets import (
 )
 
 from meshdeck.connection import Session, prepare_worker_runtime
+from meshdeck.diagnostics_ui import DiagnosticsPane
 from meshdeck.model import ConnectionSpec, MeshError, display, terminal_map
 from meshdeck.presentation import distance_bearing, heard_age
 
@@ -90,6 +91,7 @@ class MeshDeckApp(App):
         ("5", "tab_settings", "Settings"),
         ("6", "tab_device", "Device"),
         ("7", "tab_shell", "Shell"),
+        ("8", "tab_diagnostics", "Network"),
         ("/", "focus_node_filter", "Filter"),
         ("m", "quick_message", "Compose"),
         ("t", "quick_telemetry", "Telemetry"),
@@ -166,6 +168,9 @@ class MeshDeckApp(App):
             tabs.active = pane_id
             tabs.get_tab(pane_id).focus()
 
+    def action_tab_diagnostics(self):
+        self.activate_tab("diagnostics-tab")
+
     def action_tab_messages(self):
         self.activate_tab("messages-tab")
 
@@ -215,7 +220,7 @@ class MeshDeckApp(App):
             self.notify("Select a node row first.", severity="warning")
             return
         self.run_command("traceroute", {"to": self.selected_node})
-        self.activate_tab("activity-tab")
+        self.activate_tab("diagnostics-tab")
 
     def action_quick_position(self):
         if not self.selected_node:
@@ -350,6 +355,8 @@ class MeshDeckApp(App):
                     yield RichLog(id="shell-preview", markup=False, wrap=True, max_lines=300)
                     yield Label("Shell audit — metadata only", markup=False)
                     yield RichLog(id="shell-audit", markup=False, wrap=True, max_lines=500)
+            with TabPane("Network", id="diagnostics-tab"):
+                yield DiagnosticsPane()
             with TabPane("Activity", id="activity-tab"):
                 yield Static(
                     "Received events and request results. Admin payloads and keys are hidden.",
@@ -441,6 +448,9 @@ class MeshDeckApp(App):
             return
         self.busy = True
         generation = self.generation
+        if operation == "traceroute":
+            args = dict(args or {})
+            args.setdefault("label", self.view("#diagnostics", DiagnosticsPane).active_label)
         try:
             result = await asyncio.to_thread(self.session.call, operation, **(args or {}))
             if generation != self.generation:
@@ -1051,7 +1061,7 @@ class MeshDeckApp(App):
                 )
             else:
                 self.run_command(ident.replace("-", "_"), {"to": self.selected_node})
-                self.activate_tab("activity-tab")
+                self.activate_tab("diagnostics-tab" if ident == "traceroute" else "activity-tab")
         elif ident == "setting-review" and self.selected_setting:
             args = {
                 "path": self.selected_setting["path"],

@@ -53,3 +53,13 @@ and whether any settings or outbound messages were actually sent.
 
 Do not bundle firmware flashing or factory reset into routine connection
 recovery. Do not add cloud dependencies just to run the terminal client.
+
+## Persistent network diagnostics
+
+`diagnostics.py` adds isolated SQLite tables and conservative request/evidence
+correlation through `Store`. The owning `Session` enforces a durable cooldown;
+`Radio` emits canonical request IDs and packet-level transport evidence. Socket
+fanout preserves event UUIDs, so multiple local consumers do not duplicate the
+same observation. `diagnostics_ui.py` is a read-only history panel except for
+explicit single-node Trace actions. No shell authorization paths change.
+See [network diagnostics](network-diagnostics.md) for evidence limits and migration.

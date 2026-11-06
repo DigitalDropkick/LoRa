@@ -9,3 +9,6 @@ dist/
 .local/
 *.sqlite*
 .env*
+
+# Host-only MQTT credentials; never publish these values.
+mqtt-proxy.json

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from platformdirs import user_data_path
 
+from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
 from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
 
 
@@ -29,7 +30,7 @@ def private_create(path: Path, content: str) -> None:
         stream.write(content)
 
 
-class Store:
+class Store(DiagnosticsStore):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
         path = self.root / "history.sqlite3"
@@ -62,8 +63,11 @@ class Store:
             );
         """)
 
+        self.db.executescript(SCHEMA)
+
     def record(self, scope: str, event: dict) -> None:
         with self.lock, self.db:
+            self.record_diagnostic(scope, event)
             if event["kind"] == "ack":
                 status = (
                     "acknowledged"

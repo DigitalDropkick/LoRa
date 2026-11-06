@@ -125,7 +125,12 @@ class DemoRadio(Radio):
         if kind:
             data = {
                 "telemetry": {"deviceMetrics": {"batteryLevel": 74, "voltage": 3.98}},
-                "traceroute": {"route": [0x12340003], "snrTowards": [24, 18]},
+                "traceroute": {
+                    "route": [0x12340003],
+                    "snrTowards": [24, 18],
+                    "routeBack": [],
+                    "snrBack": [20],
+                },
                 "position": {"latitudeI": 382460000, "longitudeI": -845200000},
             }[kind]
             self.later(
@@ -133,6 +138,7 @@ class DemoRadio(Radio):
                     "kind": kind,
                     "request_id": packet.id,
                     "sender": kwargs["destinationId"],
+                    "target": "!12340001",
                     "time": time.time(),
                     "data": data,
                     "simulated": True,
