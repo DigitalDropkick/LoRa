@@ -79,6 +79,15 @@ def parser() -> argparse.ArgumentParser:
     diagnostics.add_argument("--to")
     diagnostics.add_argument("--label")
     diagnostics.add_argument("--evidence", action="store_true")
+    sweep = sub.add_parser("sweep", help="Traceroute all discovered nodes from closest to farthest")
+    sweep.add_argument("--interval", type=float, default=35.0, help="Seconds between sends (>=31)")
+    sweep.add_argument("--wait", type=float, default=60.0, help="Response timeout window in seconds")
+    sweep.add_argument("--hops", type=int, default=7, help="Hop limit (0-7)")
+    sweep.add_argument("--channel", type=int, default=0, help="Channel index")
+    sweep.add_argument("--label", default="Sweep (closest-out)", help="Diagnostic session label")
+    sweep.add_argument("--max-age-minutes", type=float, default=None, help="Only nodes heard within N minutes")
+    sweep.add_argument("--limit", type=int, default=None, help="Max number of nodes to trace")
+    sweep.add_argument("--dry-run", action="store_true", help="Preview ordered node list without transmitting")
     for operation in ("telemetry", "traceroute", "position-request"):
         request = sub.add_parser(operation, help=f"Request {operation} from a specific node")
         request.add_argument("to")
@@ -218,6 +227,27 @@ def confirmed(args):
 def execute(args, store, output=emit) -> int:
     out = lambda value: output(value, as_json=args.json)  # noqa: E731
     command = args.command or "ui"
+    if command == "sweep":
+        from meshdeck.trace_sweep import run_sweep
+
+        sweep_argv = [
+            "--interval", str(args.interval),
+            "--timeout", str(args.wait),
+            "--hops", str(args.hops),
+            "--channel", str(args.channel),
+            "--label", args.label,
+        ]
+        if args.socket:
+            sweep_argv.extend(["--socket", str(args.socket)])
+        if args.data_dir:
+            sweep_argv.extend(["--data-dir", str(args.data_dir)])
+        if args.max_age_minutes is not None:
+            sweep_argv.extend(["--max-age-minutes", str(args.max_age_minutes)])
+        if args.limit is not None:
+            sweep_argv.extend(["--limit", str(args.limit)])
+        if args.dry_run:
+            sweep_argv.append("--dry-run")
+        return run_sweep(sweep_argv)
     if command == "diagnostics":
         rows = store.diagnostic_history(args.scope)
         if args.to:

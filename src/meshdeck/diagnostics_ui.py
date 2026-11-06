@@ -102,12 +102,20 @@ def node_rows(nodes, history, observations, window, now):
     for node in nodes:
         ident = node["id"]
         observation = observations.get(ident, {})
+        h = [r for r in history if r["destination"] == ident]
         last = max(
-            (x for x in [node.get("last_heard"), observation.get("observed_at")] if finite(x)),
+            (
+                x
+                for x in [
+                    node.get("last_heard"),
+                    observation.get("observed_at"),
+                    h[0]["requested"] if h else None,
+                ]
+                if finite(x)
+            ),
             default=0,
         )
         recent = 0 <= now - last <= window if last else False
-        h = [r for r in history if r["destination"] == ident]
         successes = [r for r in h if r["state"] in SUCCESS]
         start, limit = observation.get("hop_start"), observation.get("hop_limit")
         lora = transport(observation).startswith("LoRa reception")
@@ -156,6 +164,7 @@ class DiagnosticsPane(VerticalScroll):
         self.rows = []
         self.last_signature = None
         self.active_label = ""
+        self.sweep_proc = None
 
     def compose(self):
         yield Static("Connect to inspect diagnostics.", id="diag-summary", markup=False)
@@ -163,8 +172,8 @@ class DiagnosticsPane(VerticalScroll):
         with Horizontal(classes="diag-line"):
             yield Input(placeholder="Node name / ID", id="diag-filter")
             yield Input(
-                value="60",
-                placeholder="Freshness window (minutes)",
+                value="",
+                placeholder="Freshness window (minutes, blank=all)",
                 id="diag-age",
                 tooltip="Recent window in minutes; blank includes all ages",
             )
@@ -190,6 +199,7 @@ class DiagnosticsPane(VerticalScroll):
             )
             yield Button("Save session", id="diag-save")
             yield Button("Trace selected", id="diag-trace", variant="primary")
+            yield Button("Sweep closest → out", id="diag-sweep", variant="success")
         yield Label("Known node cache · cached hops/distance do not establish reachability")
         yield DataTable(id="diag-nodes", cursor_type="row")
         yield Label("Tests across sessions · select a node to compare, then a test to expand")
@@ -257,6 +267,20 @@ class DiagnosticsPane(VerticalScroll):
                 self.app.notify("Select a destination node first.")
                 return
             self.app.run_command("traceroute", {"to": self.selected, "label": self.active_label})
+        elif event.button.id == "diag-sweep":
+            import subprocess, sys
+            if self.sweep_proc and self.sweep_proc.poll() is None:
+                self.sweep_proc.terminate()
+                self.sweep_proc = None
+                self.app.notify("Stopped active traceroute sweep.")
+            else:
+                label = self.query_one("#diag-label", Input).value.strip() or self.active_label or "Sweep (closest-out)"
+                self.active_label = label
+                self.query_one("#diag-age", Input).value = ""
+                self.selected = None
+                cmd = [sys.executable, "-m", "meshdeck.trace_sweep", "--label", label, "--interval", "35"]
+                self.sweep_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.app.notify(f"Started full closest-out sweep of all nodes (35s interval, session: {label}).")
         self.last_signature = None
         self.refresh_data()
 
@@ -365,11 +389,26 @@ class DiagnosticsPane(VerticalScroll):
                 not needle or needle in (names.get(r["destination"], "") + r["destination"]).lower()
             )
         ]
-        # Preserve keyboard position unless the actual table data changes.
-        # Age is shown at minute resolution, avoiding subsecond redraw churn.
+        # Preserve keyboard and scroll position unless actual diagnostic state changes.
         signature = (
-            json.dumps([{**r, "age": int((r["age"] or 0) / 60)} for r in visible])
-            + json.dumps(tests)
+            json.dumps([
+                (
+                    r["id"],
+                    r["state"],
+                    r["reception"],
+                    r.get("hops"),
+                    r.get("snr"),
+                    r.get("rssi"),
+                    len(r["history"]),
+                    r["success"]["response_time"] if r["success"] else None,
+                )
+                for r in visible
+            ])
+            + json.dumps([
+                (t["ident"], t["state"], t["ack_count"], t["response_time"])
+                for t in tests
+            ])
+            + str(self.selected)
             + str(self.selected_request)
         )
         if signature == self.last_signature:
@@ -377,6 +416,7 @@ class DiagnosticsPane(VerticalScroll):
         self.last_signature = signature
         table = self.query_one("#diag-nodes", DataTable)
         cursor = table.cursor_row
+        sx, sy = table.scroll_x, table.scroll_y
         table.clear()
         for r in visible:
             success = r["success"]
@@ -397,9 +437,11 @@ class DiagnosticsPane(VerticalScroll):
                 "".join(SYMBOLS[x["state"]] for x in reversed(r["history"][:20])),
                 key=r["id"],
             )
-        table.move_cursor(row=min(cursor, max(0, len(visible) - 1)))
+        table.move_cursor(row=min(cursor, max(0, len(visible) - 1)), scroll=False)
+        table.scroll_to(x=sx, y=sy, animate=False)
         table = self.query_one("#diag-history", DataTable)
         cursor = table.cursor_row
+        hsx, hsy = table.scroll_x, table.scroll_y
         table.clear()
         for r in tests:
             hops = "/".join(
@@ -417,7 +459,8 @@ class DiagnosticsPane(VerticalScroll):
                 str(r["packet_id"]),
                 key=r["ident"],
             )
-        table.move_cursor(row=min(cursor, max(0, len(tests) - 1)))
+        table.move_cursor(row=min(cursor, max(0, len(tests) - 1)), scroll=False)
+        table.scroll_to(x=hsx, y=hsy, animate=False)
         selected = next(
             (r for r in tests if r["ident"] == self.selected_request), tests[0] if tests else None
         )
