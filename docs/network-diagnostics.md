@@ -10,8 +10,10 @@ The node table filters by name/ID, last-heard age (minutes), maximum cached hops
 maximum reported distance (km), and response state. Clear numeric filters to
 include unknown values and older observations. Sort by name, age, hops, distance,
 or state. Tables scroll horizontally; the panel scrolls vertically at 80×24.
-The first minutes field defaults to 60. This is a display freshness window, not
-an offline/reachability threshold. Unknown coordinates never produce distances.
+The blank age filter includes all nodes; the summary uses a 60-minute recent
+window unless an age filter supplies another window. This is a display policy,
+not an offline/reachability threshold. Unknown coordinates never produce distances.
+See the [observatory guide](observatory.md) for adaptive panels and F10/Expand mode.
 
 Select a node row with Enter to compare its tests across sessions; **Clear node**
 restores all destinations. Select a test row to inspect both directions and
@@ -143,7 +145,8 @@ This is a conservative application policy, not a claim about installed firmware'
 limiter. Timeout is 1–300 seconds, UI default 60 seconds; CLI `--wait` retains its
 30-second default. Cooldown remains consumed after an ambiguous send failure.
 SDK/firmware reliability retransmissions remain possible with the existing
-`wantAck=True`; MeshDeck adds no resends or sweeps. Old daemons lack this contract,
+`wantAck=True`; MeshDeck adds no resends. Explicit daemon-owned sweeps are available through
+the [observatory controls](observatory.md#controlled-sweeps); they never start automatically. Old daemons lack this contract,
 so the enhanced client refuses new traces through them until upgraded. Existing
 other operations retain their permissions and controls.
 
@@ -187,8 +190,10 @@ clients. Do not copy an open SQLite database with a plain file copy. Replacing
 source and restarting the service requires explicit owner approval. Rollback
 restores only the replaced source files and restarts under that same approval;
 leave additive tables and all history intact. The old writer can ignore them.
-No radio settings, service definition, shell policy, enrollment, MQTT settings,
-or credentials are part of this migration.
+No radio settings, existing daemon service definition, shell policy, enrollment,
+MQTT settings, or credentials are part of this migration. The observatory upgrade
+adds two more independent tables for passive observation history and explicit
+sweep progress; see [current validation](observatory-validation-20261106.md).
 
 See [the SER3D staging record](network-diagnostics-validation.md) for exact
 paths, test results, deployment differences and remaining proof limits.
