@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from meshdeck.maps import map_routes
 from meshdeck.web_auth import AccessPolicy, ServeAccess
 from meshdeck.web_data import (
     ObservatoryData,
@@ -25,13 +26,14 @@ from meshdeck.web_data import (
 ASSETS = Path(__file__).with_name("web_assets")
 
 
-def create_app(data, access):
+def create_app(data, access, maps_dir: Path | None = None):
     @asynccontextmanager
     async def lifespan(app):
         yield
         data.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.include_router(map_routes(maps_dir or Path.home() / ".local/share/meshdeck/maps"))
 
     @app.middleware("http")
     async def boundary(request: Request, call_next):
@@ -65,8 +67,17 @@ def create_app(data, access):
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/assets/{name}")
-    def asset(name: Literal["app.js", "style.css", "intelligence.js", "coverage.js"]):
+    def asset(name: Literal["app.js", "style.css", "intelligence.js", "coverage.js", "basemap.js"]):
         return FileResponse(ASSETS / name)
+
+    @app.get("/assets/vendor/maps/{name:path}")
+    def map_asset(name: str):
+        # Bundled, reviewed files only; no map-provider proxies or runtime downloads.
+        root = ASSETS / "vendor" / "maps"
+        path = (root / name).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path)
 
     @app.get("/assets/vendor/leaflet/{name:path}")
     def leaflet(name: str):

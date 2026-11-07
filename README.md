@@ -184,3 +184,5 @@ that radio; removing the client does not undo them.
 Network panels, durable sweeps, telemetry history and extension points: [Observatory guide](docs/observatory.md).
 
 Optional private browser interface: [MeshDeck Web](docs/meshdeck-web.md). This branch keeps the web deployment separate from terminal main.
+
+Downloaded Kentucky streets, terrain and regional aerial imagery are available in the private web branch. See [local map controls, data sources and deployment](docs/kentucky-offline-maps.md). Maps do not change radio control or establish RF coverage.

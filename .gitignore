@@ -15,3 +15,10 @@ mqtt-proxy.json
 
 # Host-only web access policy; never publish owner identities.
 web.json
+
+# Build-only map tooling and downloaded public datasets stay outside Git.
+node_modules/
+*.pmtiles
+*.mbtiles
+*.tif
+*.tiff

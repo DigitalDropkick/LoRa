@@ -1,0 +1,164 @@
+# Kentucky maps on the private observatory
+
+The web map retains Leaflet's existing node, historical-route and field-test layers.
+A locally bundled MapLibre renderer draws a basemap underneath them. The daemon,
+terminal, telemetry collector and shell bridge do not depend on the renderer or web
+service. Visiting or measuring the map never transmits to a radio.
+
+## Using the map
+
+Open **Geographic view** and choose **Streets · dark**, **Streets · light**,
+**Terrain & streets**, **Aerial & labels**, or the original coordinate grid.
+**Kentucky**, **Georgetown–Lexington**, and **Fit nodes** select useful extents.
+**Fullscreen map** uses browser fullscreen where supported, and an expanded layout
+otherwise. Restore or Escape returns to the dashboard. Drag/pinch and the existing
+zoom buttons work on touch devices. Evidence, session, node selection and coordinate
+privacy controls remain independent of the basemap. Coordinates remain generalized
+unless the owner opts into precise display.
+
+**Distance & terrain** lets you choose two map points. It reports great-circle
+distance, initial true bearing, and a sampled ground profile from downloaded
+Terrarium DEM tiles. Clear resets the points; no planning positions are persisted.
+Profiles are limited to 250 km and 257 samples, with approximate spacing displayed.
+Missing elevations leave gaps; they are never replaced with zero. Terrain detail
+and vertical datum vary by upstream source. Tile pixels and zoom level are not
+statements of survey accuracy. Profiles omit antenna heights, earth curvature,
+Fresnel clearance, buildings, foliage and interference. They do **not** predict
+connectivity or show a measured radio route.
+
+Map archive bounds, dates, source resolution and installed size appear in
+**Downloaded maps**. High-resolution aerial coverage is regional. Beyond it the
+street basemap remains visible. Aerial photography is historical, not a live view.
+Past RF routes remain evidence only at their recorded timestamps, independently
+of how detailed a basemap looks.
+
+## Data sources and privacy
+
+* **Protomaps / OpenStreetMap:** Kentucky’s bounding rectangle and neighboring context, vector zooms
+  0–15. Streets, building geometry, water, land cover, place names and other features
+  available in the upstream extract. Zooming beyond 15 enlarges existing geometry.
+  [Download documentation](https://docs.protomaps.com/basemaps/downloads).
+* **Mapterhorn:** statewide terrain, including the available higher-detail archives
+  through zoom 17 (the southern border crops contain tiles only through zoom 16). US sources include USGS elevation, with source resolution and
+  acquisition dates varying. Shading is terrain context, not coverage.
+  [Source and attribution](https://mapterhorn.com/attribution),
+  [download format](https://mapterhorn.com/data-access/).
+* **Kentucky Division of Geographic Information / KyFromAbove:** Phase 3 leaf-off
+  imagery. Native imagery is 3 inches per pixel. The Georgetown–Lexington corridor
+  is processed to approximately 1 foot per pixel; selected Georgetown and Lexington
+  areas retain the native input sampling. JPEG compression and reprojection mean
+  these are viewing products, not lossless survey originals. Stored dates and
+  extents are in the release manifest.
+  [Dataset](https://registry.opendata.aws/kyfromabove/).
+
+The application makes no requests to external map servers, geocoders or location
+services. Styles, glyphs, workers, sprites and tiles all use the existing authorized
+Tailscale Serve path. Source downloads use fixed public regional bounds, never
+private node positions. No map-provider account or credentials are needed. The
+original CSP is preserved; the MapLibre module build uses a same-origin module worker.
+Map archive reads have the same owner/device authorization as all web APIs.
+No public listener, Funnel, radio control API, shell execution or new security rule
+is introduced.
+
+## Storage and reproducible tooling
+
+Maps are **not** committed to Git. Archives, source GeoTIFFs and databases are ignored.
+Pinned renderer dependencies, their bundled licenses, font/sprite hashes, download
+provenance and scripts are committed. The web Python environment has no new runtime
+dependency. Aerial preparation uses an isolated build environment, not production.
+
+Default data directory: `~/.local/share/meshdeck/maps`. `manifest.json` is a mapping
+from the fixed names in `meshdeck.maps.MAP_NAMES` to public metadata. Only named,
+completed files published in that manifest are served. No directory browsing or
+arbitrary local files are exposed. Archives must be ordinary files, not symlinks.
+The containing directory can point to a versioned release directory. Use the
+SQLite backup API for diagnostic backups; map installation requires no database
+migration.
+
+Each archive entry includes `title`, `description`, `kind` (`streets`, `terrain`,
+`aerial`), `bounds` (west/south/east/north), `minzoom`, `maxzoom`, `resolution`,
+`data_date`, `downloaded`, `source`, `attribution`, and `sha256`. `/api/maps` adds the
+installed byte count and a same-origin URL. Other fields are never exposed.
+`GET /maps/<name>.pmtiles` requires one explicit byte range, at most 8 MiB. HEAD is
+available for sizes. Large archives are streamed in bounded chunks rather than
+loaded into web-service memory. All responses stay private with `no-store`.
+
+Build renderer assets with `npm ci --ignore-scripts` in `tools/maps`, then
+`node vendor.cjs` and `python fetch-assets.py`. Font/sprite assets are pinned to the
+revision recorded alongside the scripts. See `vendor/maps/NOTICE.txt` for licenses.
+
+Download tools: `pmtiles` 1.31.2; validate its GitHub release SHA-256 before running.
+Use `pmtiles extract --dry-run` to estimate any expanded region, then extract into a
+staging directory with conservative download concurrency. Run `pmtiles verify`
+and record SHA-256 for every finished archive. Do not expose partial files.
+
+Example statewide street extraction (build URL availability is time-dependent):
+
+```sh
+pmtiles extract https://build.protomaps.com/20261107.pmtiles kentucky-streets.pmtiles \
+  --bbox=-89.72,36.48,-81.95,39.16 --download-threads=2
+pmtiles verify kentucky-streets.pmtiles
+```
+
+Terrain uses the same bounding box from `planet.pmtiles` (z0–12), plus the
+intersections with `6-16-24`, `6-17-24`, `6-16-25`, and `6-17-25` (z13–17), available
+from `https://download.mapterhorn.com/`. Keep the archives separate to avoid a large
+extra merge copy. Their manifest bounds must reflect each actual coverage region.
+
+For imagery, install the versions listed in `tools/maps/build-aerial.py` into an
+isolated environment. The script accepts `bluegrass-aerial`, `georgetown-aerial`,
+or `lexington-aerial` and a staging root containing `maps/`. It records the STAC
+source catalog, retains completed intermediates for restart, processes two source
+tiles concurrently by default (up to four with `--workers 4`), creates a bounded-memory mosaic and JPEG PMTiles pyramid, and
+renames the final archive only after finalization. Native COG transfers use bounded
+HTTP ranges with ETag/size checks and durable restart checkpoints; an interrupted
+transfer cannot be published as complete. Run `pmtiles verify` separately.
+Budget both final and temporary storage before enlarging the fixed public bounds.
+No scheduled imagery downloads or background map updates are installed.
+
+The southwest and southeast terrain extractions initially retained upstream header maxzoom 17,
+while `pmtiles verify` found their actual highest tiles at zoom 16. Only those staged
+headers were corrected with `pmtiles edit --header-json`; tile payloads were retained
+and verification repeated. This is map-file metadata normalization, not a database
+migration or invented finer terrain.
+
+## Validation and safe release
+
+Run `scripts/validate-observatory.sh`. The map tests cover authenticated access,
+range limits, missing catalogs, unknown files, symlinks, path traversal, local
+styles, and deterministic elevation/distance math. For a radio-free visual check:
+
+```sh
+uv run --extra web python scripts/observatory-preview.py --maps-dir /path/to/staged/maps
+PLAYWRIGHT_MODULE=/path/to/playwright node tools/maps/browser-check.cjs
+```
+
+The browser check uses simulated nodes on downloaded maps, validates desktop,
+tablet and mobile layouts, fullscreen, terrain profiles, and zero external requests.
+It creates temporary screenshots. A physical iPad/GPU and live RF testing remain
+separate acceptance boundaries.
+
+Before production: inspect both repositories and services; preserve owner work;
+back up web source and SQLite consistently; verify the daemon PID and sweep state;
+review the diff and secret exclusions. Publish validated archives and manifest
+atomically, integrate the web branch with a fast-forward, and restart only
+`meshdeck-web.service` when coordinated. Recheck Tailscale authorization, bounded
+map reads, history counts, daemon ownership, and a browser page. The radio daemon
+needs no restart. Stopping the web service must leave terminal/radio operation intact.
+
+Rollback: return the web checkout to the recorded pre-release commit using a
+separate checkout or an explicit safe branch switch, restore the previous map
+directory pointer if one existed, and restart only the web service. Preserve the
+new archives for diagnosis. No database rollback is required. The release-specific
+validation record records actual commits, backup location and dataset hashes.
+
+## Future Extension Points
+
+The map catalog is independent of radio ingestion and diagnostic persistence. New
+versioned regional archives can be added without altering node/route evidence.
+A future proposed-repeater layer can store candidate coordinates, antenna heights,
+frequency, gain, feedline losses and equipment presets separately from observations.
+Terrain/propagation estimates must carry model assumptions and uncertainty, and
+never become measured links or verified RF paths. Ground profiles are a foundation;
+reliable propagation work also requires validated models, terrain/obstruction data
+and field comparisons. No coverage simulator or hardware catalog is included here.

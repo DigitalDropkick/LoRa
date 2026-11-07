@@ -1,0 +1,29 @@
+MeshDeck locally hosted maps
+
+Libraries bundled for offline rendering:
+MapLibre GL JS 6.16.0 (BSD-3-Clause and included dependency notices): MapLibre-LICENSE.txt
+MapLibre GL Leaflet 0.1.4 (ISC): Leaflet-adapter-LICENSE.txt
+PMTiles JS 4.5.0 (BSD-3-Clause): PMTiles-LICENSE.txt
+Protomaps basemap styles 5.7.2 (BSD-3-Clause): Protomaps-LICENSE.txt
+Noto Sans Regular, Medium, Italic (SIL Open Font License): Noto-OFL.txt
+Protomaps font/sprite assets revision 028c18f713baecad011301ff7a69acc39bcc2ae7.
+Pinned npm lockfile, build tools and per-asset checksums are in the repository.
+
+Map data is downloaded separately and is not embedded in the code repository:
+© OpenStreetMap contributors / Protomaps; ODbL Produced Work.
+https://www.openstreetmap.org/copyright
+https://docs.protomaps.com/basemaps/downloads
+
+Mapterhorn terrain aggregates public elevation sources. Geographic resolution,
+measurement dates and vertical datums vary; finer tile pixels do not imply
+finer source measurements. Attribution and source details:
+https://mapterhorn.com/attribution
+
+Kentucky Division of Geographic Information / KyFromAbove imagery.
+Public Domain with Attribution (AWS registry); STAC collections carry CC-BY-4.0.
+https://registry.opendata.aws/kyfromabove/
+https://creativecommons.org/licenses/by/4.0/
+Acquisition dates and processed detail are shown in the local map catalog.
+
+These links are documentation only. The dashboard loads all map tiles,
+styles, fonts and scripts from its own authenticated private host.

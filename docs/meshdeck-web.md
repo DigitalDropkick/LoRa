@@ -174,3 +174,7 @@ interval, next eligible time, last attempt result and backoff. These are read-on
 status fields; opening a browser never enables or triggers collection. A stale
 check warns that the scheduler may not be running. See
 [telemetry collection](telemetry-collection.md) for owner-enabled setup and rollback.
+
+## Locally hosted Kentucky maps
+
+The geographic view supports local street, terrain and regional aerial archives, fullscreen viewing, distance/bearing and sampled ground profiles. It preserves existing route evidence and privacy controls. See [Kentucky offline maps](kentucky-offline-maps.md) for sources, limits, installation and rollback.

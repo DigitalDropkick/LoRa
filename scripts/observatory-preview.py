@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Disposable loopback-only UI preview using synthetic records. No radio connection."""
 
+import argparse
 import ipaddress
 import tempfile
 import time
@@ -212,6 +213,9 @@ def seed(root):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--maps-dir", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="meshdeck-preview-") as tmp:
         root = Path(tmp)
         snapshot = seed(root)
@@ -219,7 +223,7 @@ def main():
             root / "history.sqlite3", root / "unused.sock", snapshot_reader=lambda p: snapshot
         )
         uvicorn.run(
-            create_app(data, LocalPreview()),
+            create_app(data, LocalPreview(), args.maps_dir),
             host="127.0.0.1",
             port=8876,
             proxy_headers=False,
