@@ -51,6 +51,8 @@ of how detailed a basemap looks.
   areas retain the native input sampling. Lossy compression and reprojection mean
   these are viewing products, not lossless survey originals. Stored dates and
   extents are in the release manifest.
+  Archive metadata's `stored_pixel_m` describes the prepared source raster in its
+  original projection; final Web Mercator pixel spacing varies with zoom and latitude.
   [Dataset](https://registry.opendata.aws/kyfromabove/).
 
 The application makes no requests to external map servers, geocoders or location

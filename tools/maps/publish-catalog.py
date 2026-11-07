@@ -122,9 +122,10 @@ def main():
                 data_date="Phase 3 acquisition windows: " + ", ".join(meta["dates"]),
                 resolution="3-inch native input sampling"
                 if name != "bluegrass-aerial"
-                else "Approximately 1-foot stored pixels, from 3-inch inputs",
+                else "1-foot preparation sampling, from 3-inch inputs",
                 description="Historical leaf-off photography, cropped and reprojected "
                 "to a WebP tile pyramid with transparent boundaries. "
+                "Display pixel spacing varies with zoom and latitude. "
                 "Extent is an imagery boundary, not RF coverage.",
             )
         catalog[name] = entry
