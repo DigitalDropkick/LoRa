@@ -113,7 +113,12 @@ source catalog, retains completed intermediates for restart, processes two sourc
 tiles concurrently by default (up to four with `--workers 4`), creates a bounded-memory mosaic and 512-pixel WebP PMTiles pyramid, and
 renames the final archive only after finalization. Native COG transfers use bounded
 HTTP ranges with ETag/size checks and durable restart checkpoints; an interrupted
-transfer cannot be published as complete. Run `pmtiles verify` separately.
+transfer cannot be published as complete. Both Phase 3 STAC asset naming conventions
+are supported, with source-role and host validation. Rendering uses two spawned workers
+by default (`--render-workers 1`, `2`, or `4`); each owns its raster handles, uses
+aligned tile grids, and returns bounded batches to a single ordered archive writer.
+Run the synthetic georeferencing, transparency and worker-failure checks with
+`python tools/maps/check-imagery.py` in the imagery environment. Run `pmtiles verify` separately.
 Budget both final and temporary storage before enlarging the fixed public bounds.
 No scheduled imagery downloads or background map updates are installed.
 

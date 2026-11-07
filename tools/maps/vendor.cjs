@@ -41,3 +41,17 @@ for (const theme of ["dark", "light"]) {
     JSON.stringify(style),
   );
 }
+
+// Preserve dependency notices alongside the prebuilt libraries.
+const lock = JSON.parse(fs.readFileSync(path.join(__dirname, 'package-lock.json')));
+const notices = [];
+for (const key of Object.keys(lock.packages).filter(k => k.startsWith('node_modules/'))) {
+  const directory = path.join(__dirname, key);
+  const pkg = JSON.parse(fs.readFileSync(path.join(directory, 'package.json')));
+  notices.push(`\n=== ${pkg.name} ${pkg.version} (${JSON.stringify(pkg.license || 'see notice')}) ===\n`);
+  for (const file of fs.readdirSync(directory).filter(n => /^(licen[sc]e|copying|notice)(\.|$)/i.test(n))) {
+    const candidate = path.join(directory, file);
+    if (fs.statSync(candidate).isFile()) notices.push(fs.readFileSync(candidate, 'utf8'));
+  }
+}
+fs.writeFileSync(path.join(root, 'THIRD-PARTY-LICENSES.txt'), notices.join('\n'));

@@ -2,10 +2,13 @@
 
 import importlib.util
 import io
+import sys
+import tempfile
 from pathlib import Path
 
 import mercantile
 import numpy as np
+import rasterio
 from PIL import Image
 from rasterio.io import MemoryFile
 from rasterio.transform import from_bounds
@@ -14,34 +17,90 @@ spec = importlib.util.spec_from_file_location(
     "imagery_builder", Path(__file__).with_name("build-aerial.py")
 )
 module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
 spec.loader.exec_module(module)
-tile = mercantile.tile(-84.56, 38.21, 15)
-left, bottom, right, top = mercantile.xy_bounds(tile)
-# A known synthetic raster occupies exactly the central half of a map tile.
-width, height = right - left, top - bottom
-with MemoryFile() as source:
-    with source.open(
-        driver="GTiff",
-        width=128,
-        height=128,
-        count=3,
-        dtype="uint8",
-        crs="EPSG:3857",
-        transform=from_bounds(
-            left + width / 4, bottom + height / 4, right - width / 4, top - height / 4, 128, 128
-        ),
-    ) as ds:
-        pixels = np.full((3, 128, 128), 100, dtype="uint8")
-        pixels[:, 48:80, 48:80] = 0  # Real black pixels must remain opaque.
-        ds.write(pixels)
-    with source.open() as ds:
-        image = Image.open(io.BytesIO(module.render_tile(ds, tile))).convert("RGBA")
-        assert image.size == (512, 512)
-        assert image.getpixel((0, 0))[3] == 0
-        assert image.getpixel((256, 256))[3] == 255
-        assert max(image.getpixel((256, 256))[:3]) < 5
-        assert image.getpixel((160, 160))[3] == 255
-        assert 90 <= image.getpixel((160, 160))[0] <= 110
-        assert image.getpixel((127, 256))[3] == 0
-        assert image.getpixel((129, 256))[3] == 255
-print("Synthetic imagery passed: georeferenced tile alignment, alpha boundaries, real black pixels")
+
+
+def main():
+    tile = mercantile.tile(-84.56, 38.21, 15)
+    left, bottom, right, top = mercantile.xy_bounds(tile)
+    # A known synthetic raster occupies exactly the central half of a map tile.
+    width, height = right - left, top - bottom
+    with MemoryFile() as source:
+        with source.open(
+            driver="GTiff",
+            width=128,
+            height=128,
+            count=3,
+            dtype="uint8",
+            crs="EPSG:3857",
+            transform=from_bounds(
+                left + width / 4, bottom + height / 4, right - width / 4, top - height / 4, 128, 128
+            ),
+        ) as ds:
+            pixels = np.full((3, 128, 128), 100, dtype="uint8")
+            pixels[:, 48:80, 48:80] = 0  # Real black pixels must remain opaque.
+            ds.write(pixels)
+        with source.open() as ds:
+            image = Image.open(io.BytesIO(module.render_tile(ds, tile))).convert("RGBA")
+            assert image.size == (512, 512)
+            assert image.getpixel((0, 0))[3] == 0
+            assert image.getpixel((256, 256))[3] == 255
+            assert max(image.getpixel((256, 256))[:3]) < 5
+            assert image.getpixel((160, 160))[3] == 255
+            assert 90 <= image.getpixel((160, 160))[0] <= 110
+            assert image.getpixel((127, 256))[3] == 0
+            assert image.getpixel((129, 256))[3] == 255
+    print("Synthetic imagery passed: tile alignment, alpha boundaries, real black pixels")
+
+    asset = dict(
+        href="https://kyfromabove.s3.us-west-2.amazonaws.com/imagery/orthos/Phase3/test.tif",
+        type="image/tiff; application=geotiff",
+        roles=["data", "visual"],
+    )
+    for key in ("data", "asset"):
+        assert module.imagery_url({"assets": {key: asset}}) == asset["href"]
+    for assets in (
+        {"thumbnail": dict(asset, roles=["thumbnail"])},
+        {"data": dict(asset, href="http://127.0.0.1/private")},
+        {"first": asset, "second": asset},
+    ):
+        try:
+            module.imagery_url({"assets": assets})
+            raise AssertionError("Invalid or ambiguous source was accepted")
+        except ValueError:
+            pass
+    print("STAC checks passed: both catalog generations; reject ambiguous or unexpected sources")
+
+    # Offset tiles within a shared warp and spawned workers must match single-tile output.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "synthetic.tif"
+        with rasterio.open(
+            path,
+            "w",
+            driver="GTiff",
+            width=512,
+            height=512,
+            count=3,
+            dtype="uint8",
+            crs="EPSG:3857",
+            transform=from_bounds(left, bottom, right, top, 512, 512),
+        ) as ds:
+            ds.write(np.full((3, 512, 512), 100, dtype="uint8"))
+        adjacent = mercantile.Tile(tile.x + 1, tile.y, tile.z)
+        indexes = [(module.zxy_to_tileid(t.z, t.x, t.y), t) for t in (tile, adjacent)]
+        indexes.sort()
+        with rasterio.open(path) as ds:
+            expected = [(i, module.render_tile(ds, t)) for i, t in indexes]
+        assert list(module.render_ordered(path, indexes, 1)) == expected
+        assert list(module.render_ordered(path, indexes, 2)) == expected
+        try:
+            list(module.render_ordered(Path(tmp) / "missing.tif", indexes, 2))
+            raise AssertionError("Worker failure was suppressed")
+        except rasterio.errors.RasterioIOError:
+            pass
+    print("Bounded renderer passed: tile offsets, spawn workers, order and error propagation")
+
+
+if __name__ == "__main__":
+    main()

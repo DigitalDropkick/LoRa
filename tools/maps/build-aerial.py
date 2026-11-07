@@ -10,12 +10,17 @@ import concurrent.futures
 import fcntl
 import importlib.util
 import io
+import itertools
 import json
 import math
+import multiprocessing
 import os
 import shutil
 import time
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import mercantile
 import numpy as np
@@ -29,6 +34,7 @@ from rasterio.merge import merge
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds
+from rasterio.windows import Window
 
 _spec = importlib.util.spec_from_file_location(
     "range_download", Path(__file__).with_name("range-download.py")
@@ -56,22 +62,100 @@ def get(url, **kw):
             time.sleep(2**attempt)
 
 
-def render_tile(src, tile):
-    """Preserve transparent imagery boundaries so street context remains visible."""
-    box = mercantile.xy_bounds(tile)
+def imagery_url(feature):
+    """STAC asset keys changed between 2023 and 2024; identify imagery by its role."""
+    candidates = [
+        a
+        for a in feature["assets"].values()
+        if "data" in a.get("roles", []) and a.get("type", "").startswith("image/tiff")
+    ]
+    if len(candidates) != 1:
+        raise ValueError("Expected exactly one GeoTIFF data asset")
+    url = candidates[0]["href"]
+    parsed = urlparse(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "kyfromabove.s3.us-west-2.amazonaws.com"
+        or not parsed.path.startswith("/imagery/orthos/Phase3/")
+    ):
+        raise ValueError("Imagery must come from the expected public Phase 3 bucket")
+    return url
+
+
+@contextmanager
+def tile_grid(src, tiles):
+    """Share an aligned virtual raster across a batch of tiles at one zoom."""
+    z = tiles[0].z
+    if any(t.z != z for t in tiles):
+        raise ValueError("One zoom level is required")
+    minx, miny = min(t.x for t in tiles), min(t.y for t in tiles)
+    maxx, maxy = max(t.x for t in tiles), max(t.y for t in tiles)
+    northwest = mercantile.xy_bounds(mercantile.Tile(minx, miny, z))
+    southeast = mercantile.xy_bounds(mercantile.Tile(maxx, maxy, z))
+    width, height = (maxx - minx + 1) * 512, (maxy - miny + 1) * 512
     with WarpedVRT(
         src,
         crs="EPSG:3857",
-        transform=from_bounds(*box, 512, 512),
-        width=512,
-        height=512,
+        transform=from_bounds(
+            northwest.left, southeast.bottom, southeast.right, northwest.top, width, height
+        ),
+        width=width,
+        height=height,
         add_alpha=True,
         resampling=Resampling.bilinear,
     ) as vrt:
-        pixels = vrt.read([1, 2, 3, 4])
+        yield vrt, minx, miny
+
+
+def render_grid_tile(vrt, tile, minx, miny):
+    pixels = vrt.read(
+        [1, 2, 3, 4], window=Window((tile.x - minx) * 512, (tile.y - miny) * 512, 512, 512)
+    )
     encoded = io.BytesIO()
     Image.fromarray(np.moveaxis(pixels, 0, 2)).save(encoded, format="WEBP", quality=90, method=1)
     return encoded.getvalue()
+
+
+def render_tile(src, tile):
+    """Small single-tile validation helper using the same aligned grid as the build."""
+    with tile_grid(src, [tile]) as (vrt, minx, miny):
+        return render_grid_tile(vrt, tile, minx, miny)
+
+
+def render_batch(task):
+    """Each spawned worker owns its raster handles; only the parent writes the archive."""
+    mosaic, batch = task
+    with rasterio.Env(GDAL_CACHEMAX=64 * 1024 * 1024, GDAL_NUM_THREADS="1"):
+        with rasterio.open(mosaic) as src:
+            with tile_grid(src, [tile for _, tile in batch]) as (vrt, minx, miny):
+                return [
+                    (tile_id, render_grid_tile(vrt, tile, minx, miny)) for tile_id, tile in batch
+                ]
+
+
+def render_ordered(mosaic, indexes, workers):
+    """Bound queued pixels/results, preserve tile order and propagate any worker failure."""
+
+    def tasks():
+        for _, group in itertools.groupby(indexes, key=lambda item: item[1].z):
+            while batch := list(itertools.islice(group, 64)):
+                yield str(mosaic), batch
+
+    if workers == 1:
+        for task in tasks():
+            yield from render_batch(task)
+        return
+    with concurrent.futures.ProcessPoolExecutor(
+        max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        remaining = iter(tasks())
+        pending = deque(
+            pool.submit(render_batch, task) for task in itertools.islice(remaining, workers * 2)
+        )
+        while pending:
+            yield from pending.popleft().result()
+            if (task := next(remaining, None)) is not None:
+                pending.append(pool.submit(render_batch, task))
 
 
 def main():
@@ -79,6 +163,7 @@ def main():
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("root", type=Path)
     parser.add_argument("--workers", type=int, choices=(1, 2, 4), default=2)
+    parser.add_argument("--render-workers", type=int, choices=(1, 2, 4), default=2)
     args = parser.parse_args()
     profile = PROFILES[args.profile]
     bounds, factor = profile["bounds"], profile["factor"]
@@ -119,7 +204,7 @@ def main():
             return str(dest)
         if shutil.disk_usage(args.root).free < 40 * 1024**3:
             raise RuntimeError("Staging reserve below 40 GiB; stop before disk exhaustion")
-        url = feature["assets"]["data"]["href"]
+        url = imagery_url(feature)
         # Full-resolution core tiles are downloaded once; overview reads elsewhere
         # use COG ranges. The upstream source sees only a fixed public region.
         if factor == 1:
@@ -194,37 +279,37 @@ def main():
         indexes.extend((zxy_to_tileid(t.z, t.x, t.y), t) for t in mercantile.tiles(*bounds, z))
     indexes.sort(key=lambda x: x[0])
     print("rendering", len(indexes), "tiles", flush=True)
-    with rasterio.open(mosaic) as src:
-        with partial.open("wb") as out:
-            writer = Writer(out)
-            for i, (tile_id, tile) in enumerate(indexes):
-                encoded = render_tile(src, tile)
-                writer.write_tile(tile_id, encoded)
-                if i % 5000 == 0:
-                    print("rendered", i, "/", len(indexes), flush=True)
-            writer.finalize(
-                dict(
-                    tile_type=TileType.WEBP,
-                    tile_compression=Compression.NONE,
-                    min_lon_e7=int(bounds[0] * 1e7),
-                    min_lat_e7=int(bounds[1] * 1e7),
-                    max_lon_e7=int(bounds[2] * 1e7),
-                    max_lat_e7=int(bounds[3] * 1e7),
-                    center_zoom=12,
-                    center_lon_e7=int((bounds[0] + bounds[2]) * 5e6),
-                    center_lat_e7=int((bounds[1] + bounds[3]) * 5e6),
-                ),
-                dict(
-                    name=args.profile,
-                    tile_size=512,
-                    attribution="Kentucky Division of Geographic Information / KyFromAbove",
-                    source="KyFromAbove orthos-phase3",
-                    bounds=bounds,
-                    source_pixel_m=0.0762001524,
-                    stored_pixel_m=0.0762001524 * factor,
-                    dates=sorted({f["properties"]["datetime"] for f in features}),
-                ),
-            )
+    with partial.open("wb") as out:
+        writer = Writer(out)
+        for rendered, (tile_id, encoded) in enumerate(
+            render_ordered(mosaic, indexes, args.render_workers), 1
+        ):
+            writer.write_tile(tile_id, encoded)
+            if rendered % 5000 == 0:
+                print("rendered", rendered, "/", len(indexes), flush=True)
+        writer.finalize(
+            dict(
+                tile_type=TileType.WEBP,
+                tile_compression=Compression.NONE,
+                min_lon_e7=int(bounds[0] * 1e7),
+                min_lat_e7=int(bounds[1] * 1e7),
+                max_lon_e7=int(bounds[2] * 1e7),
+                max_lat_e7=int(bounds[3] * 1e7),
+                center_zoom=12,
+                center_lon_e7=int((bounds[0] + bounds[2]) * 5e6),
+                center_lat_e7=int((bounds[1] + bounds[3]) * 5e6),
+            ),
+            dict(
+                name=args.profile,
+                tile_size=512,
+                attribution="Kentucky Division of Geographic Information / KyFromAbove",
+                source="KyFromAbove orthos-phase3",
+                bounds=bounds,
+                source_pixel_m=0.0762001524,
+                stored_pixel_m=0.0762001524 * factor,
+                dates=sorted({f["properties"]["datetime"] for f in features}),
+            ),
+        )
     partial.rename(output)
     print("completed", output.name, output.stat().st_size, flush=True)
 
