@@ -37,9 +37,9 @@ _downloader = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_downloader)
 
 PROFILES = {
-    "bluegrass-aerial": {"bounds": [-84.65, 38.0, -84.42, 38.29], "factor": 4, "maxzoom": 19},
-    "lexington-aerial": {"bounds": [-84.53, 38.02, -84.47, 38.07], "factor": 1, "maxzoom": 21},
-    "georgetown-aerial": {"bounds": [-84.62, 38.17, -84.49, 38.29], "factor": 1, "maxzoom": 21},
+    "bluegrass-aerial": {"bounds": [-84.65, 38.0, -84.42, 38.29], "factor": 4, "maxzoom": 18},
+    "lexington-aerial": {"bounds": [-84.53, 38.02, -84.47, 38.07], "factor": 1, "maxzoom": 20},
+    "georgetown-aerial": {"bounds": [-84.62, 38.17, -84.49, 38.29], "factor": 1, "maxzoom": 20},
 }
 API = "https://spved5ihrl.execute-api.us-west-2.amazonaws.com/search"
 
@@ -54,6 +54,24 @@ def get(url, **kw):
             if attempt == 3:
                 raise
             time.sleep(2**attempt)
+
+
+def render_tile(src, tile):
+    """Preserve transparent imagery boundaries so street context remains visible."""
+    box = mercantile.xy_bounds(tile)
+    with WarpedVRT(
+        src,
+        crs="EPSG:3857",
+        transform=from_bounds(*box, 512, 512),
+        width=512,
+        height=512,
+        add_alpha=True,
+        resampling=Resampling.bilinear,
+    ) as vrt:
+        pixels = vrt.read([1, 2, 3, 4])
+    encoded = io.BytesIO()
+    Image.fromarray(np.moveaxis(pixels, 0, 2)).save(encoded, format="WEBP", quality=90, method=1)
+    return encoded.getvalue()
 
 
 def main():
@@ -180,25 +198,13 @@ def main():
         with partial.open("wb") as out:
             writer = Writer(out)
             for i, (tile_id, tile) in enumerate(indexes):
-                box = mercantile.xy_bounds(tile)
-                with WarpedVRT(
-                    src,
-                    crs="EPSG:3857",
-                    transform=from_bounds(*box, 256, 256),
-                    width=256,
-                    height=256,
-                    nodata=0,
-                    resampling=Resampling.bilinear,
-                ) as vrt:
-                    image = vrt.read([1, 2, 3])
-                encoded = io.BytesIO()
-                Image.fromarray(np.moveaxis(image, 0, 2)).save(encoded, format="JPEG", quality=90)
-                writer.write_tile(tile_id, encoded.getvalue())
+                encoded = render_tile(src, tile)
+                writer.write_tile(tile_id, encoded)
                 if i % 5000 == 0:
                     print("rendered", i, "/", len(indexes), flush=True)
             writer.finalize(
                 dict(
-                    tile_type=TileType.JPEG,
+                    tile_type=TileType.WEBP,
                     tile_compression=Compression.NONE,
                     min_lon_e7=int(bounds[0] * 1e7),
                     min_lat_e7=int(bounds[1] * 1e7),
@@ -210,6 +216,7 @@ def main():
                 ),
                 dict(
                     name=args.profile,
+                    tile_size=512,
                     attribution="Kentucky Division of Geographic Information / KyFromAbove",
                     source="KyFromAbove orthos-phase3",
                     bounds=bounds,

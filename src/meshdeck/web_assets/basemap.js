@@ -125,7 +125,7 @@
             s.sources[t.id] = {
               type: "raster",
               url: `pmtiles://${location.origin}${t.url}`,
-              tileSize: 256,
+              tileSize: t.tile_size || 256,
               bounds: t.bounds,
               minzoom: t.minzoom,
               maxzoom: t.maxzoom,

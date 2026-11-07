@@ -33,6 +33,7 @@ PUBLIC_FIELDS = {
     "resolution",
     "kind",
     "sha256",
+    "tile_size",
 }
 MAX_RANGE = 8 * 1024 * 1024
 

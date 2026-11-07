@@ -46,7 +46,7 @@ of how detailed a basemap looks.
 * **Kentucky Division of Geographic Information / KyFromAbove:** Phase 3 leaf-off
   imagery. Native imagery is 3 inches per pixel. The Georgetown–Lexington corridor
   is processed to approximately 1 foot per pixel; selected Georgetown and Lexington
-  areas retain the native input sampling. JPEG compression and reprojection mean
+  areas retain the native input sampling. Lossy compression and reprojection mean
   these are viewing products, not lossless survey originals. Stored dates and
   extents are in the release manifest.
   [Dataset](https://registry.opendata.aws/kyfromabove/).
@@ -77,7 +77,7 @@ migration.
 
 Each archive entry includes `title`, `description`, `kind` (`streets`, `terrain`,
 `aerial`), `bounds` (west/south/east/north), `minzoom`, `maxzoom`, `resolution`,
-`data_date`, `downloaded`, `source`, `attribution`, and `sha256`. `/api/maps` adds the
+`data_date`, `downloaded`, `source`, `attribution`, `tile_size` for imagery, and `sha256`. `/api/maps` adds the
 installed byte count and a same-origin URL. Other fields are never exposed.
 `GET /maps/<name>.pmtiles` requires one explicit byte range, at most 8 MiB. HEAD is
 available for sizes. Conditional `If-Range` requests are rejected so a stale
@@ -110,7 +110,7 @@ For imagery, install the versions listed in `tools/maps/build-aerial.py` into an
 isolated environment. The script accepts `bluegrass-aerial`, `georgetown-aerial`,
 or `lexington-aerial` and a staging root containing `maps/`. It records the STAC
 source catalog, retains completed intermediates for restart, processes two source
-tiles concurrently by default (up to four with `--workers 4`), creates a bounded-memory mosaic and JPEG PMTiles pyramid, and
+tiles concurrently by default (up to four with `--workers 4`), creates a bounded-memory mosaic and 512-pixel WebP PMTiles pyramid, and
 renames the final archive only after finalization. Native COG transfers use bounded
 HTTP ranges with ETag/size checks and durable restart checkpoints; an interrupted
 transfer cannot be published as complete. Run `pmtiles verify` separately.
