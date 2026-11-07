@@ -54,4 +54,4 @@ for (const key of Object.keys(lock.packages).filter(k => k.startsWith('node_modu
     if (fs.statSync(candidate).isFile()) notices.push(fs.readFileSync(candidate, 'utf8'));
   }
 }
-fs.writeFileSync(path.join(root, 'THIRD-PARTY-LICENSES.txt'), notices.join('\n'));
+fs.writeFileSync(path.join(root, 'THIRD-PARTY-LICENSES.txt'), notices.join('\n').replace(/\r\n/g, '\n'));

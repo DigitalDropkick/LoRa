@@ -22,3 +22,4 @@ node_modules/
 *.mbtiles
 *.tif
 *.tiff
+*.vrt

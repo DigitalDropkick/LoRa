@@ -110,13 +110,18 @@ For imagery, install the versions listed in `tools/maps/build-aerial.py` into an
 isolated environment. The script accepts `bluegrass-aerial`, `georgetown-aerial`,
 or `lexington-aerial` and a staging root containing `maps/`. It records the STAC
 source catalog, retains completed intermediates for restart, processes two source
-tiles concurrently by default (up to four with `--workers 4`), creates a bounded-memory mosaic and 512-pixel WebP PMTiles pyramid, and
-renames the final archive only after finalization. Native COG transfers use bounded
+tiles concurrently by default (up to four with `--workers 4`) and creates a 512-pixel
+WebP PMTiles pyramid. Native regions reference the original local COGs and their
+existing overviews through a small GDAL virtual mosaic, avoiding another giant
+copy and an intermediate lossy recompression. Its alpha band preserves missing
+coverage. The lower-resolution corridor uses a bounded-memory physical mosaic.
+The final archive is renamed only after finalization. Native COG transfers use bounded
 HTTP ranges with ETag/size checks and durable restart checkpoints; an interrupted
 transfer cannot be published as complete. Both Phase 3 STAC asset naming conventions
 are supported, with source-role and host validation. Rendering uses two spawned workers
 by default (`--render-workers 1`, `2`, or `4`); each owns its raster handles, uses
 aligned tile grids, and returns bounded batches to a single ordered archive writer.
+The virtual mosaic uses GDAL's documented [VRT source and overview support](https://gdal.org/en/stable/drivers/raster/vrt.html).
 Run the synthetic georeferencing, transparency and worker-failure checks with
 `python tools/maps/check-imagery.py` in the imagery environment. Run `pmtiles verify` separately.
 Budget both final and temporary storage before enlarging the fixed public bounds.

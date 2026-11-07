@@ -81,6 +81,35 @@ const assert = require("node:assert/strict");
       await page.screenshot({ path: "/tmp/meshdeck-map-profile.png" });
       await page.click("#map-clear");
       assert.equal(await page.locator("#terrain-profile svg").count(), 0);
+      const catalog = await page.evaluate(async () =>
+        (await (await fetch("/api/maps")).json()).layers,
+      );
+      const imagery = catalog.filter((item) => item.kind === "aerial");
+      if (imagery.length === 3) {
+        await page.selectOption("#map-base", "aerial");
+        await page.click("#map-maximize");
+        for (const layer of imagery) {
+          await page.evaluate((item) => {
+            const [west, south, east, north] = item.bounds;
+            meshCoverage.map.setView(
+              [(south + north) / 2, (west + east) / 2],
+              item.maxzoom + 1,
+              { animate: false },
+            );
+          }, layer);
+          await page.waitForFunction((id) => {
+            const gl = Object.values(meshCoverage.map._layers)
+              .find((l) => l.getMaplibreMap)?.getMaplibreMap();
+            const target = meshCoverage.map.getCenter();
+            return gl?.getSource(id) && gl.loaded()
+              && Math.abs(gl.getCenter().lat - target.lat) < 0.0001
+              && Math.abs(gl.getCenter().lng - target.lng) < 0.0001;
+          }, layer.id);
+          await page.screenshot({ path: `/tmp/meshdeck-${layer.id}.png` });
+        }
+        await page.click("#map-maximize");
+        console.log("All three regional aerial layers loaded at maximum stored zoom");
+      }
     }
     await page.selectOption("#map-base", "grid");
     await page.waitForTimeout(200);

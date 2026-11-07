@@ -94,6 +94,26 @@ def main():
             expected = [(i, module.render_tile(ds, t)) for i, t in indexes]
         assert list(module.render_ordered(path, indexes, 1)) == expected
         assert list(module.render_ordered(path, indexes, 2)) == expected
+        # The native-source virtual mosaic preserves grid position and missing coverage.
+        west, south, _, north = mercantile.bounds(tile)
+        east = mercantile.bounds(adjacent).east
+        vrt = Path(tmp) / "mosaic.vrt"
+        module.native_mosaic([path], [west, south, east, north], vrt)
+        with rasterio.open(vrt) as ds:
+            inside = Image.open(io.BytesIO(module.render_tile(ds, tile))).convert("RGBA")
+            outside = Image.open(io.BytesIO(module.render_tile(ds, adjacent))).convert("RGBA")
+            assert inside.getpixel((256, 256)) == (100, 100, 100, 255)
+            assert outside.getpixel((256, 256))[3] == 0
+            assert ds.count == 4
+        newer = Path(tmp) / "newer.tif"
+        with rasterio.open(path) as ds:
+            profile = ds.profile
+        with rasterio.open(newer, "w", **profile) as ds:
+            ds.write(np.full((3, 512, 512), 150, dtype="uint8"))
+        module.native_mosaic([newer, path], [west, south, east, north], vrt)
+        with rasterio.open(vrt) as ds:
+            inside = Image.open(io.BytesIO(module.render_tile(ds, tile))).convert("RGBA")
+            assert 148 <= inside.getpixel((256, 256))[0] <= 152
         try:
             list(module.render_ordered(Path(tmp) / "missing.tif", indexes, 2))
             raise AssertionError("Worker failure was suppressed")

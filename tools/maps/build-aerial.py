@@ -17,6 +17,7 @@ import multiprocessing
 import os
 import shutil
 import time
+import xml.etree.ElementTree as ET
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
@@ -29,7 +30,7 @@ import requests
 from PIL import Image
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
 from pmtiles.writer import Writer
-from rasterio.enums import Resampling
+from rasterio.enums import ColorInterp, Resampling
 from rasterio.merge import merge
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
@@ -101,7 +102,7 @@ def tile_grid(src, tiles):
         ),
         width=width,
         height=height,
-        add_alpha=True,
+        add_alpha=ColorInterp.alpha not in src.colorinterp,
         resampling=Resampling.bilinear,
     ) as vrt:
         yield vrt, minx, miny
@@ -109,7 +110,8 @@ def tile_grid(src, tiles):
 
 def render_grid_tile(vrt, tile, minx, miny):
     pixels = vrt.read(
-        [1, 2, 3, 4], window=Window((tile.x - minx) * 512, (tile.y - miny) * 512, 512, 512)
+        [1, 2, 3, vrt.count],
+        window=Window((tile.x - minx) * 512, (tile.y - miny) * 512, 512, 512),
     )
     encoded = io.BytesIO()
     Image.fromarray(np.moveaxis(pixels, 0, 2)).save(encoded, format="WEBP", quality=90, method=1)
@@ -158,6 +160,57 @@ def render_ordered(mosaic, indexes, workers):
                 pending.append(pool.submit(render_batch, task))
 
 
+def native_mosaic(paths, bounds, output):
+    """Reference original local COGs without recompressing or copying their pixels."""
+    with rasterio.open(paths[0]) as first:
+        crs, resolution = first.crs, first.res[0]
+        anchor_x, anchor_y = first.transform.c, first.transform.f
+    west, south, east, north = transform_bounds("EPSG:4326", crs, *bounds, densify_pts=21)
+    left = anchor_x + math.floor((west - anchor_x) / resolution) * resolution
+    top = anchor_y + math.ceil((north - anchor_y) / resolution) * resolution
+    width, height = math.ceil((east - left) / resolution), math.ceil((top - south) / resolution)
+    root = ET.Element("VRTDataset", rasterXSize=str(width), rasterYSize=str(height))
+    ET.SubElement(root, "SRS").text = crs.to_wkt()
+    ET.SubElement(root, "GeoTransform").text = f"{left}, {resolution}, 0, {top}, 0, {-resolution}"
+    records, overviews = [], None
+    # VRT paints later sources last; the catalog is newest first.
+    for path in reversed(paths):
+        with rasterio.open(path) as src:
+            if (
+                src.crs != crs
+                or any(not math.isclose(r, resolution, rel_tol=1e-10) for r in src.res)
+                or src.transform.b
+                or src.transform.d
+                or src.transform.e >= 0
+                or src.count < 3
+                or src.dtypes[:3] != ("uint8",) * 3
+            ):
+                raise ValueError("Mosaic sources must share one north-up RGB byte grid")
+            x, y = (src.bounds.left - left) / resolution, (top - src.bounds.top) / resolution
+            if abs(x - round(x)) > 1e-5 or abs(y - round(y)) > 1e-5:
+                raise ValueError("Source grids are not aligned")
+            records.append((Path(path).resolve(), src.width, src.height, round(x), round(y)))
+            levels = set(src.overviews(1))
+            overviews = levels if overviews is None else overviews & levels
+    if overviews:
+        ET.SubElement(root, "OverviewList").text = " ".join(map(str, sorted(overviews)))
+    for band, color in enumerate(("Red", "Green", "Blue", "Alpha"), 1):
+        rb = ET.SubElement(root, "VRTRasterBand", dataType="Byte", band=str(band))
+        ET.SubElement(rb, "ColorInterp").text = color
+        for path, w, h, x, y in records:
+            node = ET.SubElement(rb, "ComplexSource" if band == 4 else "SimpleSource")
+            ET.SubElement(node, "SourceFilename", relativeToVRT="0").text = str(path)
+            ET.SubElement(node, "SourceBand").text = str(min(band, 3))
+            ET.SubElement(node, "SrcRect", xOff="0", yOff="0", xSize=str(w), ySize=str(h))
+            ET.SubElement(node, "DstRect", xOff=str(x), yOff=str(y), xSize=str(w), ySize=str(h))
+            if band == 4:
+                ET.SubElement(node, "ScaleRatio").text = "0"
+                ET.SubElement(node, "ScaleOffset").text = "255"
+    partial = output.with_suffix(".vrt.partial")
+    ET.ElementTree(root).write(partial, encoding="utf-8", xml_declaration=True)
+    partial.replace(output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
@@ -200,7 +253,7 @@ def main():
     def prepare(pair):
         i, feature = pair
         dest = work / (feature["id"] + ".rgb.tif")
-        if dest.exists():
+        if factor > 1 and dest.exists():
             return str(dest)
         if shutil.disk_usage(args.root).free < 40 * 1024**3:
             raise RuntimeError("Staging reserve below 40 GiB; stop before disk exhaustion")
@@ -215,6 +268,9 @@ def main():
         with rasterio.open(url) as src:
             if src.crs.to_epsg() != 3089 or not math.isclose(src.res[0], 0.25):
                 raise RuntimeError("Unexpected imagery projection or native resolution")
+            if factor == 1:
+                print("prepared", i + 1, "/", len(features), flush=True)
+                return str(source)
             height, width = math.ceil(src.height / factor), math.ceil(src.width / factor)
             transform = src.transform * src.transform.scale(src.width / width, src.height / height)
             options = dict(
@@ -249,8 +305,10 @@ def main():
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         tiles = list(pool.map(prepare, enumerate(features)))
-    mosaic = work / "mosaic.tif"
-    if not mosaic.exists():
+    mosaic = work / ("mosaic.vrt" if factor == 1 else "mosaic.tif")
+    if factor == 1:
+        native_mosaic(tiles, bounds, mosaic)
+    elif not mosaic.exists():
         projected = transform_bounds("EPSG:4326", "EPSG:3089", *bounds, densify_pts=21)
         partial = work / "mosaic.part.tif"
         merge(
@@ -269,9 +327,10 @@ def main():
             ),
         )
         partial.rename(mosaic)
-    with rasterio.open(mosaic, "r+") as src:
-        if not src.overviews(1):
-            src.build_overviews([2, 4, 8, 16, 32, 64, 128, 256], Resampling.average)
+    if factor > 1:
+        with rasterio.open(mosaic, "r+") as src:
+            if not src.overviews(1):
+                src.build_overviews([2, 4, 8, 16, 32, 64, 128, 256], Resampling.average)
     output = args.root / "maps" / (args.profile + ".pmtiles")
     partial = output.with_suffix(".partial")
     indexes = []
