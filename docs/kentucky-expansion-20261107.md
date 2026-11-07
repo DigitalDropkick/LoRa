@@ -25,8 +25,9 @@ source input, private history or owner file is removed.
 
 The build uses an 80 GiB free-space reserve, including space for finalizing the
 temporary tile stream. Expected final free space is approximately 115–120 GiB;
-the release acceptance below will record the measured value. Two low-priority
-render workers per archive use the existing bounded raster caches. No runtime
+the release acceptance below will record the measured value. Four low-priority
+Georgetown workers and two Lexington workers use the existing bounded raster caches
+on the six-core host. No runtime
 dependency, radio configuration or security policy changes are needed.
 
 ## Incremental rendering and validation

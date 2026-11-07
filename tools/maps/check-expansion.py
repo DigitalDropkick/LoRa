@@ -40,16 +40,21 @@ def check(old_path, new_path):
         for x, y in interiors:
             lon, lat = w + x * (e - w), s + y * (n - s)
             assert data_at(old, lon, lat)[1] == data_at(new, lon, lat)[1]
-        edges = []
+        edges, outer_x, outer_y = [], [], []
         if west < w:
-            edges.append(((west + w) / 2, (s + n) / 2))
+            outer_x.append((west + w) / 2)
+            edges.append((outer_x[-1], (s + n) / 2))
         if east > e:
-            edges.append(((east + e) / 2, (s + n) / 2))
+            outer_x.append((east + e) / 2)
+            edges.append((outer_x[-1], (s + n) / 2))
         if south < s:
-            edges.append(((w + e) / 2, (south + s) / 2))
+            outer_y.append((south + s) / 2)
+            edges.append(((w + e) / 2, outer_y[-1]))
         if north > n:
-            edges.append(((w + e) / 2, (north + n) / 2))
+            outer_y.append((north + n) / 2)
+            edges.append(((w + e) / 2, outer_y[-1]))
         assert len(edges) >= 3
+        edges.extend((x, y) for x in outer_x for y in outer_y)
         for lon, lat in edges:
             tile, encoded = data_at(new, lon, lat)
             with Image.open(io.BytesIO(encoded)) as image:
