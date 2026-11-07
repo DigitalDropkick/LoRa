@@ -83,7 +83,7 @@ def preview_targets(snapshot, observations, options, now):
         interval=max(MIN_INTERVAL, interval),
         hops=hops,
         channel=channel,
-        trace_timeout=timeout_value(options.get("trace_timeout", 60)),
+        trace_timeout=timeout_value(options.get("trace_timeout", 120)),
         max_age_minutes=age,
         limit=limit,
     )
