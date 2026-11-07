@@ -1,7 +1,7 @@
 # Kentucky aerial expansion — 2026-11-07
 
-Status: staging validation complete; production deployment pending.
-Current production remains the verified `f56d67b` release.
+Status: deployed and live acceptance passed on 2026-11-07.
+The previous `f56d67b` release remains available for rollback.
 
 ## Scope and storage budget
 
@@ -71,7 +71,8 @@ previews passed layers, fullscreen, layout, terrain profiles and maximum stored
 imagery zoom with no external requests or page/map errors. Additional browser
 checks loaded the new northwest corners of both regions at native display zoom;
 screenshots were inspected. Preview node data is simulated; imagery is real.
-Live production acceptance remains pending.
+The same desktop/tablet/mobile browser suite also passed against the actual private
+Tailscale service after installation, with all three regional aerial layers loaded.
 
 ## Release and rollback
 
@@ -82,15 +83,58 @@ The consistent SQLite backup and the fresh
 `history-preinstall-20261107-222141.sqlite3` both passed integrity checks and
 retained all 138 baseline diagnostic IDs. No active/paused sweep or unexpired
 request deadline was present at the fresh pre-install check.
-The original release at `~/.local/share/meshdeck/map-releases/kentucky-20261107`
-remains available. Installation will use a new versioned directory and an atomic
-map pointer switch, followed by a coordinated web-only restart after checking
-that no sweep or radio request would be interrupted. No database migration is
-required. Terminal main, daemon ownership, MQTT settings and the shell bridge
-are independent of this update.
+The installed pointer `~/.local/share/meshdeck/maps` now selects
+`~/.local/share/meshdeck/map-releases/kentucky-expanded-20261107`.
+The original `kentucky-20261107` release remains intact. Installation used hard
+links and an atomic pointer switch, followed by a web-only restart after another
+idle-sweep/deadline check. No database migration or dependency update was needed.
 
-Final archive sizes/checksums, deployment commit, GitHub branch, service acceptance
-and rollback commands will be recorded after validation.
+Deployment validation commit: `81ea8a22a9f232d7b11bf467b7b10d4b5b31640a`.
+The final documentation-only commit is mirrored into the production checkout
+without another restart. GitHub delivery branches are `feat/kentucky-aerial-expansion`
+and the existing `feat/meshdeck-web-observatory`; terminal/default `main` stays
+separate at `5d6a1b2`. No force-push or remote history replacement is used.
+
+Live acceptance through `https://argon-box-1.tail384ba4.ts.net:8443/` confirmed:
+
+- All nine catalog hashes, byte counts and bounds match the expanded manifest.
+  Seven archive hashes remain identical to the previous release.
+- Bounded map reads return 206; unbounded reads return 416; `If-Range` returns 412.
+  Responses remain private/no-store. Unauthenticated loopback access returns 403
+  and POST returns 405. The listener remains `127.0.0.1:8765`, behind existing
+  Tailscale Serve 8443; Funnel is disabled. Security configuration is unchanged.
+- Daemon PID `655276` is unchanged; Rook and MQTT remain connected. The restarted
+  web service is active with PID `705436`. All 138 baseline diagnostic IDs remain.
+  The source checkouts are clean and protected configuration hashes match backups.
+- Read-only shell status reports enabled execution, a working sandbox and an empty
+  command queue, with its ledger retained. The installed terminal CLI loads.
+  No live traceroutes, shell commands or radio-setting writes were issued.
+
+Rollback requires a clean web checkout. Preserve any new owner changes before
+switching branches. On SER3D:
+
+```sh
+cd /home/ddropkick/LoRa-web
+git status --short  # Stop if this lists any local changes.
+git switch rollback/kentucky-expansion-20261107
+python3 - <<'PY'
+from pathlib import Path
+base = Path.home() / '.local/share/meshdeck'
+live = base / 'maps'
+old = base / 'map-releases/kentucky-20261107'
+assert live.is_symlink() and live.resolve() == base / 'map-releases/kentucky-expanded-20261107'
+assert old.is_dir()
+temporary = base / 'maps.rollback-20261107'
+temporary.symlink_to(old, target_is_directory=True)
+temporary.replace(live)
+PY
+sudo systemctl restart meshdeck-web.service
+```
+
+Keep the current SQLite history and both map releases. Do not restore the old
+database over newly collected observations. Neither the terminal nor radio daemon
+requires a restart. Physical iPad/Safari behavior and new RF exchanges were not
+tested during this release; imagery remains historical geographic context.
 
 ## Future Extension Points
 
