@@ -34,6 +34,10 @@ street basemap remains visible. Aerial photography is historical, not a live vie
 Past RF routes remain evidence only at their recorded timestamps, independently
 of how detailed a basemap looks.
 
+The [November 7 expansion record](kentucky-expansion-20261107.md) and its
+[archive manifest](maps-kentucky-expanded-20261107.json) document the one-mile
+Georgetown border expansion and the additional central Lexington coverage.
+
 ## Data sources and privacy
 
 * **Protomaps / OpenStreetMap:** Kentucky’s bounding rectangle and neighboring context, vector zooms

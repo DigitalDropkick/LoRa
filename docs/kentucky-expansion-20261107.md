@@ -1,6 +1,7 @@
 # Kentucky aerial expansion — 2026-11-07
 
-Status: staging. Current production remains the verified `f56d67b` release.
+Status: staging validation complete; production deployment pending.
+Current production remains the verified `f56d67b` release.
 
 ## Scope and storage budget
 
@@ -43,12 +44,44 @@ if it covered a larger area.
 Deterministic checks cover alignment, missing imagery transparency, real black
 pixels, source generation validation, ordered workers, byte-preserving interior
 reuse, new-edge rendering, missing tiles and finalization space reserves.
-Archive verification, actual edge imagery, browser previews and live acceptance
-remain pending.
+The full repository validation passed: 285 tests, affected-code Ruff checks,
+JavaScript syntax, lockfile validation and wheel build. One existing Starlette/httpx
+deprecation warning remains. The isolated imagery checks passed, including the new
+incremental-rendering and disk-reserve checks.
+
+Both completed archives passed `pmtiles verify`. Real archive acceptance decoded
+eight new Georgetown edge/corner locations and five Lexington locations with opaque
+imagery, and confirmed five unchanged interior tile payloads per archive byte for
+byte. Georgetown reused 223,369 encoded interior tiles and rendered 136,270 new or
+boundary tiles; Lexington reused 42,333 and rendered 25,092.
+
+| Native-detail archive | Previous size | Expanded size | Total tiles |
+| --- | ---: | ---: | ---: |
+| Georgetown | 13,606,008,935 bytes | 22,018,458,171 bytes | 359,639 |
+| Central Lexington | 2,389,616,220 bytes | 3,654,346,850 bytes | 67,425 |
+
+The expanded nine-archive map set totals 126,236,994,801 bytes (126.24 GB).
+Post-build available space was 125.43 GB (116.82 GiB), with original releases and
+build inputs retained. The disk reserve checks include the final archive copy.
+All nine archives passed verification and full-file SHA-256 hashing. The seven
+unchanged archives exactly match the previous release hashes. The
+[expanded public manifest](maps-kentucky-expanded-20261107.json) records actual
+bounds, sizes, source dates and hashes. Desktop, tablet and mobile Chromium
+previews passed layers, fullscreen, layout, terrain profiles and maximum stored
+imagery zoom with no external requests or page/map errors. Additional browser
+checks loaded the new northwest corners of both regions at native display zoom;
+screenshots were inspected. Preview node data is simulated; imagery is real.
+Live production acceptance remains pending.
 
 ## Release and rollback
 
 Staging: `/home/ddropkick/meshdeck-map-expansion-20261107`.
+Private source/database backups:
+`/home/ddropkick/mesh-bridge-backups/kentucky-expansion-20261107-2117`.
+The consistent SQLite backup and the fresh
+`history-preinstall-20261107-222141.sqlite3` both passed integrity checks and
+retained all 138 baseline diagnostic IDs. No active/paused sweep or unexpired
+request deadline was present at the fresh pre-install check.
 The original release at `~/.local/share/meshdeck/map-releases/kentucky-20261107`
 remains available. Installation will use a new versioned directory and an atomic
 map pointer switch, followed by a coordinated web-only restart after checking
@@ -58,3 +91,9 @@ are independent of this update.
 
 Final archive sizes/checksums, deployment commit, GitHub branch, service acceptance
 and rollback commands will be recorded after validation.
+
+## Future Extension Points
+
+Further regional releases can reuse retained originals and verified encoded tiles.
+The imagery catalog remains separate from measured radio routes. New map data
+does not introduce RF predictions, alerts, radio automation or configuration writes.
