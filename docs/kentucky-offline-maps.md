@@ -20,6 +20,8 @@ unless the owner opts into precise display.
 distance, initial true bearing, and a sampled ground profile from downloaded
 Terrarium DEM tiles. Clear resets the points; no planning positions are persisted.
 Profiles are limited to 250 km and 257 samples, with approximate spacing displayed.
+Profile lookups use terrain tiles through zoom 15 to bound browser work; finer
+available tiles remain usable in the hillshade map.
 Missing elevations leave gaps; they are never replaced with zero. Terrain detail
 and vertical datum vary by upstream source. Tile pixels and zoom level are not
 statements of survey accuracy. Profiles omit antenna heights, earth curvature,
