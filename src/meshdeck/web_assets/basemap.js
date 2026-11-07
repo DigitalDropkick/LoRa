@@ -56,7 +56,7 @@
       map.getPane("basemapPane").style.zIndex = 210;
       map.getPane("basemapPane").style.pointerEvents = "none";
       L.control
-        .scale({ position: "bottomleft", imperial: true, metric: true })
+        .scale({ position: "topleft", imperial: true, metric: true })
         .addTo(map);
       map.attributionControl.setPrefix(
         '<a href="/assets/vendor/maps/NOTICE.txt">Map software & data credits</a>',
