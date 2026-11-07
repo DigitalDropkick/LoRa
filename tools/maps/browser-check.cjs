@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
     args: ["--no-sandbox", "--enable-unsafe-swiftshader"],
   });
   const base = process.env.PREVIEW_URL || "http://127.0.0.1:8876";
+  try {
   for (const [name, width, height] of [
     ["desktop", 1440, 1100],
     ["tablet", 820, 1180],
@@ -37,6 +38,10 @@ const assert = require("node:assert/strict");
       Object.values(meshCoverage.map._layers).some(
         (l) => l.getMaplibreMap?.().queryRenderedFeatures().length > 0,
       ),
+    );
+    await page.waitForFunction(() =>
+      typeof state !== "undefined" && Array.isArray(state?.nodes)
+        && window.meshIntelligence?.report,
     );
     assert.ok(await page.locator("#map-data-status").textContent());
     await page.selectOption("#map-base", "light");
@@ -88,6 +93,7 @@ const assert = require("node:assert/strict");
       if (imagery.length === 3) {
         await page.selectOption("#map-base", "aerial");
         await page.click("#map-maximize");
+        await page.waitForTimeout(300);
         for (const layer of imagery) {
           await page.evaluate((item) => {
             const [west, south, east, north] = item.bounds;
@@ -137,7 +143,9 @@ const assert = require("node:assert/strict");
     );
     await page.close();
   }
-  await browser.close();
+  } finally {
+    await browser.close();
+  }
 })().catch((e) => {
   console.error(e);
   process.exitCode = 1;
