@@ -1,6 +1,6 @@
 # Kentucky offline maps — validation and release record
 
-Status: **all data and staging validation complete; production acceptance pending**.
+Status: **deployed and live acceptance passed on 2026-11-07**.
 
 ## Scope and preservation
 
@@ -88,10 +88,56 @@ Pre-release terminal commit: `5d6a1b2`.
 The fresh pre-install backup `history-preinstall-20261107-203115.sqlite3` also
 passed integrity checks and retained all 138 baseline tests. No active or paused
 sweep or unexpired diagnostic deadline was present at that check.
-Final deployment commit, map path and acceptance results are pending.
+Runtime deployment commit: `727500a5b9ba6b61a5d546a8a4e6eec4b6cce114`.
+The subsequent release-record commit changes documentation only; the production
+web checkout is fast-forwarded to that same published commit without another restart.
 
-Rollback will switch only the clean web checkout to its recorded rollback branch
-and restart `meshdeck-web.service`. Keep the current database and newly collected
+Installed map pointer: `/home/ddropkick/.local/share/meshdeck/maps`, pointing to
+`/home/ddropkick/.local/share/meshdeck/map-releases/kentucky-20261107`.
+The nine immutable archives were hard-linked from validated staging on the same
+filesystem, avoiding another 116.56 GB copy. Raw inputs and staged archives remain
+available. Approximately 179 GiB was free after installation.
+
+Only `meshdeck-web.service` was restarted, after another idle-sweep/deadline check.
+Live acceptance through `https://argon-box-1.tail384ba4.ts.net:8443/` confirmed:
+
+- All nine map layers and their exact installed sizes are exposed to the authorized
+  Acer. Root, catalog and state requests returned 200; a bounded PMTiles read
+  returned 206 with the correct header. Unbounded reads returned 416 and `If-Range`
+  returned 412. Responses remained private/no-store.
+- Unauthenticated loopback requests returned 403 and web POST returned 405.
+  The backend listens only on `127.0.0.1:8765`; existing Tailscale Serve 8443 routes
+  there, and Funnel remains disabled. No security policy was changed.
+- The browser suite passed again against the actual Tailscale service at desktop,
+  tablet and mobile sizes, including all three full aerial archives at maximum
+  stored zoom, terrain profiles, fullscreen, readable controls, no page/map errors,
+  no horizontal overflow and no external requests.
+- Rook remained connected, MQTT remained connected, and daemon PID `655276`
+  remained unchanged. Web PID after restart was `693150`; measured web memory was
+  approximately 98 MB during browser acceptance, within its existing 256 MiB limit.
+- All 138 baseline test IDs remain present. Both source checkouts are clean;
+  terminal `main` remains `5d6a1b2`. Protected daemon/web configurations and MQTT
+  credential hashes are unchanged. The installed terminal CLI loads successfully.
+- Read-only shell status reports enabled execution, a working sandbox, zero queued
+  commands and the retained ledger. No shell command or live RF test was sent.
+
+GitHub delivery uses `feat/kentucky-offline-maps` and the existing separate
+`feat/meshdeck-web-observatory` branch, with a normal fast-forward and no force-push.
+The terminal/default `main` branch remains separate. The public data manifest is
+committed; the 116.56 GB archive set and private runtime state are not.
+
+Rollback switches only the clean web checkout to its recorded rollback branch
+and restarts `meshdeck-web.service`:
+
+```sh
+cd /home/ddropkick/LoRa-web
+git status --short  # Stop and preserve any new local work before proceeding.
+git switch rollback/kentucky-maps-20261107
+sudo systemctl restart meshdeck-web.service
+```
+
+That branch retains `091f968cdfd3285c5878369ab0ec2c2bdd2a4fef`.
+Keep the current database and newly collected
 observations. The map directory can remain installed because the older web code
 ignores it. Neither the daemon nor terminal requires a restart.
 
