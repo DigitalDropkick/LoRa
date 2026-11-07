@@ -121,6 +121,9 @@ transfer cannot be published as complete. Both Phase 3 STAC asset naming convent
 are supported, with source-role and host validation. Rendering uses two spawned workers
 by default (`--render-workers 1`, `2`, or `4`); each owns its raster handles, uses
 aligned tile grids, and returns bounded batches to a single ordered archive writer.
+Source overviews are explicitly selected before warping, with bounded GDAL cache,
+dataset pools and warp memory, so a low-zoom request does not read the entire
+region at native resolution. Fine zooms still read the original-resolution pixels.
 The virtual mosaic uses GDAL's documented [VRT source and overview support](https://gdal.org/en/stable/drivers/raster/vrt.html).
 Run the synthetic georeferencing, transparency and worker-failure checks with
 `python tools/maps/check-imagery.py` in the imagery environment. Run `pmtiles verify` separately.

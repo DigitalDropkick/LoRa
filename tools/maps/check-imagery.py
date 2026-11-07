@@ -4,6 +4,7 @@ import importlib.util
 import io
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import mercantile
@@ -94,12 +95,30 @@ def main():
             expected = [(i, module.render_tile(ds, t)) for i, t in indexes]
         assert list(module.render_ordered(path, indexes, 1)) == expected
         assert list(module.render_ordered(path, indexes, 2)) == expected
+        with rasterio.open(path, "r+") as ds:
+            ds.build_overviews([2, 4, 8], module.Resampling.average)
+        original_grid, selected_shapes = module.tile_grid, []
+
+        @contextmanager
+        def record_source(ds, tiles):
+            selected_shapes.append(ds.shape)
+            with original_grid(ds, tiles) as grid:
+                yield grid
+
+        module.tile_grid = record_source
+        try:
+            low = mercantile.parent(tile, zoom=tile.z - 2)
+            module.render_batch((path, [(module.zxy_to_tileid(low.z, low.x, low.y), low)]))
+        finally:
+            module.tile_grid = original_grid
+        assert selected_shapes and max(selected_shapes[0]) <= 256
         # The native-source virtual mosaic preserves grid position and missing coverage.
         west, south, _, north = mercantile.bounds(tile)
         east = mercantile.bounds(adjacent).east
         vrt = Path(tmp) / "mosaic.vrt"
         module.native_mosaic([path], [west, south, east, north], vrt)
         with rasterio.open(vrt) as ds:
+            assert ds.overviews(1) == [2, 4, 8]
             inside = Image.open(io.BytesIO(module.render_tile(ds, tile))).convert("RGBA")
             outside = Image.open(io.BytesIO(module.render_tile(ds, adjacent))).convert("RGBA")
             assert inside.getpixel((256, 256)) == (100, 100, 100, 255)

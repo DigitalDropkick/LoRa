@@ -104,6 +104,7 @@ def tile_grid(src, tiles):
         height=height,
         add_alpha=ColorInterp.alpha not in src.colorinterp,
         resampling=Resampling.bilinear,
+        warp_mem_limit=32,
     ) as vrt:
         yield vrt, minx, miny
 
@@ -127,8 +128,23 @@ def render_tile(src, tile):
 def render_batch(task):
     """Each spawned worker owns its raster handles; only the parent writes the archive."""
     mosaic, batch = task
-    with rasterio.Env(GDAL_CACHEMAX=64 * 1024 * 1024, GDAL_NUM_THREADS="1"):
+    with rasterio.Env(
+        GDAL_CACHEMAX=64 * 1024 * 1024,
+        GDAL_NUM_THREADS="1",
+        GDAL_MAX_DATASET_POOL_SIZE="8",
+    ):
         with rasterio.open(mosaic) as src:
+            box = mercantile.xy_bounds(batch[0][1])
+            left, bottom, right, top = transform_bounds("EPSG:3857", src.crs, *box)
+            desired = min((right - left) / src.res[0], (top - bottom) / src.res[1]) / 512
+            level = max(
+                (i for i, factor in enumerate(src.overviews(1)) if factor <= desired),
+                default=-1,
+            )
+        # Rasterio's custom WarpedVRT does not select source overviews for us.
+        # Explicit selection prevents a whole native-resolution region being read
+        # for a low-zoom tile, and preserves native pixels at the fine zooms.
+        with rasterio.open(mosaic, overview_level=level) as src:
             with tile_grid(src, [tile for _, tile in batch]) as (vrt, minx, miny):
                 return [
                     (tile_id, render_grid_tile(vrt, tile, minx, miny)) for tile_id, tile in batch
