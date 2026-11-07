@@ -1,0 +1,185 @@
+{
+  "kentucky-streets": {
+    "title": "Kentucky streets & places",
+    "kind": "streets",
+    "bounds": [
+      -89.72,
+      36.48,
+      -81.95,
+      39.16
+    ],
+    "minzoom": 0,
+    "maxzoom": 15,
+    "downloaded": "2026-11-07T17:53:57.294781+00:00",
+    "bytes": 432542314,
+    "sha256": "cccf39f363d5613c23b578f97b148473338e477e30a26fbf2dae881a1dc57bfb",
+    "source": "https://build.protomaps.com/20261107.pmtiles",
+    "attribution": "\u00a9 OpenStreetMap contributors \u00b7 Protomaps",
+    "data_date": "Protomaps build 2026-11-07",
+    "resolution": "Vector geometry through zoom 15",
+    "description": "Roads, buildings, names, water and land-cover where mapped. Kentucky bounding rectangle; zooming farther enlarges existing geometry."
+  },
+  "kentucky-terrain-low": {
+    "title": "Kentucky terrain overview",
+    "kind": "terrain",
+    "bounds": [
+      -89.72,
+      36.48,
+      -81.95,
+      39.16
+    ],
+    "minzoom": 0,
+    "maxzoom": 12,
+    "downloaded": "2026-11-07T17:54:26.089955+00:00",
+    "bytes": 472416957,
+    "sha256": "91a5b27d241ae0b9030aae8e4dd944d3eac8c26542eeb6bd4bf82702b7630f80",
+    "source": "https://download.mapterhorn.com/planet.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Downloaded 2026-11-07; underlying measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-west": {
+    "title": "Western Kentucky terrain detail",
+    "kind": "terrain",
+    "bounds": [
+      -89.72,
+      36.5978891,
+      -84.375,
+      39.16
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "downloaded": "2026-11-07T18:13:01.275055+00:00",
+    "bytes": 54544238719,
+    "sha256": "ca92050c89c6e24dd3568f051050059be9b481bfe8979aed8946b826ac60ddde",
+    "source": "https://download.mapterhorn.com/6-16-24.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Downloaded 2026-11-07; underlying measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-east": {
+    "title": "Eastern Kentucky terrain detail",
+    "kind": "terrain",
+    "bounds": [
+      -84.375,
+      36.5978891,
+      -81.95,
+      39.16
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "downloaded": "2026-11-07T18:20:07.675261+00:00",
+    "bytes": 36531894717,
+    "sha256": "e99415eaf2d2108af8aa223ddc91339b057a30e7467a81ca4eae0630ec954ebb",
+    "source": "https://download.mapterhorn.com/6-17-24.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Downloaded 2026-11-07; underlying measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-southwest": {
+    "title": "Southwest border terrain",
+    "kind": "terrain",
+    "bounds": [
+      -89.72,
+      36.48,
+      -84.375,
+      36.5978891
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "downloaded": "2026-11-07T18:23:56.205722+00:00",
+    "bytes": 2705422982,
+    "sha256": "1dbe9c46746fa861a91f66ff8950806c8c247cb2a7535d8ce0571999b507be93",
+    "source": "https://download.mapterhorn.com/6-16-25.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Downloaded 2026-11-07; underlying measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-southeast": {
+    "title": "Southeast border terrain",
+    "kind": "terrain",
+    "bounds": [
+      -84.375,
+      36.48,
+      -81.95,
+      36.5978891
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "downloaded": "2026-11-07T18:25:17.450358+00:00",
+    "bytes": 1784954279,
+    "sha256": "d3b445228195eb8a843b501e27fbf56f7c524254963c43128a4c487106ca9738",
+    "source": "https://download.mapterhorn.com/6-17-25.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Downloaded 2026-11-07; underlying measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "bluegrass-aerial": {
+    "title": "Georgetown\u2013Lexington aerial corridor",
+    "kind": "aerial",
+    "bounds": [
+      -84.65,
+      38.0,
+      -84.42,
+      38.29
+    ],
+    "minzoom": 7,
+    "maxzoom": 18,
+    "downloaded": "2026-11-07T20:26:39.451533+00:00",
+    "bytes": 4092719812,
+    "sha256": "9dbef580da7e3d54379034105cc8c786aa7ba8dd71cb16ad1e6e905523bd3d86",
+    "source": "https://registry.opendata.aws/kyfromabove/",
+    "tile_size": 512,
+    "attribution": "Kentucky DGI / KyFromAbove \u00b7 aerial imagery",
+    "data_date": "Phase 3 acquisition windows: 2023-02-01T00:00:00Z, 2024-02-01T00:00:00Z",
+    "resolution": "1-foot preparation sampling, from 3-inch inputs",
+    "description": "Historical leaf-off photography, cropped and reprojected to a WebP tile pyramid with transparent boundaries. Display pixel spacing varies with zoom and latitude. Extent is an imagery boundary, not RF coverage."
+  },
+  "georgetown-aerial": {
+    "title": "Georgetown native-detail aerial",
+    "kind": "aerial",
+    "bounds": [
+      -84.62,
+      38.17,
+      -84.49,
+      38.29
+    ],
+    "minzoom": 7,
+    "maxzoom": 20,
+    "downloaded": "2026-11-07T20:45:06.402153+00:00",
+    "bytes": 13606008935,
+    "sha256": "fa180b116d1bba5634c8bef9ea61982a8458a2a9ce35d972484fbb005f7dcaee",
+    "source": "https://registry.opendata.aws/kyfromabove/",
+    "tile_size": 512,
+    "attribution": "Kentucky DGI / KyFromAbove \u00b7 aerial imagery",
+    "data_date": "Phase 3 acquisition windows: 2024-02-01T00:00:00Z",
+    "resolution": "3-inch native input sampling",
+    "description": "Historical leaf-off photography, cropped and reprojected to a WebP tile pyramid with transparent boundaries. Display pixel spacing varies with zoom and latitude. Extent is an imagery boundary, not RF coverage."
+  },
+  "lexington-aerial": {
+    "title": "Central Lexington native-detail aerial",
+    "kind": "aerial",
+    "bounds": [
+      -84.53,
+      38.02,
+      -84.47,
+      38.07
+    ],
+    "minzoom": 7,
+    "maxzoom": 20,
+    "downloaded": "2026-11-07T20:19:29.636896+00:00",
+    "bytes": 2389616220,
+    "sha256": "6edb8cb7d5ab2de50448643c77eee30dc99e716f91e9d8cbf6bcc23be2b841c8",
+    "source": "https://registry.opendata.aws/kyfromabove/",
+    "tile_size": 512,
+    "attribution": "Kentucky DGI / KyFromAbove \u00b7 aerial imagery",
+    "data_date": "Phase 3 acquisition windows: 2024-02-01T00:00:00Z",
+    "resolution": "3-inch native input sampling",
+    "description": "Historical leaf-off photography, cropped and reprojected to a WebP tile pyramid with transparent boundaries. Display pixel spacing varies with zoom and latitude. Extent is an imagery boundary, not RF coverage."
+  }
+}

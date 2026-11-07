@@ -40,8 +40,8 @@ of how detailed a basemap looks.
   0–15. Streets, building geometry, water, land cover, place names and other features
   available in the upstream extract. Zooming beyond 15 enlarges existing geometry.
   [Download documentation](https://docs.protomaps.com/basemaps/downloads).
-* **Mapterhorn:** statewide terrain, including the available higher-detail archives
-  through zoom 17 (the southern border crops contain tiles only through zoom 16). US sources include USGS elevation, with source resolution and
+* **Mapterhorn:** statewide terrain, with this release's extracted detail archives
+  containing tiles through zoom 16. US sources include USGS elevation, with source resolution and
   acquisition dates varying. Shading is terrain context, not coverage.
   [Source and attribution](https://mapterhorn.com/attribution),
   [download format](https://mapterhorn.com/data-access/).
