@@ -457,7 +457,17 @@
         maplibregl.setWorkerUrl("/assets/vendor/maps/maplibre-gl-worker.mjs");
         maplibregl.setWorkerCount(2);
         const protocol = new pmtiles.Protocol();
-        maplibregl.addProtocol("pmtiles", protocol.tile);
+        maplibregl.addProtocol("pmtiles", async (params, controller) => {
+        const result = await protocol.tile(params, controller);
+        // Sparse terrain archives legitimately omit some fine zoom tiles.
+        // MapLibre uses 404 to request an available parent instead of showing a hole.
+        if (result.data === null) {
+          const missing = new Error("No map tile at this zoom");
+          missing.status = 404;
+          throw missing;
+        }
+        return result;
+      });
         for (const item of catalog) {
           const credit = document.createElement("span");
           credit.textContent = item.attribution;
