@@ -32,30 +32,38 @@ def download(url: str, target: Path):
             start, end = index * CHUNK, min(size, (index + 1) * CHUNK) - 1
             for attempt in range(4):
                 try:
-                    response = requests.get(
+                    with requests.get(
                         url,
                         timeout=90,
+                        stream=True,
+                        allow_redirects=False,
                         headers={
                             "Range": f"bytes={start}-{end}",
                             "If-Match": tag,
                             "Accept-Encoding": "identity",
                         },
-                    )
-                    if response.status_code != 206:
-                        raise RuntimeError(f"Range download returned HTTP {response.status_code}")
-                    if response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}":
-                        raise RuntimeError("Unexpected byte range")
-                    if (
-                        response.headers.get("ETag") != tag
-                        or len(response.content) != end - start + 1
-                    ):
-                        raise RuntimeError("Source changed or byte range truncated")
-                    offset = 0
-                    while offset < len(response.content):
-                        count = os.pwrite(fd, response.content[offset:], start + offset)
-                        if count <= 0:
-                            raise OSError("Short file write")
-                        offset += count
+                    ) as response:
+                        if response.status_code != 206:
+                            raise RuntimeError(
+                                f"Range download returned HTTP {response.status_code}"
+                            )
+                        if response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}":
+                            raise RuntimeError("Unexpected byte range")
+                        if response.headers.get("ETag") != tag:
+                            raise RuntimeError("Source changed")
+                        offset, expected = 0, end - start + 1
+                        for chunk in response.iter_content(128 * 1024):
+                            if offset + len(chunk) > expected:
+                                raise RuntimeError("Byte range exceeded requested size")
+                            written = 0
+                            while written < len(chunk):
+                                count = os.pwrite(fd, chunk[written:], start + offset + written)
+                                if count <= 0:
+                                    raise OSError("Short file write")
+                                written += count
+                            offset += len(chunk)
+                        if offset != expected:
+                            raise RuntimeError("Byte range truncated")
                     return index
                 except requests.RequestException:
                     if attempt == 3:

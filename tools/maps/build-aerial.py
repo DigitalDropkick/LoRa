@@ -15,6 +15,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import shutil
 import time
 import xml.etree.ElementTree as ET
@@ -49,6 +50,13 @@ PROFILES = {
     "georgetown-aerial": {"bounds": [-84.62, 38.17, -84.49, 38.29], "factor": 1, "maxzoom": 20},
 }
 API = "https://spved5ihrl.execute-api.us-west-2.amazonaws.com/search"
+
+
+def source_name(feature):
+    name = feature.get("id")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,160}", name):
+        raise ValueError("STAC source ID must be a plain local filename")
+    return name
 
 
 def get(url, **kw):
@@ -268,7 +276,8 @@ def main():
 
     def prepare(pair):
         i, feature = pair
-        dest = work / (feature["id"] + ".rgb.tif")
+        name = source_name(feature)
+        dest = work / (name + ".rgb.tif")
         if factor > 1 and dest.exists():
             return str(dest)
         if shutil.disk_usage(args.root).free < 40 * 1024**3:
@@ -277,7 +286,7 @@ def main():
         # Full-resolution core tiles are downloaded once; overview reads elsewhere
         # use COG ranges. The upstream source sees only a fixed public region.
         if factor == 1:
-            source = work / feature["id"]
+            source = work / name
             if not source.exists():
                 _downloader.download(url, source)
             url = str(source)

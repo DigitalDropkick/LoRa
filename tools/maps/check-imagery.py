@@ -61,6 +61,13 @@ def main():
     )
     for key in ("data", "asset"):
         assert module.imagery_url({"assets": {key: asset}}) == asset["href"]
+    assert module.source_name({"id": "N079E297_2024_Season1_3IN_cog.tif"}).endswith(".tif")
+    for name in (None, "../private", "/absolute.tif", "nested/tile.tif", "x" * 200):
+        try:
+            module.source_name({"id": name})
+            raise AssertionError("Unsafe source filename was accepted")
+        except ValueError:
+            pass
     for assets in (
         {"thumbnail": dict(asset, roles=["thumbnail"])},
         {"data": dict(asset, href="http://127.0.0.1/private")},

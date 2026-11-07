@@ -8,6 +8,17 @@ from types import SimpleNamespace
 import pytest
 
 
+class Response(SimpleNamespace):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def iter_content(self, size):
+        yield self.content
+
+
 @pytest.fixture
 def downloader():
     path = Path(__file__).resolve().parents[1] / "tools/maps/range-download.py"
@@ -44,11 +55,12 @@ def test_resume_checks_source_and_writes_correct_offsets(downloader, monkeypatch
     )
     ranges = []
 
-    def get(url, timeout, headers):
+    def get(url, timeout, headers, stream, allow_redirects):
+        assert stream and not allow_redirects
         assert headers["If-Match"] == '"version1"'
         start, end = map(int, headers["Range"][6:].split("-"))
         ranges.append(start)
-        return SimpleNamespace(
+        return Response(
             status_code=206,
             headers={"Content-Range": f"bytes {start}-{end}/200", "ETag": '"version1"'},
             content=content[start : end + 1],
@@ -70,13 +82,36 @@ def test_ignoring_range_never_publishes_completed_file(downloader, monkeypatch, 
             headers={"Content-Length": "10", "ETag": '"version1"'}, raise_for_status=lambda: None
         ),
     )
-    monkeypatch.setattr(
-        downloader.requests, "get", lambda *a, **k: SimpleNamespace(status_code=200)
-    )
+    monkeypatch.setattr(downloader.requests, "get", lambda *a, **k: Response(status_code=200))
     target = tmp_path / "source.tif"
     with pytest.raises(RuntimeError, match="HTTP 200"):
         downloader.download("https://public.test/data", target)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("body", [b"short", b"larger than the requested range"])
+def test_invalid_stream_length_never_publishes(downloader, monkeypatch, tmp_path, body):
+    monkeypatch.setattr(
+        downloader.requests,
+        "head",
+        lambda *a, **k: SimpleNamespace(
+            headers={"Content-Length": "10", "ETag": '"v1"'}, raise_for_status=lambda: None
+        ),
+    )
+    monkeypatch.setattr(
+        downloader.requests,
+        "get",
+        lambda *a, **k: Response(
+            status_code=206,
+            headers={"Content-Range": "bytes 0-9/10", "ETag": '"v1"'},
+            content=body,
+        ),
+    )
+    target = tmp_path / "source.tif"
+    with pytest.raises(RuntimeError, match="Byte range"):
+        downloader.download("https://public.test/data", target)
+    assert not target.exists()
+    assert not target.with_suffix(".ranges.json").exists()
 
 
 def test_changed_remote_object_preserves_existing_partial(downloader, monkeypatch, tmp_path):

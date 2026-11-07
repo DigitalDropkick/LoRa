@@ -106,8 +106,9 @@ intersections with `6-16-24`, `6-17-24`, `6-16-25`, and `6-17-25` (z13–17), av
 from `https://download.mapterhorn.com/`. Keep the archives separate to avoid a large
 extra merge copy. Their manifest bounds must reflect each actual coverage region.
 
-For imagery, install the versions listed in `tools/maps/build-aerial.py` into an
-isolated environment. The script accepts `bluegrass-aerial`, `georgetown-aerial`,
+For imagery, install `tools/maps/requirements-build.txt` into an isolated
+Python 3.12 environment. These pins record the actual staging environment and are
+separate from production's Python dependencies. The script accepts `bluegrass-aerial`, `georgetown-aerial`,
 or `lexington-aerial` and a staging root containing `maps/`. It records the STAC
 source catalog, retains completed intermediates for restart, processes two source
 tiles concurrently by default (up to four with `--workers 4`) and creates a 512-pixel
@@ -117,7 +118,10 @@ copy and an intermediate lossy recompression. Its alpha band preserves missing
 coverage. The lower-resolution corridor uses a bounded-memory physical mosaic.
 The final archive is renamed only after finalization. Native COG transfers use bounded
 HTTP ranges with ETag/size checks and durable restart checkpoints; an interrupted
-transfer cannot be published as complete. Both Phase 3 STAC asset naming conventions
+transfer cannot be published as complete. Response headers are checked before
+streaming bounded chunks; ignored ranges, redirects, oversized bodies and truncated
+responses are rejected. Catalog IDs cannot escape the staging directory.
+Both Phase 3 STAC asset naming conventions
 are supported, with source-role and host validation. Rendering uses two spawned workers
 by default (`--render-workers 1`, `2`, or `4`); each owns its raster handles, uses
 aligned tile grids, and returns bounded batches to a single ordered archive writer.
