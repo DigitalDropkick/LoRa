@@ -81,6 +81,7 @@ def main():
             minzoom=header["minzoom"],
             maxzoom=header["maxzoom"],
             downloaded=datetime.fromtimestamp(archive.stat().st_mtime, UTC).isoformat(),
+            bytes=archive.stat().st_size,
             sha256=digest.hexdigest(),
         )
         if kind == "streets":

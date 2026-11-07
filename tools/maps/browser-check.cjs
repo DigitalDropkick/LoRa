@@ -44,6 +44,9 @@ const assert = require("node:assert/strict");
         && window.meshIntelligence?.report,
     );
     assert.ok(await page.locator("#map-data-status").textContent());
+    assert.ok(await page.locator("#map-base").evaluate(
+      (e) => e.getBoundingClientRect().width >= 140,
+    ));
     await page.selectOption("#map-base", "light");
     await page.waitForTimeout(900);
     await page.selectOption("#map-base", "terrain");
