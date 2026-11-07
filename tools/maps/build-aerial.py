@@ -8,6 +8,7 @@ mercantile 1.2.1, pmtiles 3.7.0. Use a staging disk, not the service process.
 import argparse
 import concurrent.futures
 import fcntl
+import heapq
 import importlib.util
 import io
 import itertools
@@ -17,6 +18,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import deque
@@ -29,6 +31,7 @@ import numpy as np
 import rasterio
 import requests
 from PIL import Image
+from pmtiles.reader import Reader, all_tiles
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
 from pmtiles.writer import Writer
 from rasterio.enums import ColorInterp, Resampling
@@ -46,8 +49,15 @@ _spec.loader.exec_module(_downloader)
 
 PROFILES = {
     "bluegrass-aerial": {"bounds": [-84.65, 38.0, -84.42, 38.29], "factor": 4, "maxzoom": 18},
-    "lexington-aerial": {"bounds": [-84.53, 38.02, -84.47, 38.07], "factor": 1, "maxzoom": 20},
-    "georgetown-aerial": {"bounds": [-84.62, 38.17, -84.49, 38.29], "factor": 1, "maxzoom": 20},
+    # Lexington fills out already downloaded source tiles; no additional sources needed.
+    "lexington-aerial": {
+        "bounds": [-84.5382, 38.01391, -84.47, 38.08172], "factor": 1, "maxzoom": 20,
+    },
+    # One statute mile out from each edge of the original Georgetown rectangle.
+    "georgetown-aerial": {
+        "bounds": [-84.6384246348, 38.1555268416, -84.4715753652, 38.3044731584],
+        "factor": 1, "maxzoom": 20,
+    },
 }
 API = "https://spved5ihrl.execute-api.us-west-2.amazonaws.com/search"
 
@@ -184,6 +194,72 @@ def render_ordered(mosaic, indexes, workers):
                 pending.append(pool.submit(render_batch, task))
 
 
+def safely_inside(tile, bounds):
+    """Reuse only whole interior tiles, leaving a four-pixel interpolation margin."""
+    box = mercantile.bounds(tile)
+    dx, dy = (box.east - box.west) / 128, (box.north - box.south) / 128
+    return (
+        bounds[0] < box.west - dx and bounds[1] < box.south - dy
+        and bounds[2] > box.east + dx and bounds[3] > box.north + dy
+    )
+
+
+def expanded_tiles(mosaic, indexes, workers, archive, profile, dates):
+    """Copy unchanged interior WebP bytes; render new edges and all shared overviews.
+
+    A verified earlier archive is optional. It must use the same imagery generation
+    and encoding. Missing/duplicate/out-of-order tiles fail before publication.
+    """
+    if archive is None:
+        yield from render_ordered(mosaic, indexes, workers)
+        return
+    with archive.open("rb") as source:
+        def read(offset, length):
+            return os.pread(source.fileno(), length, offset)
+
+        reader = Reader(read)
+        header, meta = reader.header(), reader.metadata()
+        bounds = meta.get("bounds", [])
+        if (
+            header["tile_type"] != TileType.WEBP
+            or header["tile_compression"] != Compression.NONE
+            or meta.get("name") != profile
+            or meta.get("source") != "KyFromAbove orthos-phase3"
+            or meta.get("tile_size") != 512
+            or meta.get("dates") != dates
+            or meta.get("stored_pixel_m") != 0.0762001524 * PROFILES[profile]["factor"]
+            or len(bounds) != 4
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
+            or not (-180 <= bounds[0] < bounds[2] <= 180 and -90 <= bounds[1] < bounds[3] <= 90)
+        ):
+            raise ValueError("Reuse archive does not match the imagery profile and generation")
+        reusable = {
+            ident for ident, tile in indexes
+            if header["min_zoom"] <= tile.z <= header["max_zoom"] and safely_inside(tile, bounds)
+        }
+        fresh = [(ident, tile) for ident, tile in indexes if ident not in reusable]
+        print("reuse", len(reusable), "interior tiles; render", len(fresh), flush=True)
+
+        def existing():
+            for (z, x, y), payload in all_tiles(read):
+                ident = zxy_to_tileid(z, x, y)
+                if ident in reusable:
+                    yield ident, payload
+
+        combined = heapq.merge(
+            existing(), render_ordered(mosaic, fresh, workers), key=lambda x: x[0]
+        )
+        for (expected, _), (ident, payload) in zip(indexes, combined, strict=True):
+            if expected != ident:
+                raise ValueError("Reuse archive tile sequence is incomplete or out of order")
+            yield ident, payload
+
+
+def require_space(path, reserve_gib, additional=0):
+    if shutil.disk_usage(path).free < reserve_gib * 1024**3 + additional:
+        raise RuntimeError(f"Build would breach the {reserve_gib:g} GiB free-space reserve")
+
+
 def native_mosaic(paths, bounds, output):
     """Reference original local COGs without recompressing or copying their pixels."""
     with rasterio.open(paths[0]) as first:
@@ -241,11 +317,23 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("--workers", type=int, choices=(1, 2, 4), default=2)
     parser.add_argument("--render-workers", type=int, choices=(1, 2, 4), default=2)
+    parser.add_argument(
+        "--reuse-archive", type=Path, help="Verified same-generation earlier archive"
+    )
+    parser.add_argument("--reserve-gib", type=float, default=80, help="Minimum free build space")
+    parser.add_argument(
+        "--prepare-only", action="store_true", help="Download/validate sources only"
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.reserve_gib) or args.reserve_gib < 1:
+        parser.error("--reserve-gib must be a finite positive number")
     profile = PROFILES[args.profile]
     bounds, factor = profile["bounds"], profile["factor"]
     work = args.root / "work" / args.profile
     work.mkdir(parents=True, exist_ok=True)
+    if work.stat().st_dev != Path(tempfile.gettempdir()).stat().st_dev:
+        parser.error("Set TMPDIR to the staging filesystem to budget temporary tiles")
+    require_space(work, args.reserve_gib)
     lock = (work / "build.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX)
     if (args.root / "maps" / (args.profile + ".pmtiles")).exists():
@@ -280,8 +368,7 @@ def main():
         dest = work / (name + ".rgb.tif")
         if factor > 1 and dest.exists():
             return str(dest)
-        if shutil.disk_usage(args.root).free < 40 * 1024**3:
-            raise RuntimeError("Staging reserve below 40 GiB; stop before disk exhaustion")
+        require_space(work, args.reserve_gib)
         url = imagery_url(feature)
         # Full-resolution core tiles are downloaded once; overview reads elsewhere
         # use COG ranges. The upstream source sees only a fixed public region.
@@ -330,6 +417,9 @@ def main():
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         tiles = list(pool.map(prepare, enumerate(features)))
+    if args.prepare_only:
+        print("Source preparation complete; no archive rendered", flush=True)
+        return
     mosaic = work / ("mosaic.vrt" if factor == 1 else "mosaic.tif")
     if factor == 1:
         native_mosaic(tiles, bounds, mosaic)
@@ -362,15 +452,22 @@ def main():
     for z in range(7, profile["maxzoom"] + 1):
         indexes.extend((zxy_to_tileid(t.z, t.x, t.y), t) for t in mercantile.tiles(*bounds, z))
     indexes.sort(key=lambda x: x[0])
+    dates = sorted({f["properties"]["datetime"] for f in features})
     print("rendering", len(indexes), "tiles", flush=True)
     with partial.open("wb") as out:
         writer = Writer(out)
         for rendered, (tile_id, encoded) in enumerate(
-            render_ordered(mosaic, indexes, args.render_workers), 1
+            expanded_tiles(
+                mosaic, indexes, args.render_workers, args.reuse_archive, args.profile, dates
+            ), 1
         ):
             writer.write_tile(tile_id, encoded)
+            if rendered % 1000 == 0:
+                # Finalization copies the temporary tile stream into the final archive.
+                require_space(work, args.reserve_gib, writer.offset + 64 * 1024**2)
             if rendered % 5000 == 0:
                 print("rendered", rendered, "/", len(indexes), flush=True)
+        require_space(work, args.reserve_gib, writer.offset + 64 * 1024**2)
         writer.finalize(
             dict(
                 tile_type=TileType.WEBP,
@@ -391,9 +488,11 @@ def main():
                 bounds=bounds,
                 source_pixel_m=0.0762001524,
                 stored_pixel_m=0.0762001524 * factor,
-                dates=sorted({f["properties"]["datetime"] for f in features}),
+                dates=dates,
             ),
         )
+        out.flush()
+        os.fsync(out.fileno())
     partial.rename(output)
     print("completed", output.name, output.stat().st_size, flush=True)
 

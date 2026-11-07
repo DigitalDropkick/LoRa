@@ -6,6 +6,8 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import mercantile
 import numpy as np
@@ -145,6 +147,65 @@ def main():
             raise AssertionError("Worker failure was suppressed")
         except rasterio.errors.RasterioIOError:
             pass
+
+        # Reuse preserves encoded interior bytes, while new and boundary tiles render anew.
+        b = mercantile.bounds(tile)
+        dx, dy = (b.east - b.west) / 10, (b.north - b.south) / 10
+        old_bounds = [b.west - dx, b.south - dy, b.east + dx, b.north + dy]
+        assert module.safely_inside(tile, old_bounds)
+        assert not module.safely_inside(tile, list(b))
+        assert not module.safely_inside(adjacent, old_bounds)
+        cached = io.BytesIO()
+        Image.new("RGBA", (512, 512), (10, 20, 30, 255)).save(cached, format="WEBP")
+        cached = cached.getvalue()
+        ident = module.zxy_to_tileid(tile.z, tile.x, tile.y)
+        other_ident = module.zxy_to_tileid(adjacent.z, adjacent.x, adjacent.y)
+        archive = Path(tmp) / "previous.pmtiles"
+        dates = ["2024-02-01T00:00:00Z"]
+
+        def archive_with(payloads, **updates):
+            with archive.open("wb") as f:
+                writer = module.Writer(f)
+                for number, payload in sorted(payloads):
+                    writer.write_tile(number, payload)
+                meta = dict(
+                    name="georgetown-aerial", source="KyFromAbove orthos-phase3", tile_size=512,
+                    bounds=old_bounds, dates=dates, stored_pixel_m=0.0762001524,
+                )
+                meta.update(updates)
+                writer.finalize(dict(
+                    tile_type=module.TileType.WEBP, tile_compression=module.Compression.NONE,
+                ), meta)
+
+        archive_with([(ident, cached)])
+        result = list(module.expanded_tiles(path, indexes, 2, archive, "georgetown-aerial", dates))
+        assert [i for i, _ in result] == [i for i, _ in indexes]
+        assert dict(result)[ident] == cached
+        newly_rendered = dict(module.render_ordered(path, indexes, 1))
+        assert dict(result)[other_ident] == newly_rendered[other_ident]
+        for updates in (dict(dates=["2023"]), dict(name="lexington-aerial"), dict(bounds=[0])):
+            archive_with([(ident, cached)], **updates)
+            try:
+                list(module.expanded_tiles(path, indexes, 1, archive, "georgetown-aerial", dates))
+                raise AssertionError("Incompatible reuse archive accepted")
+            except ValueError:
+                pass
+        archive_with([(other_ident, cached)])
+        try:
+            list(module.expanded_tiles(path, indexes, 1, archive, "georgetown-aerial", dates))
+            raise AssertionError("Missing reusable tile was silently dropped")
+        except ValueError:
+            pass
+        with patch.object(
+            module.shutil, "disk_usage", return_value=SimpleNamespace(free=81*1024**3)
+        ):
+            module.require_space(tmp, 80)
+            try:
+                module.require_space(tmp, 80, 2*1024**3)
+                raise AssertionError("Finalization copy could exceed the disk reserve")
+            except RuntimeError:
+                pass
+    print("Expansion passed: byte reuse, new edges, missing/incompatible tiles, space reserve")
     print("Bounded renderer passed: tile offsets, spawn workers, order and error propagation")
 
 

@@ -117,6 +117,7 @@ def main():
                 )
             )
             entry.update(
+                bounds=meta["bounds"],
                 source="https://registry.opendata.aws/kyfromabove/",
                 tile_size=meta["tile_size"],
                 attribution="Kentucky DGI / KyFromAbove · aerial imagery",

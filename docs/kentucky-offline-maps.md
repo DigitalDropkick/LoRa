@@ -138,6 +138,24 @@ Run the synthetic georeferencing, transparency and worker-failure checks with
 Budget both final and temporary storage before enlarging the fixed public bounds.
 No scheduled imagery downloads or background map updates are installed.
 
+For expansions, use a new staging directory and keep the installed release intact.
+Existing unchanged originals and map archives can be hard-linked on the same
+filesystem. `--prepare-only` downloads and validates source imagery without rendering.
+`--reuse-archive /path/to/verified/earlier.pmtiles` copies encoded interior tiles
+without another lossy compression; new edges and shared low-zoom tiles are rendered
+again. Reuse requires matching source generation, profile, pixel sampling and tile
+encoding, and incomplete tile sequences fail before publishing. Keep the source
+catalog for each build; do not reuse an old catalog for newly expanded bounds.
+
+The default `--reserve-gib 80` protects space for other projects. Checks run during
+source preparation, periodically during rendering, and before finalization. They
+budget the temporary tile stream and its final copy, not just the final archive.
+Set `TMPDIR` to a directory on the staging filesystem. Concurrent unrelated disk
+writes can still consume capacity between checks; a failed build remains unpublished.
+The November 7 expansion adds one mile on each Georgetown edge and fills out central
+Lexington using its already retained source tiles. Public bounds and measured sizes
+are recorded separately for each immutable release.
+
 The southwest and southeast terrain extractions initially retained upstream header maxzoom 17,
 while `pmtiles verify` found their actual highest tiles at zoom 16. Only those staged
 headers were corrected with `pmtiles edit --header-json`; tile payloads were retained
