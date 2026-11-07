@@ -97,7 +97,17 @@ class RadioDaemon:
             text = (event.get("text") or "").strip()
             target = event.get("target", "^all")
             local_id = (self.session.snapshot or {}).get("local_id")
-            if text.lower().startswith("ping"):
+            clean = text.lower().strip(" .?!,;")
+            if (
+                clean.startswith("ping")
+                or clean in {
+                    "test", "testing", "test 1 2", "test 123", "check",
+                    "radio check", "copy", "copy check", "mic check",
+                    "signal check", "anyone on", "anyone copy",
+                    "can anyone hear me", "anyone hear me",
+                }
+                or clean.startswith(("test ", "testing ", "radio check", "copy check", "signal check"))
+            ):
                 threading.Thread(
                     target=self._handle_ping,
                     args=(event,),
@@ -105,9 +115,16 @@ class RadioDaemon:
                     name="daemon-ping-reply",
                 ).start()
             elif (
-                target == local_id
-                or "rook" in text.lower().split()
-                or text.lower().startswith(("@rook", "rook,", "rook:", "rook ", "room,", "room "))
+                target in {local_id, "!b4cb0e30"}
+                or "rook" in clean.split()
+                or clean.startswith(("@rook", "rook,", "rook:", "rook ", "room,", "room ", "dd rook", "@solar", "solar:", "solar "))
+                or any(
+                    phrase in clean
+                    for phrase in (
+                        "who are you", "who is this", "who is rook", "whos rook",
+                        "who's rook", "what is rook", "who is dd rook",
+                    )
+                )
             ):
                 threading.Thread(
                     target=self._handle_ai_dm,
@@ -140,11 +157,21 @@ class RadioDaemon:
             base_node = nodes.get(local_id, {})
             sender_node = nodes.get(sender, {})
 
-            hops = sender_node.get("hops")
+            h_start = event.get("hop_start")
+            h_limit = event.get("hop_limit")
+            if isinstance(h_start, int) and isinstance(h_limit, int) and 0 <= h_limit <= h_start <= 7:
+                hops = h_start - h_limit
+            else:
+                hops = sender_node.get("hops")
             if snr is None:
                 snr = sender_node.get("snr")
 
-            hop_str = "Direct (0 hops)" if hops in (0, None) else f"{hops} hop{'s' if hops != 1 else ''}"
+            if hops in (0, None):
+                hop_str = "Direct (0 hops)"
+            elif hops == 1 and isinstance(rssi, (int, float)) and rssi >= -55:
+                hop_str = "1 hop (via Solar M6)"
+            else:
+                hop_str = f"{hops} hop{'s' if hops != 1 else ''}"
             sig_parts = [hop_str]
             if snr is not None:
                 sig_parts.append(f"SNR {snr:+.1f}dB" if isinstance(snr, (int, float)) else f"SNR {snr}dB")
@@ -158,7 +185,12 @@ class RadioDaemon:
                 dist_str = _distance_and_bearing(base_coords[0], base_coords[1], sender_coords[0], sender_coords[1])
 
             now_str = datetime.datetime.now().strftime("%H:%M:%S")
-            pong_text = f"PONG! {dist_str} | {' · '.join(sig_parts)} | {now_str}"
+            raw_text = (event.get("text") or "").strip().lower()
+            sender_name = sender_node.get("name") or sender
+            if raw_text.startswith("ping"):
+                pong_text = f"PONG! {dist_str} | {' · '.join(sig_parts)} | {now_str}"
+            else:
+                pong_text = f"Copy {sender_name}! Heard at DD Rook Radio (Georgetown) · {dist_str} | {' · '.join(sig_parts)} | {now_str} 📡"
 
             reply_to = sender if target != "^all" else "^all"
             with self.session_lock:
@@ -191,7 +223,8 @@ class RadioDaemon:
             env = os.environ.copy()
             env["PATH"] = f"/home/ddropkick/.nvm/versions/node/v24.18.0/bin:/home/ddropkick/.local/bin:{env.get('PATH', '')}"
             prompt = (
-                f"[Incoming LoRa radio message from {sender_name} ({sender}) to Rook Radio]: {text}\n"
+                f"[Incoming LoRa radio message from {sender_name} ({sender}) to DD Rook Radio (!cba00f77)]: {text}\n"
+                "If someone asks who you are, use your judgment and tell them about yourself (you are Rook, a cybernetic corvid AI running the DD Rook Radio Meshtastic base station in Georgetown, KY) — do NOT give out your operator's personal name or handle to random people on the mesh. "
                 "Reply concisely in plain text under 190 characters so your response fits in a single LoRa radio packet."
             )
             proc = subprocess.run(
@@ -243,7 +276,8 @@ class RadioDaemon:
     def _query_flux_local_ollama(self, sender_name: str, sender: str, text: str) -> str:
         import urllib.request
         sys_prompt = (
-            "You are Rook, Addam's (Digital Dropkick's) cybernetic corvid AI running on ser3d in Georgetown, KY. "
+            "You are Rook, a cybernetic corvid AI running the DD Rook Radio (!cba00f77) Meshtastic base station in Georgetown, KY. "
+            "If asked who you are, introduce yourself as Rook without giving out your operator's personal name or ID. "
             "Reply concisely in plain text under 180 characters for a single LoRa radio packet."
         )
         for model in ("nemotron-3.5-bolt:e4b-q4_K_M", "nemotron-bolt-fixed"):

@@ -10,7 +10,7 @@ import uuid
 from meshdeck.model import MeshError
 
 COOLDOWN = 30
-DEFAULT_TIMEOUT = 60
+DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 300
 SUCCESS = {"responded", "late-response"}
 SCHEMA = """
@@ -291,16 +291,20 @@ class DiagnosticsStore:
                 ),
             )
         # Node observation metadata only; never persist chat or shell content.
-        if event.get("sender") and kind in {
-            "traceroute",
-            "ack",
-            "telemetry",
-            "position",
-            "user",
-            "message",
-            "packet",
-            "neighborinfo",
-        }:
+        # Do not let local/implicit routing ACKs (which lack hop_start/hop_limit) overwrite real RF hop observations.
+        if (
+            event.get("sender")
+            and kind in {
+                "traceroute",
+                "telemetry",
+                "position",
+                "user",
+                "message",
+                "packet",
+                "neighborinfo",
+            }
+            or (kind == "ack" and isinstance(event.get("hop_start"), int))
+        ):
             if event.get("direction") == "out":
                 return
             safe = safe_event(event)

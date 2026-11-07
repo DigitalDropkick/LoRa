@@ -258,6 +258,224 @@ class Radio:
             return call(self, operation, args)
         if operation == "snapshot":
             return self.snapshot()
+        if operation == "remote_node_info":
+            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+            num = int(dest[1:], 16)
+            raw_entry = dict((self.iface.nodesByNum or {}).get(num, {}))
+            raw_entry.pop("raw", None)
+            user = dict(raw_entry.get("user") or {})
+            user.pop("raw", None)
+            user.pop("publicKey", None)
+            raw_entry["user"] = user
+            pos = dict(raw_entry.get("position") or {})
+            pos.pop("raw", None)
+            raw_entry["position"] = pos
+            metrics = dict(raw_entry.get("deviceMetrics") or {})
+            metrics.pop("raw", None)
+            raw_entry["deviceMetrics"] = metrics
+            out = {"node_db": raw_entry}
+            if args.get("fetch_config"):
+                rnode = self.iface.getNode(dest, requestChannels=False, timeout=int(args.get("timeout", 20)))
+                out["localConfig"] = config_view(rnode)
+            return out
+        if operation == "remote_admin_test":
+            from meshtastic.protobuf import admin_pb2, config_pb2
+            import base64
+            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+            num = int(dest[1:], 16)
+            pub_b64 = args.get("public_key") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
+            pub_bytes = base64.b64decode(pub_b64)
+            # Ensure local radio on-chip NodeDB has the true public key for dest
+            self.iface.localNode.ensureSessionKey()
+            p_rm = admin_pb2.AdminMessage()
+            p_rm.remove_by_nodenum = num
+            self.iface.localNode._sendAdmin(p_rm)
+            time.sleep(0.4)
+            p_add = admin_pb2.AdminMessage()
+            p_add.add_contact.node_num = num
+            p_add.add_contact.user.id = dest
+            p_add.add_contact.user.long_name = "DDropkick Solar"
+            p_add.add_contact.user.short_name = "DDS1"
+            p_add.add_contact.user.hw_model = mesh_pb2.HardwareModel.THINKNODE_M6
+            p_add.add_contact.user.public_key = pub_bytes
+            self.iface.localNode._sendAdmin(p_add)
+            time.sleep(0.6)
+            raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
+            rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
+            admin_events = []
+            def _on_any(packet, interface=None):
+                dec = packet.get("decoded") or {}
+                if packet.get("fromId") == dest or packet.get("from") == num:
+                    admin_events.append({"port": dec.get("portnum"), "routing": dec.get("routing"), "admin": str(dec.get("admin", ""))[:400]})
+                    if dec.get("portnum") == "ADMIN_APP":
+                        try:
+                            rnode.onResponseRequestSettings(packet)
+                        except Exception as ex:
+                            admin_events.append({"err": str(ex)})
+            pub.subscribe(_on_any, "meshtastic.receive")
+            try:
+                p_req = admin_pb2.AdminMessage()
+                p_req.get_config_request = admin_pb2.AdminMessage.ConfigType.DEVICE_CONFIG
+                pkt = self.iface.sendData(
+                    p_req,
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantAck=True,
+                    wantResponse=True,
+                    channelIndex=0,
+                    pkiEncrypted=True,
+                    publicKey=pub_bytes,
+                )
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline and not rnode.localConfig.HasField("device"):
+                    time.sleep(0.1)
+            finally:
+                pub.unsubscribe(_on_any, "meshtastic.receive")
+            has_dev = rnode.localConfig.HasField("device")
+            if has_dev and args.get("reboot_remote"):
+                pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
+                m = admin_pb2.AdminMessage()
+                m.reboot_seconds = 2
+                if pk:
+                    m.session_passkey = pk
+                self.iface.sendData(
+                    m,
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantAck=True,
+                    wantResponse=False,
+                    channelIndex=0,
+                    pkiEncrypted=True,
+                    publicKey=pub_bytes,
+                )
+            if has_dev and args.get("set_role"):
+                target_role = config_pb2.Config.DeviceConfig.Role.Value(args["set_role"])
+                pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
+                rnode.localConfig.device.role = target_role
+                for fn in (
+                    lambda m: setattr(m, "begin_edit_settings", True),
+                    lambda m: m.set_config.device.CopyFrom(rnode.localConfig.device),
+                    lambda m: setattr(m, "commit_edit_settings", True),
+                ):
+                    m = admin_pb2.AdminMessage()
+                    fn(m)
+                    if pk:
+                        m.session_passkey = pk
+                    self.iface.sendData(
+                        m,
+                        destinationId=dest,
+                        portNum=portnums_pb2.PortNum.ADMIN_APP,
+                        wantAck=True,
+                        wantResponse=False,
+                        channelIndex=0,
+                        pkiEncrypted=True,
+                        publicKey=pub_bytes,
+                    )
+                    time.sleep(0.8)
+            return {
+                "sent_packet_id": pkt.id,
+                "has_device_config": has_dev,
+                "device_config": as_dict(rnode.localConfig.device) if has_dev else {},
+                "admin_events": admin_events,
+                "node_db_role": raw_user.get("role"),
+            }
+        if operation == "remote_ensure_role":
+            from meshtastic.protobuf import admin_pb2, config_pb2
+            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+            target_role_name = args.get("role", "ROUTER_LATE")
+            target_role = config_pb2.Config.DeviceConfig.Role.Value(target_role_name)
+            num = int(dest[1:], 16)
+            rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
+            admin_events = []
+            def _on_adm(p):
+                admin_events.append({"port": (p.get("decoded") or {}).get("portnum"), "routing": (p.get("decoded") or {}).get("routing"), "has_admin": "admin" in (p.get("decoded") or {})})
+                try:
+                    rnode.onResponseRequestSettings(p)
+                except Exception as ex:
+                    admin_events.append({"err": str(ex)})
+            import base64
+            raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
+            pub_b64 = raw_user.get("publicKey") or "bCOpVVEQIUMz8Dwvoj6bclyO5T0khyr4WtRtuBYu6zY="
+            pub_bytes = base64.b64decode(pub_b64)
+            p_req = admin_pb2.AdminMessage()
+            p_req.get_config_request = admin_pb2.AdminMessage.ConfigType.DEVICE_CONFIG
+            self.iface.sendData(
+                p_req,
+                destinationId=dest,
+                portNum=portnums_pb2.PortNum.ADMIN_APP,
+                wantAck=True,
+                wantResponse=True,
+                onResponse=_on_adm,
+                channelIndex=0,
+                pkiEncrypted=True,
+                publicKey=pub_bytes,
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not rnode.localConfig.HasField("device"):
+                time.sleep(0.2)
+            has_dev = rnode.localConfig.HasField("device")
+            before_cfg_role = (
+                config_pb2.Config.DeviceConfig.Role.Name(rnode.localConfig.device.role)
+                if has_dev else None
+            )
+            changed = False
+            if has_dev and rnode.localConfig.device.role != target_role:
+                rnode.localConfig.device.role = target_role
+                p_set = admin_pb2.AdminMessage()
+                p_set.set_config.device.CopyFrom(rnode.localConfig.device)
+                passkey = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey")
+                if passkey:
+                    p_set.session_passkey = passkey
+                self.iface.sendData(
+                    p_set,
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantAck=True,
+                    wantResponse=False,
+                    channelIndex=0,
+                    pkiEncrypted=True,
+                    publicKey=pub_bytes,
+                )
+                changed = True
+                time.sleep(4.0)
+            # Also request fresh NodeInfo from the remote node so nodesByNum updates immediately
+            u_msg = mesh_pb2.User()
+            own_user = ((self.iface.nodesByNum or {}).get(self.iface.myInfo.my_node_num) or {}).get("user", {})
+            u_msg.id = own_user.get("id", node_id(self.iface.myInfo.my_node_num, broadcast=False))
+            u_msg.long_name = own_user.get("longName", "DD Rook Radio")
+            u_msg.short_name = own_user.get("shortName", "ROOK")
+            self.iface.sendData(
+                u_msg,
+                destinationId=dest,
+                portNum=portnums_pb2.NODEINFO_APP,
+                wantResponse=True,
+                wantAck=True,
+            )
+            time.sleep(4.0)
+            after_user = dict(((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {})
+            after_user.pop("raw", None)
+            after_user.pop("publicKey", None)
+            return {
+                "has_device_config": has_dev,
+                "before_config_role": before_cfg_role,
+                "changed": changed,
+                "after_config_role": (
+                    config_pb2.Config.DeviceConfig.Role.Name(rnode.localConfig.device.role)
+                    if rnode.localConfig.HasField("device") else None
+                ),
+                "node_db_user": after_user,
+                "device_config": as_dict(rnode.localConfig.device) if rnode.localConfig.HasField("device") else {},
+                "admin_events": admin_events,
+            }
+        if operation == "remote_favorite":
+            dest = node_id(args["node"], broadcast=False)
+            target_fav = node_id(args["target"], broadcast=False)
+            rnode = self.iface.getNode(dest, requestChannels=False, timeout=15)
+            if args.get("enabled", True):
+                rnode.setFavorite(target_fav)
+            else:
+                rnode.removeFavorite(target_fav)
+            return {"status": "submitted"}
         if operation == "send":
             text = validate_text(args["text"])
             dest = node_id(args.get("to", BROADCAST))
