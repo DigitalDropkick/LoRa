@@ -98,6 +98,10 @@ def map_routes(root: Path) -> APIRouter:
         size = path.stat().st_size
         if request.method == "HEAD":
             return Response(headers={"Content-Length": str(size), "Accept-Ranges": "bytes"})
+        # Starlette otherwise falls back to the entire file when If-Range mismatches.
+        # PMTiles requests explicit ranges and compares response ETags itself.
+        if "if-range" in request.headers:
+            raise HTTPException(412, "Request an explicit range without If-Range")
         value = request.headers.get("range", "")
         match = re.fullmatch(r"bytes=(\d{1,20})-(\d{1,20})", value)
         if not match:

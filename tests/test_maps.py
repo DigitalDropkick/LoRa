@@ -63,6 +63,12 @@ def test_range_delivery_is_bounded_and_requires_auth(tmp_path):
         assert response.content == b"PMTiles"
         assert response.headers["content-range"] == "bytes 0-6/5127"
         assert response.headers["cache-control"] == "private, no-store"
+        conditional = client.get(
+            "/maps/kentucky-streets.pmtiles",
+            headers={"Range": "bytes=0-6", "If-Range": '"stale-file"'},
+        )
+        assert conditional.status_code == 412
+        assert b"PMTiles" not in conditional.content
         assert client.head("/maps/kentucky-streets.pmtiles").headers["content-length"] == "5127"
         for value in (
             "",

@@ -80,7 +80,8 @@ Each archive entry includes `title`, `description`, `kind` (`streets`, `terrain`
 `data_date`, `downloaded`, `source`, `attribution`, and `sha256`. `/api/maps` adds the
 installed byte count and a same-origin URL. Other fields are never exposed.
 `GET /maps/<name>.pmtiles` requires one explicit byte range, at most 8 MiB. HEAD is
-available for sizes. Large archives are streamed in bounded chunks rather than
+available for sizes. Conditional `If-Range` requests are rejected so a stale
+condition cannot bypass the range bound and download an entire archive. Large archives are streamed in bounded chunks rather than
 loaded into web-service memory. All responses stay private with `no-store`.
 
 Build renderer assets with `npm ci --ignore-scripts` in `tools/maps`, then
