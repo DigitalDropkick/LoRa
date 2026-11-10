@@ -348,6 +348,22 @@ class Radio:
                     pkiEncrypted=True,
                     publicKey=pub_bytes,
                 )
+            if has_dev and args.get("shutdown_remote"):
+                pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
+                m = admin_pb2.AdminMessage()
+                m.shutdown_seconds = 2
+                if pk:
+                    m.session_passkey = pk
+                self.iface.sendData(
+                    m,
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantAck=True,
+                    wantResponse=False,
+                    channelIndex=0,
+                    pkiEncrypted=True,
+                    publicKey=pub_bytes,
+                )
             if has_dev and args.get("set_role"):
                 target_role = config_pb2.Config.DeviceConfig.Role.Value(args["set_role"])
                 pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
@@ -467,6 +483,73 @@ class Radio:
                 "device_config": as_dict(rnode.localConfig.device) if rnode.localConfig.HasField("device") else {},
                 "admin_events": admin_events,
             }
+        if operation == "enable_neighbor_info":
+            from meshtastic.protobuf import admin_pb2
+            interval = int(args.get("interval", 14400))
+            tx_lora = bool(args.get("transmit_over_lora", True))
+            # 1. Enable on local node if requested
+            local_ok = False
+            if args.get("local", True):
+                try:
+                    nb_cfg = self.iface.localNode.moduleConfig.neighbor_info
+                    nb_cfg.enabled = True
+                    nb_cfg.update_interval = interval
+                    nb_cfg.transmit_over_lora = tx_lora
+                    self.iface.localNode.writeConfig("neighbor_info")
+                    local_ok = True
+                except Exception as ex:
+                    local_ok = str(ex)
+            # 2. Enable on remote node via PKI Admin if requested
+            remote_dest = args.get("remote")
+            remote_ok = None
+            if remote_dest:
+                import base64
+                dest = node_id(remote_dest, broadcast=False)
+                num = int(dest[1:], 16)
+                rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
+                raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
+                pub_b64 = raw_user.get("publicKey") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
+                pub_bytes = base64.b64decode(pub_b64)
+                p_req = admin_pb2.AdminMessage()
+                p_req.get_module_config_request = admin_pb2.AdminMessage.ModuleConfigType.NEIGHBORINFO_CONFIG
+                self.iface.sendData(
+                    p_req,
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantAck=True,
+                    wantResponse=True,
+                    channelIndex=0,
+                    pkiEncrypted=True,
+                    publicKey=pub_bytes,
+                )
+                time.sleep(4.0)
+                pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
+                for fn in (
+                    lambda m: setattr(m, "begin_edit_settings", True),
+                    lambda m: (
+                        setattr(m.set_module_config.neighbor_info, "enabled", True),
+                        setattr(m.set_module_config.neighbor_info, "update_interval", interval),
+                        setattr(m.set_module_config.neighbor_info, "transmit_over_lora", tx_lora),
+                    ),
+                    lambda m: setattr(m, "commit_edit_settings", True),
+                ):
+                    m = admin_pb2.AdminMessage()
+                    fn(m)
+                    if pk:
+                        m.session_passkey = pk
+                    self.iface.sendData(
+                        m,
+                        destinationId=dest,
+                        portNum=portnums_pb2.PortNum.ADMIN_APP,
+                        wantAck=True,
+                        wantResponse=False,
+                        channelIndex=0,
+                        pkiEncrypted=True,
+                        publicKey=pub_bytes,
+                    )
+                    time.sleep(0.8)
+                remote_ok = True
+            return {"local": local_ok, "remote": remote_ok, "interval": interval}
         if operation == "remote_favorite":
             dest = node_id(args["node"], broadcast=False)
             target_fav = node_id(args["target"], broadcast=False)

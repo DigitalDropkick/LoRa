@@ -78,6 +78,8 @@ class RadioDaemon:
 
         self.monitor = MonitorEngine(store)
         self.monitor_error = False
+        self._last_opp_probe = 0.0
+        self._opp_probe_lock = threading.Lock()
         self.shell_bridge = create_bridge(
             self._send_shell_reply, on_event=self.fanout.broadcast,
             snapshot_provider=self._shell_snapshot,
@@ -132,7 +134,56 @@ class RadioDaemon:
                     daemon=True,
                     name="daemon-ai-reply",
                 ).start()
+        self._maybe_opportunistic_probe(event)
         self._broadcast(event)
+
+    def _maybe_opportunistic_probe(self, event: dict):
+        try:
+            if event.get("direction") == "out" or event.get("transport") != "TRANSPORT_LORA":
+                return
+            sender = event.get("sender")
+            if not isinstance(sender, str) or not sender.startswith("!"):
+                return
+            snap = self.session.snapshot or {}
+            local_id = snap.get("local_id")
+            if sender in {local_id, "!b4cb0e30", "!bd63d91c"}:
+                return
+            if not isinstance(event.get("hop_start"), int):
+                return
+            now = time.time()
+            with self._opp_probe_lock:
+                if now - self._last_opp_probe < 180.0:
+                    return
+                if self.sweeps.command("status").get("state") in {"running", "paused"}:
+                    return
+                scope = snap.get("scope")
+                if not scope:
+                    return
+                hist = self.store.diagnostic_history(scope, destination=sender, limit=5)
+                if hist and (now - hist[0].get("requested", 0)) < 6 * 3600:
+                    return
+                self._last_opp_probe = now
+
+            def _fire():
+                time.sleep(4.0)
+                with contextlib.suppress(Exception):
+                    if self.sweeps.command("status").get("state") in {"running", "paused"}:
+                        return
+                    from meshdeck.telemetry_collection import collection_hold
+                    if collection_hold(self.store, scope, self.session.snapshot or {}, time.time()):
+                        return
+                    self.session.call(
+                        "traceroute",
+                        to=sender,
+                        channel=0,
+                        hops=7,
+                        trace_timeout=120.0,
+                        label="Opportunistic Awake Probe",
+                    )
+
+            threading.Thread(target=_fire, daemon=True, name="opp-awake-probe").start()
+        except Exception:
+            pass
 
     def _handle_ping(self, event: dict):
         try:
@@ -399,7 +450,8 @@ class RadioDaemon:
                         if op == "observatory_snapshot":
                             from meshdeck.observatory import safe_snapshot
 
-                            result = safe_snapshot(self.session.snapshot, self.session.connected)
+                            merged_snap = self.store.sync_node_archive(self.session.snapshot)
+                            result = safe_snapshot(merged_snap, self.session.connected)
                             result["observatory_version"] = 1
                             result["monitoring_status"] = (
                                 "unavailable" if self.monitor_error else "enabled"
@@ -458,6 +510,12 @@ class RadioDaemon:
                     self.session.call("snapshot")
                     self.fanout.broadcast({"kind": "snapshot", **self._ui_snapshot()})
 
+            with contextlib.suppress(Exception):
+                scope = (self.session.snapshot or {}).get("scope")
+                if scope and self.sweeps.command("status").get("state") not in {"running", "paused"}:
+                    from meshdeck.telemetry_collection import collect_once
+                    collect_once(self.store, scope, self.socket_path, allow_transmit=True)
+
             try:
                 self.monitor.tick(self.session.snapshot, self.session.connected)
                 self.monitor_error = False
@@ -474,7 +532,8 @@ class RadioDaemon:
         return dict(self.session.snapshot or {}, connected=bool(self.session.connected))
 
     def _ui_snapshot(self):
-        result = enrich_snapshot(self.session.snapshot, self.shell_bridge, self.session.connected)
+        merged = self.store.sync_node_archive(self.session.snapshot)
+        result = enrich_snapshot(merged, self.shell_bridge, self.session.connected)
         result["diagnostics_version"] = 1
         result["observatory_version"] = 1
         result["monitoring_status"] = "unavailable" if self.monitor_error else "enabled"
