@@ -443,13 +443,95 @@
           return;
         }
         window.maplibregl = await import("/assets/vendor/maps/maplibre-gl.mjs");
-        const probe = document.createElement("canvas").getContext("webgl2");
+        const probe = document.createElement("canvas").getContext("webgl2") || document.createElement("canvas").getContext("webgl");
         if (!probe) {
-          mode = "grid";
-          $("map-base").value = "grid";
-          status(
-            "WebGL 2 is unavailable. Coordinate grid, observations and the ruler remain available.",
-          );
+          // 2D PMTiles fallback for iOS Lockdown Mode / WebViews without WebGL2:
+          // Render Aerial (Georgetown/Lexington/Bluegrass) and Terrain Hillshade directly via 2D Canvas/Image tiles!
+          let fallbackGroup = L.layerGroup().addTo(map);
+          const FallbackTileLayer = L.GridLayer.extend({
+            initialize(items, kind) {
+              this.items = items;
+              this.kind = kind;
+              L.GridLayer.prototype.initialize.call(this, { tileSize: 256, pane: "basemapPane", maxZoom: 22 });
+            },
+            createTile(coords, done) {
+              const tile = document.createElement("canvas");
+              tile.width = tile.height = 256;
+              const ctx = tile.getContext("2d");
+              ctx.fillStyle = "#121d28";
+              ctx.fillRect(0, 0, 256, 256);
+              (async () => {
+                for (const item of this.items) {
+                  if (coords.z < item.minzoom) continue;
+                  const z = Math.min(coords.z, item.maxzoom);
+                  const scale = 2 ** (coords.z - z);
+                  const tx = Math.floor(coords.x / scale), ty = Math.floor(coords.y / scale);
+                  if (!archives.has(item.id)) {
+                    archives.set(item.id, new pmtiles.PMTiles(`${location.origin}${item.url}`));
+                  }
+                  const res = await archives.get(item.id).getZxy(z, tx, ty);
+                  if (!res || !res.data) continue;
+                  const blob = new Blob([res.data]);
+                  const bmp = await createImageBitmap(blob);
+                  const sx = ((coords.x % scale) / scale) * bmp.width;
+                  const sy = ((coords.y % scale) / scale) * bmp.height;
+                  const sw = bmp.width / scale, sh = bmp.height / scale;
+                  if (this.kind === "terrain") {
+                    const tmp = document.createElement("canvas");
+                    tmp.width = tmp.height = 64;
+                    const tctx = tmp.getContext("2d");
+                    tctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, 64, 64);
+                    const px = tctx.getImageData(0, 0, 64, 64).data;
+                    const out = ctx.createImageData(64, 64);
+                    for (let y = 0; y < 64; y++) {
+                      for (let x = 0; x < 64; x++) {
+                        const idx = (y * 64 + x) * 4;
+                        const idxR = (y * 64 + Math.min(63, x + 1)) * 4;
+                        const idxD = (Math.min(63, y + 1) * 64 + x) * 4;
+                        const h = decode(px[idx], px[idx + 1], px[idx + 2]);
+                        const hR = decode(px[idxR], px[idxR + 1], px[idxR + 2]);
+                        const hD = decode(px[idxD], px[idxD + 1], px[idxD + 2]);
+                        const slope = (h - hR) * 2.5 + (h - hD) * 2.5;
+                        const shade = Math.max(20, Math.min(235, 95 + slope + (h - 200) * 0.18));
+                        out.data[idx] = shade * 0.72;
+                        out.data[idx + 1] = shade * 0.86;
+                        out.data[idx + 2] = shade * 0.78;
+                        out.data[idx + 3] = 255;
+                      }
+                    }
+                    tctx.putImageData(out, 0, 0);
+                    ctx.imageSmoothingEnabled = true;
+                    ctx.drawImage(tmp, 0, 0, 64, 64, 0, 0, 256, 256);
+                  } else {
+                    ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, 256, 256);
+                  }
+                  bmp.close();
+                }
+              })().catch(() => {}).finally(() => done(null, tile));
+              return tile;
+            }
+          });
+          const render2D = () => {
+            fallbackGroup.clearLayers();
+            mode = $("map-base").value;
+            if (mode === "grid") {
+              status("Coordinate grid · 2D mode (WebGL disabled on this browser).");
+              return;
+            }
+            const aerials = catalog.filter(x => x.kind === "aerial").sort((a, b) => a.maxzoom - b.maxzoom);
+            const terrains = catalog.filter(x => x.kind === "terrain").sort((a, b) => a.maxzoom - b.maxzoom);
+            if (mode === "aerial" && aerials.length) {
+              new FallbackTileLayer(aerials, "aerial").addTo(fallbackGroup);
+              status("2D High-Def Aerial Mode (Georgetown 21GB + Lexington 3.5GB + Bluegrass 3.9GB) · WebGL-free.");
+            } else if (terrains.length) {
+              new FallbackTileLayer(terrains, "terrain").addTo(fallbackGroup);
+              if (aerials.length) new FallbackTileLayer(aerials, "aerial").addTo(fallbackGroup);
+              status("2D Terrain + High-Def Aerial Hybrid Mode · (To enable vector street labels on iPad, disable Lockdown Mode for this site in Safari).");
+            }
+          };
+          $("map-base").value = catalog.some(x => x.kind === "aerial") ? "aerial" : "terrain";
+          $("map-base").onchange = render2D;
+          render2D();
           return;
         }
         probe.getExtension("WEBGL_lose_context")?.loseContext();

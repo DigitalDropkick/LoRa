@@ -322,3 +322,99 @@ async def test_panels_expand_fill_and_keep_cursor(tmp_path, size):
         if size[1] >= 45:
             assert pane.query_one("#diag-panels").region.bottom >= pane.region.bottom - 2
     store.close()
+
+
+def test_phase2_rf_evidence_and_historical_records_never_misclassified(tmp_path):
+    from meshdeck.coverage import actual_vs_predicted_coverage
+    from meshdeck.diagnostics import classify_rf_evidence
+    from meshdeck.observatory import (
+        antenna_configuration_comparisons,
+        connection_topology_analysis,
+        per_radio_statistics,
+        snr_rssi_history,
+    )
+    from meshdeck.web_data import ObservatoryData, export_report
+
+    # 1. Incomplete historical LoRa record lacking hop_start/hop_limit must NOT be classified as direct_rf
+    incomplete = classify_rf_evidence({"transport": "TRANSPORT_LORA", "snr": 6.0})
+    assert incomplete["rf_class"] == "lora_hop_unknown"
+    assert not incomplete["direct_rf"] and not incomplete["relayed_rf"]
+    assert incomplete["rf_reception"] is True and not incomplete["mqtt_assisted"]
+
+    # 2. MQTT-assisted record with hop_start == hop_limit must NEVER be counted as RF
+    mqtt_ev = classify_rf_evidence({"transport": "TRANSPORT_LORA", "via_mqtt": True, "hop_start": 3, "hop_limit": 3})
+    assert mqtt_ev["rf_class"] == "mqtt_assisted"
+    assert mqtt_ev["mqtt_assisted"] is True
+    assert not mqtt_ev["rf_reception"] and not mqtt_ev["direct_rf"]
+
+    # 3. Direct 0-hop LoRa and Relayed multi-hop LoRa
+    direct_ev = classify_rf_evidence({"transport": "TRANSPORT_LORA", "hop_start": 3, "hop_limit": 3})
+    assert direct_ev["rf_class"] == "direct_rf" and direct_ev["direct_rf"] and direct_ev["hops_traversed"] == 0
+    relayed_ev = classify_rf_evidence({"transport": "TRANSPORT_LORA", "hop_start": 7, "hop_limit": 4})
+    assert relayed_ev["rf_class"] == "relayed_rf" and relayed_ev["relayed_rf"] and relayed_ev["hops_traversed"] == 3
+
+    # 4. Timestamp skew detection & self-ACK filtering in snr_rssi_history
+    obs_rows = [
+        {
+            "node": DEST,
+            "kind": "telemetry",
+            "observed": 1000.0,
+            "ingested": 1000.1,
+            "measurement_time": 100.0,  # 900s skew -> clock_uncertain=True
+            "measurements": {"snr": 5.5, "rssi": -70},
+            "evidence": {"transport": "TRANSPORT_LORA", "hop_start": 3, "hop_limit": 3, "snr": 5.5, "rssi": -70},
+        },
+        {
+            "node": OTHER,
+            "kind": "position",
+            "observed": 1010.0,
+            "ingested": 1010.1,
+            "measurement_time": 1008.0,  # 2s skew -> clock_uncertain=False
+            "measurements": {"snr": -4.0, "rssi": -95},
+            "evidence": {"transport": "TRANSPORT_LORA", "hop_start": 5, "hop_limit": 3, "snr": -4.0, "rssi": -95},
+        },
+        {
+            "node": SRC,
+            "kind": "ack",
+            "observed": 1015.0,
+            "ingested": 1015.1,
+            "measurement_time": None,
+            "measurements": {},
+            "evidence": {"kind": "ack", "sender": SRC, "target": SRC, "transport": "TRANSPORT_MQTT"},
+        },
+    ]
+    series = snr_rssi_history(obs_rows)
+    assert len(series) == 2
+    assert series[0]["clock_uncertain"] is True and series[0]["rf_class"] == "direct_rf"
+    assert series[1]["clock_uncertain"] is False and series[1]["rf_class"] == "relayed_rf" and series[1]["hops_traversed"] == 2
+
+    # 5. Per-radio stats, topology analysis, antenna comparisons, and actual vs predicted coverage
+    nodes = [
+        {"id": SRC, "name": "Base", "local": True, "position": {"latitude": 38.2133, "longitude": -84.5499}},
+        {"id": DEST, "name": "DirectNode", "local": False, "distance": 1.2, "position": {"latitude": 38.2200, "longitude": -84.5499}},
+        {"id": OTHER, "name": "RelayedNode", "local": False, "distance": 12.5, "position": {"latitude": 38.0400, "longitude": -84.5000}},
+        {"id": "!00000004", "name": "MqttNode", "local": False, "distance": 25.0, "position": {"latitude": 37.9000, "longitude": -84.5000}},
+        {"id": "!00000005", "name": "LegacyIncomplete", "local": False, "distance": 3.0, "position": {"latitude": 38.2300, "longitude": -84.5200}},
+    ]
+    diag_obs = {
+        DEST: {"transport": "TRANSPORT_LORA", "hop_start": 3, "hop_limit": 3, "snr": 6.0, "rssi": -65},
+        OTHER: {"transport": "TRANSPORT_LORA", "hop_start": 5, "hop_limit": 3, "snr": 4.0, "rssi": -75},
+        "!00000004": {"transport": "TRANSPORT_MQTT", "via_mqtt": True, "hop_start": 3, "hop_limit": 3},
+        "!00000005": {"transport": "TRANSPORT_LORA", "snr": -10.0},
+    }
+    r_stats = per_radio_statistics(SCOPE, nodes, obs_rows, diag_obs)
+    assert r_stats[0]["unique_direct_rf_nodes"] == 1
+    assert r_stats[0]["unique_relayed_rf_nodes"] == 1
+    assert r_stats[0]["unique_lora_unknown_hop_nodes"] == 1
+    assert r_stats[0]["unique_mqtt_nodes"] == 1
+
+    topo = connection_topology_analysis(nodes, [], diag_obs)
+    assert topo["direct_0hop_count"] == 1
+    assert topo["multihop_relayed_count"] == 1
+    assert topo["mqtt_only_count"] == 1
+    assert topo["unconfirmed_or_incomplete_count"] == 1
+
+    avp = actual_vs_predicted_coverage(nodes, [], diag_obs)
+    assert avp["distance_rings"][0]["direct_rf"] == 1
+    assert avp["distance_rings"][2]["relayed_rf"] == 1
+    assert avp["distance_rings"][3]["mqtt_only"] == 1

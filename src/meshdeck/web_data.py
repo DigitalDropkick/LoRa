@@ -17,7 +17,17 @@ from meshdeck.diagnostics import DiagnosticsStore
 from meshdeck.intelligence import intelligence_report
 from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import ObservationStore
-from meshdeck.observatory import node_rows, overview, safe_snapshot, session_comparisons
+from meshdeck.diagnostics import classify_rf_evidence
+from meshdeck.observatory import (
+    antenna_configuration_comparisons,
+    connection_topology_analysis,
+    node_rows,
+    overview,
+    per_radio_statistics,
+    safe_snapshot,
+    session_comparisons,
+    snr_rssi_history,
+)
 from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
 
@@ -167,6 +177,10 @@ class ObservatoryData:
                 result.pop("events", None)
                 result.pop("submission", None)
             samples = self.history.observation_history(scope, limit=500) if scope else []
+            radio_stats = per_radio_statistics(scope, rows, samples, observations) if scope else []
+            topology = connection_topology_analysis(rows, history, observations)
+            antenna_sessions = antenna_configuration_comparisons(history, samples)
+            signal_series = snr_rssi_history(samples, limit=500)
             result = dict(
                 schema_version=1,
                 scope=scope,
@@ -179,6 +193,10 @@ class ObservatoryData:
                 mqtt_proxy=self.snapshot.get("mqtt_proxy", "Unknown"),
                 monitoring_status=self.snapshot.get("monitoring_status", "Unknown"),
                 summary=summary,
+                per_radio_stats=radio_stats,
+                topology=topology,
+                antenna_comparisons=antenna_sessions,
+                signal_history=signal_series,
                 nodes=rows,
                 history=history,
                 sessions=sessions,
@@ -318,6 +336,11 @@ def export_report(state, *, identities=False, coordinates="omit", session=None):
             }
         from meshdeck.diagnostics import transport
 
+        ev = observation.get("evidence") or {}
+        rf_ev = classify_rf_evidence(ev)
+        obs_at = observation.get("observed")
+        src_at = observation.get("measurement_time")
+        skew = (obs_at - src_at) if (type(obs_at) in (int, float) and type(src_at) in (int, float) and src_at > 0) else None
         measurements.append(
             dict(
                 node=alias(observation["node"]),
@@ -325,13 +348,22 @@ def export_report(state, *, identities=False, coordinates="omit", session=None):
                 observed=observation["observed"],
                 ingested=observation["ingested"],
                 measurement_time=observation["measurement_time"],
+                clock_uncertain=bool(skew is not None and (skew < -60 or skew > 300)),
                 values=values,
-                transport=transport(observation["evidence"]),
+                transport=transport(ev),
+                rf_class=rf_ev["rf_class"],
+                hops_traversed=rf_ev["hops_traversed"],
+                hop_start=rf_ev["hop_start"],
+                hop_limit=rf_ev["hop_limit"],
             )
         )
     return dict(
         schema_version=1,
         exported_at=state["generated_at"],
+        antenna_comparisons=[
+            dict(s, label=alias(s["label"], "session"))
+            for s in state.get("antenna_comparisons", [])
+        ],
         observer=alias(state["scope"], "observer"),
         identities=identities,
         coordinate_precision=coordinates,
