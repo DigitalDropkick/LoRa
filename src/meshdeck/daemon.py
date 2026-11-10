@@ -363,7 +363,14 @@ class RadioDaemon:
             "If asked who you are, introduce yourself as Rook without giving out your operator's personal name or ID. "
             "Reply concisely in plain text under 180 characters for a single LoRa radio packet."
         )
-        for model in ("nemotron-3.5-bolt:e4b-q4_K_M", "nemotron-bolt-fixed"):
+        endpoints = (
+            ("http://10.0.0.139:11434/api/chat", "qwen3.5:9b"),
+            ("http://100.68.0.0:11434/api/chat", "qwen3.5:9b"),
+            ("http://10.0.0.139:11434/api/chat", "gemma4:26b"),
+            ("http://100.68.0.0:11434/api/chat", "gemma4:26b"),
+            ("http://100.85.171.52:11434/api/chat", "nemotron-3.5-bolt:e4b-q4_K_M"),
+        )
+        for url, model in endpoints:
             try:
                 payload = {
                     "model": model,
@@ -376,7 +383,7 @@ class RadioDaemon:
                     ],
                 }
                 req = urllib.request.Request(
-                    "http://100.85.171.52:11434/api/chat",
+                    url,
                     data=json.dumps(payload).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                 )
