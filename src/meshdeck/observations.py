@@ -235,6 +235,29 @@ class ObservationStore:
                     "INSERT OR IGNORE INTO node_archive VALUES (?,?,?,?)",
                     (scope, nid, json.dumps(stub, default=str), now),
                 )
+            # Also enrich from monitor_stations snapshot if present
+            for (st_snap,) in self.db.execute("SELECT snapshot FROM monitor_stations WHERE scope=?", (scope,)):
+                try:
+                    st_nodes = json.loads(st_snap).get("nodes", [])
+                except Exception:
+                    st_nodes = []
+                for sn in st_nodes:
+                    nid = sn.get("id")
+                    if not nid or nid not in archived_rows:
+                        continue
+                    cur = archived_rows[nid]
+                    if (not cur.get("name") or cur.get("name") == nid) and sn.get("name") and sn.get("name") != nid:
+                        cur["name"] = sn["name"]
+                    if not cur.get("short_name") and sn.get("short_name"):
+                        cur["short_name"] = sn["short_name"]
+                    if not cur.get("position") and sn.get("position"):
+                        cur["position"] = sn["position"]
+                    if not cur.get("last_heard") and sn.get("last_heard"):
+                        cur["last_heard"] = sn["last_heard"]
+                    self.db.execute(
+                        "UPDATE node_archive SET record=?, updated=? WHERE scope=? AND node=?",
+                        (json.dumps(cur, default=str), now, scope, nid),
+                    )
         combined = []
         for nid, live in live_by_id.items():
             combined.append(archived_rows.get(nid, live))
@@ -242,6 +265,13 @@ class ObservationStore:
             if nid not in live_by_id:
                 item = dict(rec, archived=True, local=False)
                 combined.append(item)
+        combined.sort(
+            key=lambda n: (
+                0 if n.get("local") else 1,
+                1 if (n.get("name") or "").startswith("!") else 0,
+                (n.get("name") or n.get("id") or "").lower(),
+            )
+        )
         result = dict(snapshot)
         result["nodes"] = combined
         return result

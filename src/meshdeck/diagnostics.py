@@ -272,6 +272,11 @@ def summarize(request, events, now):
         r["back"] = decode_direction(data, "routeBack", "snrBack", r["destination"], r["source"])
         r["route_complete"] = r["forward"]["complete"] and r["back"]["complete"]
         r["rf_evidence"] = classify_rf_evidence(response, r["forward"], r["back"])
+        r["rf_verified"] = bool(
+            r["route_complete"]
+            and r["rf_evidence"]["rf_class"] in {"direct_rf", "relayed_rf"}
+            and not r["rf_evidence"]["mqtt_assisted"]
+        )
     else:
         r["rf_evidence"] = classify_rf_evidence({})
     return r
