@@ -473,7 +473,7 @@ class DiagnosticsPane(VerticalScroll):
                 f"Known {len(nodes)} · Recently heard {recent} · Direct indications {direct} · "
                 f"Relayed {relayed} · MQTT reports {mqtt}\n"
                 f"Responding nodes {len({r['destination'] for r in successes})} · "
-                "Verified RF-only 0 (not established) · "
+                f"Verified RF-only {sum(bool(r.get('rf_verified')) for r in successes)} · "
                 f"Responses {len(successes)}/{len(history)} · "
                 f"Complete routes {sum(r['route_complete'] for r in successes)} · "
                 f"Pending {len(pending)} · Unconfirmed {len(unconfirmed)}\n"
@@ -514,7 +514,11 @@ class DiagnosticsPane(VerticalScroll):
             key=lambda r: (
                 (r.get(key) is None, r.get(key) or 0)
                 if key
-                else str(r["state"] if sort == "status" else r["name"]).lower()
+                else (
+                    str(r["state"]).lower()
+                    if sort == "status"
+                    else (1 if str(r["name"]).startswith("!") else 0, str(r["name"]).lower())
+                )
             )
         )
         metric_filter = bool(age_text or hop_text or distance_text)
@@ -558,7 +562,7 @@ class DiagnosticsPane(VerticalScroll):
             success = r["success"]
             path = success["forward"] if success else None
             table.add_row(
-                Text(display(r["name"]) + " " + r["id"]),
+                Text(display(r["id"]) if r["name"] == r["id"] else display(r["name"]) + " " + r["id"]),
                 heard_age(time.time() - r["age"]) if r["age"] is not None else "?",
                 r["reception"],
                 state_text(r["state"]),
