@@ -416,5 +416,5 @@ def test_phase2_rf_evidence_and_historical_records_never_misclassified(tmp_path)
 
     avp = actual_vs_predicted_coverage(nodes, [], diag_obs)
     assert avp["distance_rings"][0]["direct_rf"] == 1
-    assert avp["distance_rings"][2]["relayed_rf"] == 1
-    assert avp["distance_rings"][3]["mqtt_only"] == 1
+    assert avp["distance_rings"][3]["relayed_rf"] == 1
+    assert avp["distance_rings"][4]["mqtt_only"] == 1

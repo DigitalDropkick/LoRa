@@ -122,6 +122,13 @@ def node_rows(nodes, history, observations, window, now):
                 distance=distance_km(base, node.get("position", {})),
             )
         )
+    result.sort(
+        key=lambda n: (
+            0 if n.get("local") else 1,
+            1 if str(n.get("name") or n["id"]).startswith("!") else 0,
+            str(n.get("name") or n["id"]).lower(),
+        )
+    )
     return result
 
 
