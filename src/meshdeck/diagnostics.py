@@ -68,6 +68,54 @@ def transport(event):
     return "Unknown"
 
 
+def classify_rf_evidence(event, forward=None, back=None):
+    """Conservative RF evidence classification. Never assumes direct RF or counts MQTT as RF."""
+    if not isinstance(event, dict):
+        return {
+            "rf_class": "unknown",
+            "rf_reception": False,
+            "mqtt_assisted": False,
+            "direct_rf": False,
+            "relayed_rf": False,
+            "hops_traversed": None,
+            "hop_start": None,
+            "hop_limit": None,
+            "routing_complete": False,
+        }
+    tr = transport(event)
+    hs, hl = event.get("hop_start"), event.get("hop_limit")
+    valid_hops = type(hs) is int and type(hl) is int and 0 <= hl <= hs <= 7
+    hops = (hs - hl) if valid_hops else None
+    route_complete = bool(
+        isinstance(forward, dict)
+        and isinstance(back, dict)
+        and forward.get("complete")
+        and back.get("complete")
+    )
+    if tr == "Simulated":
+        rf_class = "simulated"
+    elif tr == "MQTT-assisted":
+        rf_class = "mqtt_assisted"
+    elif tr.startswith("LoRa reception"):
+        if valid_hops:
+            rf_class = "direct_rf" if hops == 0 else "relayed_rf"
+        else:
+            rf_class = "lora_hop_unknown"
+    else:
+        rf_class = "unknown"
+    return {
+        "rf_class": rf_class,
+        "rf_reception": rf_class in {"direct_rf", "relayed_rf", "lora_hop_unknown"},
+        "mqtt_assisted": rf_class == "mqtt_assisted",
+        "direct_rf": rf_class == "direct_rf",
+        "relayed_rf": rf_class == "relayed_rf",
+        "hops_traversed": hops,
+        "hop_start": hs if type(hs) is int else None,
+        "hop_limit": hl if type(hl) is int else None,
+        "routing_complete": route_complete,
+    }
+
+
 def safe_event(event):
     """Positive allowlist: never retain payload bytes, text, config or admin data."""
     keys = (
@@ -223,6 +271,9 @@ def summarize(request, events, now):
         r["forward"] = decode_direction(data, "route", "snrTowards", r["source"], r["destination"])
         r["back"] = decode_direction(data, "routeBack", "snrBack", r["destination"], r["source"])
         r["route_complete"] = r["forward"]["complete"] and r["back"]["complete"]
+        r["rf_evidence"] = classify_rf_evidence(response, r["forward"], r["back"])
+    else:
+        r["rf_evidence"] = classify_rf_evidence({})
     return r
 
 

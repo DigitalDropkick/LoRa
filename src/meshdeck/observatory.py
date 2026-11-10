@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from statistics import median
 
-from meshdeck.diagnostics import SUCCESS, finite, transport
+from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, finite, transport
 from meshdeck.presentation import _coordinates
 
 DEVICE_METRICS = ("batteryLevel", "voltage", "channelUtilization", "airUtilTx", "uptimeSeconds")
@@ -182,3 +182,350 @@ def overview(nodes, history):
         "unconfirmed": sum(r["state"] in {"timed-out", "unconfirmed"} for r in history),
         "complete_routes": sum(r["route_complete"] for r in successes),
     }
+
+
+def snr_rssi_history(observations, node=None, limit=500):
+    """Timestamp-validated SNR/RSSI series. Never mixes skewed device clocks with host observed_at."""
+    series = []
+    for row in observations:
+        if node is not None and row.get("node") != node:
+            continue
+        ev = row.get("evidence") or {}
+        if ev.get("kind") == "ack" and ev.get("sender") == ev.get("target"):
+            continue
+        meas = row.get("measurements") or {}
+        snr = meas.get("snr") if finite(meas.get("snr")) else ev.get("snr")
+        rssi = meas.get("rssi") if finite(meas.get("rssi")) else ev.get("rssi")
+        if not finite(snr) and not finite(rssi):
+            continue
+        obs_at = row.get("observed")
+        ing_at = row.get("ingested")
+        src_at = row.get("measurement_time") if finite(row.get("measurement_time")) else ev.get("time")
+        skew = (obs_at - src_at) if (finite(obs_at) and finite(src_at) and src_at > 0) else None
+        clock_uncertain = bool(
+            src_at is not None and (not finite(src_at) or src_at <= 0 or (skew is not None and (skew < -60 or skew > 300)))
+        )
+        rf_ev = classify_rf_evidence(ev)
+        series.append(
+            {
+                "node": row.get("node"),
+                "kind": row.get("kind"),
+                "observed_at": obs_at,
+                "ingested_at": ing_at,
+                "source_time": src_at if (finite(src_at) and src_at > 0) else None,
+                "effective_time": obs_at,
+                "clock_skew_seconds": round(skew, 2) if finite(skew) else None,
+                "clock_uncertain": clock_uncertain,
+                "snr_db": snr if finite(snr) else None,
+                "rssi_dbm": rssi if finite(rssi) else None,
+                "rf_class": rf_ev["rf_class"],
+                "hops_traversed": rf_ev["hops_traversed"],
+                "hop_start": rf_ev["hop_start"],
+                "hop_limit": rf_ev["hop_limit"],
+                "transport": transport(ev),
+            }
+        )
+        if len(series) >= limit:
+            break
+    series.sort(key=lambda x: x["observed_at"] or 0)
+    return series
+
+
+def per_radio_statistics(scope, nodes, observations, diag_observations):
+    """Per-radio reception statistics strictly separating Direct RF, Relayed RF, Unknown-Hop LoRa, and MQTT."""
+    local_id = scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else scope
+    radios = {}
+
+    def bucket(rid, label):
+        if rid not in radios:
+            radios[rid] = {
+                "radio_id": rid,
+                "label": label,
+                "total_observations": 0,
+                "direct_rf_observations": 0,
+                "relayed_rf_observations": 0,
+                "lora_hop_unknown_observations": 0,
+                "mqtt_assisted_observations": 0,
+                "unknown_transport_observations": 0,
+                "_direct_nodes": set(),
+                "_relayed_nodes": set(),
+                "_lora_unknown_nodes": set(),
+                "_mqtt_nodes": set(),
+                "_snrs": [],
+                "_rssis": [],
+            }
+        return radios[rid]
+
+    name_by_id = {n["id"]: n.get("name", n["id"]) for n in nodes if isinstance(n, dict) and n.get("id")}
+    primary = bucket(local_id or "local", name_by_id.get(local_id, local_id or "Observer"))
+
+    for row in observations:
+        ev = row.get("evidence") or {}
+        sender = row.get("node") or ev.get("sender")
+        if not sender or sender == local_id:
+            continue
+        meas = row.get("measurements") or {}
+        via_router = meas.get("reported_by") or ev.get("via_router")
+        target_bucket = (
+            bucket(via_router, name_by_id.get(via_router, via_router))
+            if via_router
+            else primary
+        )
+        rf = classify_rf_evidence(ev)
+        target_bucket["total_observations"] += 1
+        cls = rf["rf_class"]
+        if cls == "direct_rf":
+            target_bucket["direct_rf_observations"] += 1
+            target_bucket["_direct_nodes"].add(sender)
+        elif cls == "relayed_rf":
+            target_bucket["relayed_rf_observations"] += 1
+            target_bucket["_relayed_nodes"].add(sender)
+        elif cls == "lora_hop_unknown":
+            target_bucket["lora_hop_unknown_observations"] += 1
+            target_bucket["_lora_unknown_nodes"].add(sender)
+        elif cls == "mqtt_assisted":
+            target_bucket["mqtt_assisted_observations"] += 1
+            target_bucket["_mqtt_nodes"].add(sender)
+        else:
+            target_bucket["unknown_transport_observations"] += 1
+        snr = meas.get("snr") if finite(meas.get("snr")) else ev.get("snr")
+        rssi = meas.get("rssi") if finite(meas.get("rssi")) else ev.get("rssi")
+        if finite(snr) and cls != "mqtt_assisted":
+            target_bucket["_snrs"].append(snr)
+        if finite(rssi) and cls != "mqtt_assisted":
+            target_bucket["_rssis"].append(rssi)
+
+    for nid, ev in (diag_observations or {}).items():
+        if nid == local_id:
+            continue
+        rf = classify_rf_evidence(ev)
+        cls = rf["rf_class"]
+        if cls == "direct_rf":
+            primary["_direct_nodes"].add(nid)
+        elif cls == "relayed_rf":
+            primary["_relayed_nodes"].add(nid)
+        elif cls == "lora_hop_unknown":
+            primary["_lora_unknown_nodes"].add(nid)
+        elif cls == "mqtt_assisted":
+            primary["_mqtt_nodes"].add(nid)
+
+    out = []
+    for rid, b in radios.items():
+        snrs = b.pop("_snrs")
+        rssis = b.pop("_rssis")
+        d_nodes = sorted(b.pop("_direct_nodes"))
+        r_nodes = sorted(b.pop("_relayed_nodes"))
+        u_nodes = sorted(b.pop("_lora_unknown_nodes"))
+        m_nodes = sorted(b.pop("_mqtt_nodes"))
+        b.update(
+            unique_direct_rf_nodes=len(d_nodes),
+            unique_relayed_rf_nodes=len(r_nodes),
+            unique_lora_unknown_hop_nodes=len(u_nodes),
+            unique_mqtt_nodes=len(m_nodes),
+            unique_rf_nodes=len(set(d_nodes) | set(r_nodes)),
+            median_rf_snr_db=round(median(snrs), 2) if snrs else None,
+            min_rf_snr_db=round(min(snrs), 2) if snrs else None,
+            max_rf_snr_db=round(max(snrs), 2) if snrs else None,
+            median_rf_rssi_dbm=round(median(rssis), 1) if rssis else None,
+        )
+        out.append(b)
+    return out
+
+
+def connection_topology_analysis(nodes, history, diag_observations):
+    """Categorize nodes and traceroutes into Direct 0-hop, 1-hop Relayed, Multi-hop Relayed, MQTT-only, and Unconfirmed."""
+    direct_nodes = []
+    one_hop_nodes = []
+    multihop_nodes = []
+    mqtt_only_nodes = []
+    unconfirmed_nodes = []
+    hop_distribution = {}
+
+    for n in nodes:
+        if n.get("local"):
+            continue
+        nid = n["id"]
+        ob = (diag_observations or {}).get(nid) or {}
+        rf = classify_rf_evidence(ob)
+        cls = rf["rf_class"]
+        hops = rf["hops_traversed"]
+        entry = {
+            "id": nid,
+            "name": n.get("name", nid),
+            "distance_km": round(n["distance"], 2) if finite(n.get("distance")) else None,
+            "snr_db": ob.get("snr") if finite(ob.get("snr")) else n.get("snr"),
+            "rssi_dbm": ob.get("rssi") if finite(ob.get("rssi")) else n.get("rssi"),
+            "hops": hops,
+            "rf_class": cls,
+        }
+        if cls == "direct_rf":
+            direct_nodes.append(entry)
+            hop_distribution[0] = hop_distribution.get(0, 0) + 1
+        elif cls == "relayed_rf":
+            hop_distribution[hops] = hop_distribution.get(hops, 0) + 1
+            if hops == 1:
+                one_hop_nodes.append(entry)
+            else:
+                multihop_nodes.append(entry)
+        elif cls == "mqtt_assisted":
+            mqtt_only_nodes.append(entry)
+        else:
+            unconfirmed_nodes.append(entry)
+
+    verified_chains = []
+    for r in history:
+        if r.get("state") not in SUCCESS:
+            continue
+        fwd = r.get("forward") or {}
+        bck = r.get("back") or {}
+        rf = r.get("rf_evidence") or classify_rf_evidence({}, fwd, bck)
+        if rf.get("mqtt_assisted"):
+            continue
+        verified_chains.append(
+            {
+                "ident": r.get("ident"),
+                "label": r.get("label"),
+                "destination": r.get("destination"),
+                "requested": r.get("requested"),
+                "elapsed_s": round(r["elapsed"], 2) if finite(r.get("elapsed")) else None,
+                "forward_nodes": fwd.get("nodes", []),
+                "forward_snr_db": fwd.get("snr_db", []),
+                "forward_hops": fwd.get("hops"),
+                "forward_intermediates": fwd.get("intermediates"),
+                "return_nodes": bck.get("nodes", []),
+                "return_snr_db": bck.get("snr_db", []),
+                "return_hops": bck.get("hops"),
+                "return_intermediates": bck.get("intermediates"),
+                "rf_class": rf.get("rf_class"),
+                "route_complete": bool(r.get("route_complete")),
+            }
+        )
+
+    return {
+        "direct_0hop_count": len(direct_nodes),
+        "single_hop_relayed_count": len(one_hop_nodes),
+        "multihop_relayed_count": len(multihop_nodes),
+        "mqtt_only_count": len(mqtt_only_nodes),
+        "unconfirmed_or_incomplete_count": len(unconfirmed_nodes),
+        "hop_distribution": {str(k): v for k, v in sorted(hop_distribution.items())},
+        "direct_0hop_nodes": direct_nodes,
+        "single_hop_relayed_nodes": one_hop_nodes,
+        "multihop_relayed_nodes": multihop_nodes,
+        "mqtt_only_nodes": mqtt_only_nodes,
+        "traceroute_chains": verified_chains[:50],
+    }
+
+
+def antenna_configuration_comparisons(history, observations=None):
+    """Aggregate session-level antenna comparisons and paired common-target A/B metrics."""
+    by_label = {}
+    for row in history:
+        lbl = row.get("label") or "Unlabeled"
+        by_label.setdefault(lbl, []).append(row)
+
+    obs_list = observations or []
+    sessions_out = []
+    dest_snr_by_label = {}
+
+    for lbl, rows in by_label.items():
+        started = min((r["requested"] for r in rows if finite(r.get("requested"))), default=None)
+        ended = max(
+            (
+                max(
+                    x
+                    for x in (r.get("response_time"), r.get("deadline"), r.get("requested"))
+                    if finite(x)
+                )
+                for r in rows
+            ),
+            default=None,
+        )
+        pending = [r for r in rows if r.get("state") in {"submitted", "acknowledged"}]
+        settled = [r for r in rows if r.get("state") not in {"submitted", "acknowledged"}]
+        successes = [r for r in settled if r.get("state") in SUCCESS]
+        rf_successes = [
+            r
+            for r in successes
+            if not (r.get("rf_evidence") or {}).get("mqtt_assisted")
+            and r.get("transport") != "MQTT-assisted"
+        ]
+        direct_resp = [
+            r
+            for r in rf_successes
+            if (r.get("forward") or {}).get("intermediates") == 0
+        ]
+        multihop_resp = [
+            r
+            for r in rf_successes
+            if isinstance((r.get("forward") or {}).get("intermediates"), int)
+            and (r.get("forward") or {}).get("intermediates") >= 1
+        ]
+        fwd_snrs = [
+            v
+            for r in rf_successes
+            for v in ((r.get("forward") or {}).get("snr_db") or [])
+            if finite(v)
+        ]
+        bck_snrs = [
+            v
+            for r in rf_successes
+            for v in ((r.get("back") or {}).get("snr_db") or [])
+            if finite(v)
+        ]
+        rtts = [r["elapsed"] for r in rf_successes if finite(r.get("elapsed"))]
+
+        dest_map = {}
+        for r in rf_successes:
+            vals = [v for v in ((r.get("forward") or {}).get("snr_db") or []) if finite(v)]
+            if vals:
+                dest_map.setdefault(r["destination"], []).append(min(vals))
+        dest_snr_by_label[lbl] = {d: median(v) for d, v in dest_map.items()}
+
+        passive_direct = set()
+        passive_relayed = set()
+        if started is not None and ended is not None:
+            for ob in obs_list:
+                t = ob.get("observed")
+                if not finite(t) or not (started - 60 <= t <= ended + 60):
+                    continue
+                rf = classify_rf_evidence(ob.get("evidence") or {})
+                if rf["rf_class"] == "direct_rf":
+                    passive_direct.add(ob.get("node"))
+                elif rf["rf_class"] == "relayed_rf":
+                    passive_relayed.add(ob.get("node"))
+
+        sessions_out.append(
+            {
+                "label": lbl,
+                "started_at": started,
+                "ended_at": ended,
+                "tests": len(rows),
+                "settled": len(settled),
+                "pending": len(pending),
+                "responses": len(rf_successes),
+                "unique_destinations": len({r["destination"] for r in rows}),
+                "unique_responders": len({r["destination"] for r in rf_successes}),
+                "direct_responders": len({r["destination"] for r in direct_resp}),
+                "multihop_responders": len({r["destination"] for r in multihop_resp}),
+                "response_fraction": round(len(rf_successes) / len(settled), 4) if settled else None,
+                "median_rtt_seconds": round(median(rtts), 2) if rtts else None,
+                "median_forward_snr_db": round(median(fwd_snrs), 2) if fwd_snrs else None,
+                "median_return_snr_db": round(median(bck_snrs), 2) if bck_snrs else None,
+                "passive_direct_rf_nodes_in_window": len(passive_direct),
+                "passive_relayed_rf_nodes_in_window": len(passive_relayed),
+            }
+        )
+
+    sessions_out.sort(key=lambda s: s["started_at"] or 0)
+
+    if sessions_out:
+        base_lbl = sessions_out[0]["label"]
+        base_snrs = dest_snr_by_label.get(base_lbl, {})
+        for s in sessions_out:
+            cur_snrs = dest_snr_by_label.get(s["label"], {})
+            common = sorted(set(base_snrs) & set(cur_snrs))
+            deltas = [cur_snrs[d] - base_snrs[d] for d in common]
+            s["common_targets_vs_baseline"] = len(common)
+            s["median_snr_delta_vs_baseline_db"] = round(median(deltas), 2) if deltas else None
+
+    return sessions_out

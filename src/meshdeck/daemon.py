@@ -79,6 +79,8 @@ class RadioDaemon:
         self.monitor = MonitorEngine(store)
         self.monitor_error = False
         self._last_opp_probe = 0.0
+        self._last_nodeinfo_req = 0.0
+        self._nodeinfo_cooldowns: dict[str, float] = {}
         self._opp_probe_lock = threading.Lock()
         self.shell_bridge = create_bridge(
             self._send_shell_reply, on_event=self.fanout.broadcast,
@@ -182,6 +184,36 @@ class RadioDaemon:
                     )
 
             threading.Thread(target=_fire, daemon=True, name="opp-awake-probe").start()
+        except Exception:
+            pass
+        try:
+            sender = event.get("sender")
+            snap = self.session.snapshot or {}
+            nodes_by_id = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
+            node_rec = nodes_by_id.get(sender) or {}
+            if (
+                isinstance(sender, str)
+                and sender.startswith("!")
+                and (not node_rec.get("name") or node_rec.get("name") == sender)
+                and event.get("transport") == "TRANSPORT_LORA"
+            ):
+                now = time.time()
+                with self._opp_probe_lock:
+                    if (
+                        now - self._last_nodeinfo_req >= 300.0
+                        and now - self._nodeinfo_cooldowns.get(sender, 0.0) >= 12 * 3600
+                        and self.sweeps.command("status").get("state") not in {"running", "paused"}
+                    ):
+                        self._last_nodeinfo_req = now
+                        self._nodeinfo_cooldowns[sender] = now
+                        threading.Thread(
+                            target=lambda: (
+                                time.sleep(6.0),
+                                self.session.call("request_nodeinfo", to=sender, hops=7),
+                            ),
+                            daemon=True,
+                            name="nodeinfo-resolver",
+                        ).start()
         except Exception:
             pass
 

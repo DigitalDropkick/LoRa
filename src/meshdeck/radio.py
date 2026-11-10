@@ -550,6 +550,70 @@ class Radio:
                     time.sleep(0.8)
                 remote_ok = True
             return {"local": local_ok, "remote": remote_ok, "interval": interval}
+        if operation == "request_nodeinfo":
+            dest = node_id(args["to"], broadcast=False)
+            u_msg = mesh_pb2.User()
+            own_user = ((self.iface.nodesByNum or {}).get(self.iface.myInfo.my_node_num) or {}).get("user", {})
+            u_msg.id = own_user.get("id", node_id(self.iface.myInfo.my_node_num, broadcast=False))
+            u_msg.long_name = own_user.get("longName", "DD Rook Radio")
+            u_msg.short_name = own_user.get("shortName", "ROOK")
+            pkt = self.iface.sendData(
+                u_msg,
+                destinationId=dest,
+                portNum=portnums_pb2.PortNum.NODEINFO_APP,
+                wantResponse=True,
+                wantAck=False,
+                hopLimit=int(args.get("hops", 7)),
+            )
+            return {"packet_id": pkt.id, "to": dest}
+        if operation == "remote_set_hops":
+            from meshtastic.protobuf import admin_pb2
+            import base64
+            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+            hops = int(args.get("hops", 7))
+            num = int(dest[1:], 16)
+            rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
+            raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
+            pub_b64 = raw_user.get("publicKey") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
+            pub_bytes = base64.b64decode(pub_b64)
+            p_req = admin_pb2.AdminMessage()
+            p_req.get_config_request = admin_pb2.AdminMessage.ConfigType.LORA_CONFIG
+            self.iface.sendData(
+                p_req,
+                destinationId=dest,
+                portNum=portnums_pb2.PortNum.ADMIN_APP,
+                wantAck=True,
+                wantResponse=True,
+                channelIndex=0,
+                pkiEncrypted=True,
+                publicKey=pub_bytes,
+            )
+            time.sleep(4.0)
+            pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
+            if rnode.localConfig.HasField("lora"):
+                rnode.localConfig.lora.hop_limit = hops
+                for fn in (
+                    lambda m: setattr(m, "begin_edit_settings", True),
+                    lambda m: m.set_config.lora.CopyFrom(rnode.localConfig.lora),
+                    lambda m: setattr(m, "commit_edit_settings", True),
+                ):
+                    m = admin_pb2.AdminMessage()
+                    fn(m)
+                    if pk:
+                        m.session_passkey = pk
+                    self.iface.sendData(
+                        m,
+                        destinationId=dest,
+                        portNum=portnums_pb2.PortNum.ADMIN_APP,
+                        wantAck=True,
+                        wantResponse=False,
+                        channelIndex=0,
+                        pkiEncrypted=True,
+                        publicKey=pub_bytes,
+                    )
+                    time.sleep(0.8)
+                return {"updated": True, "hops": hops}
+            return {"updated": False}
         if operation == "remote_favorite":
             dest = node_id(args["node"], broadcast=False)
             target_fav = node_id(args["target"], broadcast=False)
