@@ -15,6 +15,7 @@ from pathlib import Path
 from meshdeck.coverage import coverage_report
 from meshdeck.diagnostics import DiagnosticsStore
 from meshdeck.intelligence import intelligence_report
+from meshdeck.links import LinkStore, best_paths
 from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import ObservationStore
 from meshdeck.diagnostics import classify_rf_evidence
@@ -32,7 +33,7 @@ from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
 
 
-class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore):
+class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore):
     def __init__(self, path):
         self.lock = threading.RLock()
         self.db = sqlite3.connect(
@@ -260,6 +261,16 @@ class ObservatoryData:
                 self.analysis_cache.clear()
             self.analysis_cache[key] = value
             return value
+
+    def links(self, days=7, destination=None):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {"scope": None, "links": [], "backbone": [], "critical_nodes": [], "inbound_relays": []}
+        report = self.history.links_report(scope, window_days=days)
+        if destination:
+            report["best_paths"] = best_paths(state.get("history", []), destination, window_days=days)
+        return report
 
     def close(self):
         self.history.close()

@@ -12,6 +12,8 @@ from pathlib import Path
 from platformdirs import user_data_path
 
 from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
+from meshdeck.links import SCHEMA as LINKS_SCHEMA
+from meshdeck.links import LinkStore
 from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
 from meshdeck.monitoring_storage import SCHEMA as MONITOR_SCHEMA
 from meshdeck.monitoring_storage import MonitoringStore
@@ -36,7 +38,7 @@ def private_create(path: Path, content: str) -> None:
         stream.write(content)
 
 
-class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore):
+class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
         path = self.root / "history.sqlite3"
@@ -76,6 +78,7 @@ class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore
         self.db.executescript(SWEEP_SCHEMA)
         self.db.executescript(MONITOR_SCHEMA)
         self.db.executescript(COLLECTION_SCHEMA)
+        self.db.executescript(LINKS_SCHEMA)
         self.db.execute(
             "INSERT OR IGNORE INTO station_receipts "
             "SELECT scope,ident,scope,NULL,observed FROM network_observations"

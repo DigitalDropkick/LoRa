@@ -134,6 +134,8 @@ def safe_event(event):
         "via_mqtt",
         "hop_start",
         "hop_limit",
+        "relay_node",
+        "next_hop",
         "error",
         "simulated",
         "diagnostic_id",
@@ -145,6 +147,10 @@ def safe_event(event):
         for k in keys
         if k in event and (event[k] is None or type(event[k]) in (str, int, float, bool))
     }
+    for byte_key in ("relay_node", "next_hop"):
+        if byte_key in result:
+            val = result[byte_key]
+            result[byte_key] = val if (type(val) is int and 0 < val <= 0xFF) else None
     # Do not persist arbitrary error strings / malformed strings in route arrays.
     if "error" in result:
         from meshtastic.protobuf import mesh_pb2

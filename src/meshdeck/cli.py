@@ -82,6 +82,13 @@ def parser() -> argparse.ArgumentParser:
     diagnostics.add_argument("--to")
     diagnostics.add_argument("--label")
     diagnostics.add_argument("--evidence", action="store_true")
+    links_p = sub.add_parser("links", help="Read observed radio links and backbone graph without radio traffic")
+    links_p.add_argument("--scope", required=True)
+    links_p.add_argument("--days", type=float, default=7.0)
+    path_p = sub.add_parser("path", help="Read best observed traceroute paths to a node without radio traffic")
+    path_p.add_argument("to")
+    path_p.add_argument("--scope", required=True)
+    path_p.add_argument("--days", type=float, default=7.0)
     sweep = sub.add_parser("sweep", help="Traceroute all discovered nodes from closest to farthest")
     sweep.add_argument(
         "--interval", type=float, default=60.0, help="Seconds between sends (minimum 60)"
@@ -280,6 +287,17 @@ def execute(args, store, output=emit) -> int:
             rows = [r for r in rows if r["label"] == args.label]
         out({"requests": rows, "evidence": store.diagnostic_unmatched(args.scope)}
             if args.evidence else rows)
+        return 0
+    if command == "links":
+        store.backfill_links(args.scope)
+        out(store.links_report(args.scope, window_days=args.days))
+        return 0
+    if command == "path":
+        from meshdeck.links import best_paths
+
+        dest = node_id(args.to, broadcast=False)
+        hist = store.diagnostic_history(args.scope, limit=5000)
+        out(best_paths(hist, dest, window_days=args.days))
         return 0
     if command == "traceroute":
         from meshdeck.diagnostics import timeout_value

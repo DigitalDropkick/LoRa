@@ -48,6 +48,16 @@ def packet_event(packet: dict) -> dict:
         "pki_encrypted": packet.get("pkiEncrypted") is True,
         "request_id": decoded.get("requestId"),
         "reply_id": decoded.get("replyId"),
+        "relay_node": (
+            packet.get("relayNode")
+            if type(packet.get("relayNode")) is int and 0 < packet.get("relayNode") <= 0xFF
+            else None
+        ),
+        "next_hop": (
+            packet.get("nextHop")
+            if type(packet.get("nextHop")) is int and 0 < packet.get("nextHop") <= 0xFF
+            else None
+        ),
     }
     if port in {"TEXT_MESSAGE_APP", "TEXT_MESSAGE_COMPRESSED_APP", 1}:
         text = decoded.get("text")

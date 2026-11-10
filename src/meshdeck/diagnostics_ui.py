@@ -631,6 +631,21 @@ class DiagnosticsPane(VerticalScroll):
                 f"min-forward SNR median {number(c['median_min_forward_snr'], 'dB')} · "
                 f"links {number(c['median_forward_links'])}/{number(c['median_return_links'])}"
             )
+        if hasattr(store, "links_report"):
+            lrep = store.links_report(session.scope)
+            lines.append("")
+            lines.append(
+                f"OBSERVED LINKS (7d) · {len(lrep['links'])} pairs · "
+                f"{len(lrep['backbone'])} backbone (≥3 occasions) · "
+                f"{len(lrep['critical_nodes'])} critical bridge node(s)"
+            )
+            for lk in lrep["links"][:10]:
+                na = names.get(lk["node_a"], lk["node_a"])
+                nb = names.get(lk["node_b"], lk["node_b"])
+                lines.append(
+                    f"  {na} ↔ {nb} · {lk['directionality']} · {lk['occasion_count']} occ · "
+                    f"median {number(lk['median_snr_db'], 'dB')} · {','.join(lk['sources'])}"
+                )
         self.query_one("#diag-compare", Static).update(Text("\n".join(lines)))
         if not selected:
             self.query_one("#diag-detail", Static).update("No recorded tests for this selection.")

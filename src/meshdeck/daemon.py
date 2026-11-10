@@ -7,10 +7,16 @@ import datetime
 import json
 import math
 import os
+import logging
 import socket
 import subprocess
 import threading
 import time
+
+logger = logging.getLogger(__name__)
+RESPONDER_SENDER_COOLDOWN = 60.0
+RESPONDER_PUBLIC_FLOOR = 10.0
+FOLLOWUP_COOLDOWN = 6 * 3600.0
 from pathlib import Path
 from platformdirs import user_state_path
 
@@ -78,6 +84,11 @@ class RadioDaemon:
 
         self.monitor = MonitorEngine(store)
         self.monitor_error = False
+        self._responder_lock = threading.Lock()
+        self._sender_cooldowns: dict[str, float] = {}
+        self._last_public_reply: float = 0.0
+        self._own_sent_packet_ids: set[int] = set()
+        self._followup_cooldowns: dict[str, float] = {}
         self.shell_bridge = create_bridge(
             self._send_shell_reply, on_event=self.fanout.broadcast,
             snapshot_provider=self._shell_snapshot,
@@ -136,73 +147,175 @@ class RadioDaemon:
 
     def _handle_ping(self, event: dict):
         try:
+            from meshdeck.diagnostics import classify_rf_evidence, finite, transport
+            from meshdeck.links import direct_neighbors_7d, resolve_relay
+            from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
+
             sender = event.get("sender")
             target = event.get("target", "^all")
             channel = int(event.get("channel", 0))
             packet_id = event.get("packet_id")
+            reply_id = event.get("reply_id")
             snr = event.get("snr")
             rssi = event.get("rssi")
+            text = (event.get("text") or "").strip()
+            now = float(event.get("observed_at") or time.time())
+
+            snap = self.session.snapshot or {}
+            local_id = snap.get("local_id")
+            scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+            if not sender or sender == local_id:
+                return
+            # Loop guard: never reply to a reply to our own packet or text starting with PONG or Copy
+            if reply_id is not None and reply_id in self._own_sent_packet_ids:
+                return
+            if text.lstrip().lower().startswith(("pong", "copy ")):
+                return
 
             with self.session_lock:
-                self._ensure_connected()
-                with contextlib.suppress(Exception):
-                    self.session.call("snapshot")
-                snap = self.session.snapshot or {}
-
-            local_id = snap.get("local_id")
-            if sender == local_id:
-                return
+                if hasattr(self, "_ensure_connected") and not self.session.connected:
+                    self._ensure_connected()
+                snap = self.session.snapshot or snap
 
             nodes = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
             base_node = nodes.get(local_id, {})
             sender_node = nodes.get(sender, {})
 
-            h_start = event.get("hop_start")
-            h_limit = event.get("hop_limit")
-            if isinstance(h_start, int) and isinstance(h_limit, int) and 0 <= h_limit <= h_start <= 7:
-                hops = h_start - h_limit
-            else:
-                hops = sender_node.get("hops")
-            if snr is None:
-                snr = sender_node.get("snr")
+            # Resolve relay_node byte against 7-day 0-hop direct neighbors
+            recent_obs = self.store.observation_history(scope, limit=1000) if hasattr(self.store, "observation_history") else []
+            diag_obs = self.store.diagnostic_observations(scope) if hasattr(self.store, "diagnostic_observations") else {}
+            direct_set = direct_neighbors_7d(recent_obs, diag_obs, now=now)
+            relay_res = resolve_relay(event.get("relay_node"), list(nodes.values()), direct_set)
 
-            if hops in (0, None):
-                hop_str = "Direct (0 hops)"
-            elif hops == 1 and isinstance(rssi, (int, float)) and rssi >= -55:
-                hop_str = "1 hop (via Solar M6)"
+            rf = classify_rf_evidence(event)
+            tr_str = transport(event)
+            h_start = rf["hop_start"]
+            h_limit = rf["hop_limit"]
+            hops = rf["hops_traversed"]
+
+            if rf["mqtt_assisted"]:
+                arr_str = "MQTT only, not heard over radio"
+            elif rf["direct_rf"]:
+                arr_str = "RF direct"
+            elif rf["relayed_rf"]:
+                via_str = ""
+                if relay_res.get("status") == "resolved" and relay_res.get("node"):
+                    r_id = relay_res["node"]
+                    r_name = (nodes.get(r_id) or {}).get("short_name") or (nodes.get(r_id) or {}).get("name") or r_id
+                    via_str = f" (via {r_name})"
+                arr_str = f"RF, {hops} hop{'s' if hops != 1 else ''}{via_str}"
             else:
-                hop_str = f"{hops} hop{'s' if hops != 1 else ''}"
-            sig_parts = [hop_str]
-            if snr is not None:
-                sig_parts.append(f"SNR {snr:+.1f}dB" if isinstance(snr, (int, float)) else f"SNR {snr}dB")
-            if rssi is not None:
-                sig_parts.append(f"RSSI {rssi}dBm")
+                arr_str = "hops unknown"
+
+            sig_parts = [arr_str]
+            if not rf["mqtt_assisted"]:
+                if finite(snr):
+                    sig_parts.append(f"SNR {snr:+.1f}dB")
+                if finite(rssi):
+                    sig_parts.append(f"RSSI {int(rssi)}dBm")
 
             dist_str = "GPS pending"
             base_coords = _extract_lat_lon(base_node.get("position"))
-            sender_coords = _extract_lat_lon(sender_node.get("position"))
+            sender_pos = sender_node.get("position") if isinstance(sender_node.get("position"), dict) else {}
+            sender_coords = _extract_lat_lon(sender_pos)
+            pos_time = sender_pos.get("time") or sender_pos.get("timestamp")
+            pos_age = (now - float(pos_time)) if (finite(pos_time) and float(pos_time) > 0) else None
             if base_coords and sender_coords:
                 dist_str = _distance_and_bearing(base_coords[0], base_coords[1], sender_coords[0], sender_coords[1])
 
-            now_str = datetime.datetime.now().strftime("%H:%M:%S")
-            raw_text = (event.get("text") or "").strip().lower()
+            # Check pacing & airtime holds
+            local_metrics = (base_node.get("metrics") or {})
+            ch_util = local_metrics.get("channelUtilization")
+            tx_util = local_metrics.get("airUtilTx")
+            airtime_busy = (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (finite(tx_util) and tx_util >= TX_HOLD)
+
+            outcome = "replied"
+            with self._responder_lock:
+                last_sender = self._sender_cooldowns.get(sender, -1e9)
+                if airtime_busy:
+                    outcome = "held: airtime"
+                elif (now - last_sender) < RESPONDER_SENDER_COOLDOWN:
+                    outcome = "held: sender_cooldown"
+                elif target == "^all" and (now - self._last_public_reply) < RESPONDER_PUBLIC_FLOOR:
+                    outcome = "held: public_floor"
+                else:
+                    self._sender_cooldowns[sender] = now
+                    if target == "^all":
+                        self._last_public_reply = now
+
+            # Record tester report (never stores message text)
+            pos_record = {"latitude": sender_coords[0], "longitude": sender_coords[1]} if sender_coords else {}
+            if hasattr(self.store, "record_tester_report"):
+                self.store.record_tester_report(
+                    scope,
+                    sender=sender,
+                    observed=now,
+                    channel=channel,
+                    transport_str=tr_str,
+                    hop_start=h_start,
+                    hop_limit=h_limit,
+                    snr=snr if finite(snr) else None,
+                    rssi=rssi if finite(rssi) else None,
+                    relay_evidence=relay_res,
+                    position=pos_record,
+                    position_age=pos_age,
+                    outcome=outcome,
+                    ident=event.get("event_id"),
+                )
+
+            if outcome != "replied":
+                return
+
+            now_str = datetime.datetime.fromtimestamp(now).strftime("%H:%M:%S")
+            raw_lower = text.lower()
             sender_name = sender_node.get("name") or sender
-            if raw_text.startswith("ping"):
+            if raw_lower.startswith("ping"):
                 pong_text = f"PONG! {dist_str} | {' · '.join(sig_parts)} | {now_str}"
             else:
-                pong_text = f"Copy {sender_name}! Heard at DD Rook Radio (Georgetown) · {dist_str} | {' · '.join(sig_parts)} | {now_str} 📡"
+                pong_text = f"Copy {sender_name}! {dist_str} | {' · '.join(sig_parts)} | {now_str}"
+
+            # Enforce < 200 UTF-8 bytes
+            encoded = pong_text.encode("utf-8")
+            if len(encoded) >= 200:
+                pong_text = encoded[:199].decode("utf-8", errors="ignore").rstrip()
 
             reply_to = sender if target != "^all" else "^all"
             with self.session_lock:
-                self.session.call(
+                sent_ev = self.session.call(
                     "send",
-                    text=pong_text[:220],
+                    text=pong_text,
                     to=reply_to,
                     channel=channel,
                     reply_id=packet_id,
                 )
-        except Exception:
-            pass
+                if isinstance(sent_ev, dict) and isinstance(sent_ev.get("packet_id"), int):
+                    self._own_sent_packet_ids.add(sent_ev["packet_id"])
+
+            # Follow-up with one traceroute if arrived over RF and no traceroute in last 6 hours
+            if rf["rf_reception"] and not rf["mqtt_assisted"]:
+                hist = self.store.diagnostic_history(scope, now=now, limit=200)
+                recent_trace = any(
+                    r.get("destination") == sender and (now - (r.get("requested") or 0)) < FOLLOWUP_COOLDOWN
+                    for r in hist
+                )
+                with self._responder_lock:
+                    last_fu = self._followup_cooldowns.get(sender, -1e9)
+                    if not recent_trace and (now - last_fu) >= FOLLOWUP_COOLDOWN:
+                        try:
+                            self.store.reserve_trace(scope, now=now)
+                            self._followup_cooldowns[sender] = now
+                            with self.session_lock:
+                                self.session.call(
+                                    "traceroute",
+                                    to=sender,
+                                    channel=channel,
+                                    hops=3,
+                                    label="Tester follow-up",
+                                )
+                        except Exception as tr_exc:
+                            logger.warning("Responder follow-up trace deferred (%s)", type(tr_exc).__name__)
+        except Exception as exc:
+            logger.warning("Responder handling error (%s)", type(exc).__name__)
 
     def _handle_ai_dm(self, event: dict):
         try:

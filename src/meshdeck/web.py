@@ -100,6 +100,10 @@ def create_app(data, access, maps_dir: Path | None = None):
             raise HTTPException(422, "Choose 1, 7, 30 or 90 days")
         return data.analysis(days)
 
+    @app.get("/api/links")
+    def links(days: int = Query(7, ge=1, le=90), destination: str | None = Query(None, max_length=32)):
+        return data.links(days, destination=destination)
+
     @app.get("/api/intelligence/export.{format}")
     def intelligence_export(
         format: Literal["json", "csv"],
