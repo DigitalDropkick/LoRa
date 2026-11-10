@@ -30,6 +30,21 @@
    const hullPts=coverage.rf_hull.map(point);
    L.polygon(hullPts,{color:'#3b82f6',weight:2,dashArray:'6 4',fillColor:'#3b82f6',fillOpacity:0.08,interactive:false}).addTo(hullLayer);
   }
+  // 1b. Draw Live DD Mobile 1 Route & Ping Breadcrumb Trail (Georgetown -> Mount Sterling / Louisville)
+  if(coverage?.mobile_trail?.length){
+   const trailPts=coverage.mobile_trail.map(point);
+   if(trailPts.length>=2){
+    L.polyline(trailPts,{color:'#0b151e',weight:6,opacity:0.7,interactive:false}).addTo(passiveLayer);
+    L.polyline(trailPts,{color:'#f43f5e',weight:3.5,opacity:0.95}).addTo(passiveLayer);
+   }
+   coverage.mobile_trail.forEach((pt,idx)=>{
+    const p=point(pt);bounds.push(p);
+    const ptCol=pt.rf_class==='direct_rf'?'#ffcf69':pt.rf_class==='relayed_rf'?'#4ade80':pt.rf_class==='mqtt_assisted'?'#c29df2':'#f43f5e';
+    const wp=L.circleMarker(p,{radius:pt.is_ping?7:5,color:'#ffffff',fillColor:ptCol,fillOpacity:0.95,weight:pt.is_ping?2.5:1.5}).addTo(nodes);
+    const hopLabel=pt.rf_class==='direct_rf'?'Direct 0-Hop RF':pt.rf_class==='relayed_rf'?`Relayed RF (${pt.hops} hop${pt.hops===1?'':'s'})`:pt.rf_class==='mqtt_assisted'?'Tailscale MQTT Bridge':'LoRa RF';
+    wp.bindTooltip(`${pt.is_ping?'📡 PING ':'🚗 GPS '}#${idx+1} · ${stamp(pt.observed)} · ${hopLabel} · SNR ${num(pt.snr_db,' dB')}`);
+   });
+  }
   // 2. Draw Passive RF Spiderweb Links (Direct / 1-Hop Cyan, Multi-Hop Dashed Amber)
   if(filter!=='mqtt'&&filter!=='field'){
    for(const pl of coverage?.passive_links||[]){

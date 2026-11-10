@@ -235,9 +235,41 @@ def coverage_report(store, snapshot, now, label=None):
                     "No repeater location or coverage prediction is established.",
                 )
             )
+    # Extract chronological mobile GPS route trail for DD Mobile 1 (!bd63d91c)
+    mobile_trail = []
+    seen_pts = set()
+    for row in sorted(positions.get("!bd63d91c", []), key=lambda r: r["observed"]):
+        if now - row["observed"] > 7 * 86400:
+            continue
+        pos = row["measurements"].get("position") or {}
+        lat, lon = pos.get("latitude"), pos.get("longitude")
+        if not (finite(lat) and finite(lon)):
+            continue
+        ev = row.get("evidence") or {}
+        rf = classify_rf_evidence(ev)
+        key = (round(lat, 5), round(lon, 5), int(row["observed"] // 15))
+        if key in seen_pts:
+            continue
+        seen_pts.add(key)
+        mobile_trail.append(
+            {
+                "latitude": lat,
+                "longitude": lon,
+                "altitude": pos.get("altitude"),
+                "observed": row["observed"],
+                "snr_db": row["measurements"].get("snr") if finite(row["measurements"].get("snr")) else ev.get("snr"),
+                "rssi_dbm": row["measurements"].get("rssi") if finite(row["measurements"].get("rssi")) else ev.get("rssi"),
+                "rf_class": rf["rf_class"],
+                "hops": rf["hops_traversed"],
+                "transport": transport(ev),
+                "is_ping": str(row.get("ident", "")).startswith("ping-pos-"),
+            }
+        )
+
     return dict(
         links=links,
         passive_links=passive_links,
+        mobile_trail=mobile_trail[-250:],
         rf_hull=_convex_hull(rf_hull_points),
         actual_vs_predicted=actual_vs_predicted_coverage(
             snapshot.get("nodes", []), history, diag_obs
