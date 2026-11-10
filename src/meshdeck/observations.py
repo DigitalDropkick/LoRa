@@ -84,14 +84,28 @@ class ObservationStore:
         observed = event.get("observed_at")
         if not finite(observed):
             observed = ingested
+        from meshdeck.links import direct_neighbors_7d, resolve_relay
+
         values, measured = observation_values(event)
         evidence = safe_event(event)
         evidence.pop("data", None)
+        # Resolve relay_node byte strictly against 7-day 0-hop direct neighbors
+        recent_obs = [
+            {"node": r[0], "observed": r[1], "evidence": json.loads(r[2])}
+            for r in self.db.execute(
+                "SELECT node, observed, evidence FROM network_observations WHERE scope=? AND observed>=?",
+                (scope, observed - 7 * 86400),
+            ).fetchall()
+        ]
+        direct_set = direct_neighbors_7d(recent_obs, now=observed)
+        relay_res = resolve_relay(evidence.get("relay_node"), direct_set, direct_set)
+        evidence["relay_resolution"] = relay_res
+        ev_ident = event.get("event_id") or uuid.uuid4().hex
         self.db.execute(
             "INSERT OR IGNORE INTO network_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 scope,
-                event.get("event_id") or uuid.uuid4().hex,
+                ev_ident,
                 event["sender"],
                 event["kind"],
                 observed,
@@ -101,67 +115,9 @@ class ObservationStore:
                 json.dumps(evidence),
             ),
         )
-        # If a relay/router node (like DDropkick Solar !b4cb0e30) reports its 0-hop neighbors
-        # via NEIGHBORINFO_APP, ingest each reported neighbor into node_archive & observations
-        # so 0-hop edge nodes heard by the Swiffer mast are captured even if they didn't reach the window directly.
-        if event.get("kind") == "neighborinfo" and isinstance(values.get("neighbors"), list):
-            via_router = event["sender"]
-            for nb in values["neighbors"]:
-                nb_id = nb.get("node_id")
-                if not isinstance(nb_id, str) or not nb_id.startswith("!"):
-                    continue
-                nb_snr = nb.get("snr")
-                nb_vals = {"reported_by": via_router, "zero_hop_to_router": True}
-                if finite(nb_snr):
-                    nb_vals["snr"] = nb_snr
-                nb_ev = {
-                    "kind": "neighborinfo_edge",
-                    "sender": nb_id,
-                    "via_router": via_router,
-                    "snr": nb_snr,
-                    "observed_at": observed,
-                    "transport": "TRANSPORT_LORA",
-                    "hop_start": 1,
-                    "hop_limit": 0,
-                }
-                self.db.execute(
-                    "INSERT OR IGNORE INTO network_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        scope,
-                        uuid.uuid4().hex,
-                        nb_id,
-                        "neighborinfo",
-                        observed,
-                        ingested,
-                        measured,
-                        json.dumps(nb_vals),
-                        json.dumps(nb_ev),
-                    ),
-                )
-                row = self.db.execute(
-                    "SELECT record FROM node_archive WHERE scope=? AND node=?", (scope, nb_id)
-                ).fetchone()
-                rec = json.loads(row[0]) if row else {
-                    "id": nb_id,
-                    "name": nb_id,
-                    "short_name": nb_id[-4:],
-                    "hardware": "",
-                    "favorite": False,
-                    "ignored": False,
-                    "position": {},
-                    "metrics": {},
-                    "local": False,
-                    "archived": True,
-                }
-                rec["last_heard"] = max(rec.get("last_heard") or 0, int(observed))
-                if finite(nb_snr):
-                    rec["snr"] = nb_snr
-                rec["hops"] = 1
-                self.db.execute(
-                    "INSERT INTO node_archive VALUES (?,?,?,?) ON CONFLICT(scope,node) "
-                    "DO UPDATE SET record=excluded.record, updated=excluded.updated",
-                    (scope, nb_id, json.dumps(rec, default=str), ingested),
-                )
+        if hasattr(self, "record_event_links"):
+            ev_copy = dict(event, event_id=ev_ident, observed_at=observed)
+            self.record_event_links(scope, ev_copy, relay_res)
 
     def observation_history(self, scope, node=None, limit=2000):
         with self.lock:

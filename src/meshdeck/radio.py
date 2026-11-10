@@ -48,6 +48,16 @@ def packet_event(packet: dict) -> dict:
         "pki_encrypted": packet.get("pkiEncrypted") is True,
         "request_id": decoded.get("requestId"),
         "reply_id": decoded.get("replyId"),
+        "relay_node": (
+            packet.get("relayNode")
+            if type(packet.get("relayNode")) is int and 0 < packet.get("relayNode") <= 0xFF
+            else None
+        ),
+        "next_hop": (
+            packet.get("nextHop")
+            if type(packet.get("nextHop")) is int and 0 < packet.get("nextHop") <= 0xFF
+            else None
+        ),
     }
     if port in {"TEXT_MESSAGE_APP", "TEXT_MESSAGE_COMPRESSED_APP", 1}:
         text = decoded.get("text")
@@ -576,19 +586,31 @@ class Radio:
             raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
             pub_b64 = raw_user.get("publicKey") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
             pub_bytes = base64.b64decode(pub_b64)
-            p_req = admin_pb2.AdminMessage()
-            p_req.get_config_request = admin_pb2.AdminMessage.ConfigType.LORA_CONFIG
-            self.iface.sendData(
-                p_req,
-                destinationId=dest,
-                portNum=portnums_pb2.PortNum.ADMIN_APP,
-                wantAck=True,
-                wantResponse=True,
-                channelIndex=0,
-                pkiEncrypted=True,
-                publicKey=pub_bytes,
-            )
-            time.sleep(4.0)
+            def _on_any(packet, interface=None):
+                if packet.get("from") == num and "admin" in (packet.get("decoded") or {}):
+                    try:
+                        rnode.onResponseRequestSettings(packet)
+                    except Exception:
+                        pass
+            pub.subscribe(_on_any, "meshtastic.receive")
+            try:
+                p_req = admin_pb2.AdminMessage()
+                p_req.get_config_request = admin_pb2.AdminMessage.ConfigType.LORA_CONFIG
+                self.iface.sendData(
+                    p_req,
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantAck=True,
+                    wantResponse=True,
+                    channelIndex=0,
+                    pkiEncrypted=True,
+                    publicKey=pub_bytes,
+                )
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline and not rnode.localConfig.HasField("lora"):
+                    time.sleep(0.1)
+            finally:
+                pub.unsubscribe(_on_any, "meshtastic.receive")
             pk = (self.iface._getOrCreateByNum(num) or {}).get("adminSessionPassKey", b"")
             if rnode.localConfig.HasField("lora"):
                 rnode.localConfig.lora.hop_limit = hops
