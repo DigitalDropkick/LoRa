@@ -12,7 +12,6 @@ import socket
 import subprocess
 import threading
 import time
-
 from pathlib import Path
 
 from platformdirs import user_state_path
