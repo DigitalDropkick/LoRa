@@ -562,7 +562,9 @@ class DiagnosticsPane(VerticalScroll):
             success = r["success"]
             path = success["forward"] if success else None
             table.add_row(
-                Text(display(r["id"]) if r["name"] == r["id"] else display(r["name"]) + " " + r["id"]),
+                Text(
+                    display(r["id"]) if r["name"] == r["id"] else display(r["name"]) + " " + r["id"]
+                ),
                 heard_age(time.time() - r["age"]) if r["age"] is not None else "?",
                 r["reception"],
                 state_text(r["state"]),
@@ -652,11 +654,13 @@ class DiagnosticsPane(VerticalScroll):
                 )
         from meshdeck.reach import reach_report
 
-        rrep = reach_report(nodes, history, store.observation_history(session.scope, limit=1000), observations)
+        rrep = reach_report(
+            nodes, history, store.observation_history(session.scope, limit=1000), observations
+        )
         far = (rrep["confirmed_reach"] or {}).get("overall_farthest")
         lines.append("")
         lines.append(
-            f"CONFIRMED REACH & FRONTIER · farthest round trip: "
+            "CONFIRMED REACH & FRONTIER · farthest round trip: "
             + (
                 f"{names.get(far['node'], far['node'])} ({far['distance_km']} km {far['sector']}, {far['repeatability']})"
                 if far

@@ -82,7 +82,7 @@ def call(radio, operation, args):
     if radio.spec.kind != "serial" or iface.metadata.firmware_version != AUDITED_FIRMWARE:
         raise MeshError("Shell bridge needs the audited serial firmware version.")
     if operation == "shell_identity":
-        number = int(args.get("node", "!bd63d91c")[1:], 16)
+        number = int(args["node"][1:], 16)
         user = (iface.nodesByNum.get(number) or {}).get("user", {})
         candidate = user.get("publicKey", "")
         key = base64.b64decode(candidate, validate=True)

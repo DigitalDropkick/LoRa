@@ -356,7 +356,8 @@ class DiagnosticsStore:
         # Do not let local/implicit routing ACKs (which lack hop_start/hop_limit) overwrite real RF hop observations.
         if (
             event.get("sender")
-            and kind in {
+            and kind
+            in {
                 "traceroute",
                 "telemetry",
                 "position",

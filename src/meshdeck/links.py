@@ -58,7 +58,9 @@ def low_byte(node_id_str: str) -> int | None:
         return None
 
 
-def direct_neighbors_7d(observations: list[dict], diag_observations: dict | None = None, now: float | None = None) -> set[str]:
+def direct_neighbors_7d(
+    observations: list[dict], diag_observations: dict | None = None, now: float | None = None
+) -> set[str]:
     """Nodes with a 0-hop LoRa reception in the last 7 days."""
     now = time.time() if now is None else now
     cutoff = now - 7 * 86400
@@ -81,7 +83,9 @@ def direct_neighbors_7d(observations: list[dict], diag_observations: dict | None
     return direct
 
 
-def resolve_relay(byte: int | None, nodes: list[dict] | set[str], direct_neighbors: set[str] | list[str]) -> dict:
+def resolve_relay(
+    byte: int | None, nodes: list[dict] | set[str], direct_neighbors: set[str] | list[str]
+) -> dict:
     """Resolve a 1-byte relayNode/nextHop strictly against 7-day 0-hop direct neighbors."""
     raw = byte if (type(byte) is int and 0 < byte <= 0xFF) else None
     if raw is None:
@@ -135,12 +139,17 @@ def extract_traceroute_links(request_row: dict, response_event: dict) -> list[di
     if not source or not destination:
         return []
     observed = response_event.get("observed_at") or request_row.get("requested") or time.time()
-    ev_id = response_event.get("event_id") or f"trace-{request_row.get('ident') or request_row.get('packet_id')}"
+    ev_id = (
+        response_event.get("event_id")
+        or f"trace-{request_row.get('ident') or request_row.get('packet_id')}"
+    )
     links = []
     fwd_dec = decode_direction(data, "route", "snrTowards", source, destination)
     bck_dec = decode_direction(data, "routeBack", "snrBack", destination, source)
     for dec in (fwd_dec, bck_dec):
-        if any(w.startswith("SNR length") or w.startswith("invalid") for w in dec.get("warnings", [])):
+        if any(
+            w.startswith("SNR length") or w.startswith("invalid") for w in dec.get("warnings", [])
+        ):
             return []
     for route_key, snr_key, a, b in (
         ("route", "snrTowards", source, destination),
@@ -149,14 +158,22 @@ def extract_traceroute_links(request_row: dict, response_event: dict) -> list[di
         decoded = decode_direction(data, route_key, snr_key, a, b)
         if not decoded.get("reported"):
             continue
-        if any(w.startswith("SNR length") or w.startswith("invalid") for w in decoded.get("warnings", [])):
+        if any(
+            w.startswith("SNR length") or w.startswith("invalid")
+            for w in decoded.get("warnings", [])
+        ):
             continue
         path_nodes = decoded.get("nodes") or []
         snrs = decoded.get("snr_db") or []
         if len(snrs) != len(path_nodes) - 1:
             continue
         for idx, (u, v) in enumerate(zip(path_nodes, path_nodes[1:], strict=False)):
-            if not (isinstance(u, str) and u.startswith("!") and isinstance(v, str) and v.startswith("!")):
+            if not (
+                isinstance(u, str)
+                and u.startswith("!")
+                and isinstance(v, str)
+                and v.startswith("!")
+            ):
                 continue
             if u == v:
                 continue
@@ -170,14 +187,18 @@ def extract_traceroute_links(request_row: dict, response_event: dict) -> list[di
                     "to_node": v,
                     "source_kind": "traceroute",
                     "snr": snr_val,
-                    "rssi": response_event.get("rssi") if idx == len(path_nodes) - 2 and route_key == "routeBack" else None,
+                    "rssi": response_event.get("rssi")
+                    if idx == len(path_nodes) - 2 and route_key == "routeBack"
+                    else None,
                     "observed": observed,
                 }
             )
     return links
 
 
-def link_summary(rows: list[dict], *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS) -> list[dict]:
+def link_summary(
+    rows: list[dict], *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS
+) -> list[dict]:
     """Summarize directed and undirected node pairs within the time window."""
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400
@@ -204,7 +225,14 @@ def link_summary(rows: list[dict], *, now: float | None = None, window_days: flo
         d_key = f"{u}->{v}"
         d_info = entry["directions"].setdefault(
             d_key,
-            {"from_node": u, "to_node": v, "count": 0, "snrs": [], "last_seen": 0.0, "sources": set()},
+            {
+                "from_node": u,
+                "to_node": v,
+                "count": 0,
+                "snrs": [],
+                "last_seen": 0.0,
+                "sources": set(),
+            },
         )
         d_info["count"] += 1
         if finite(r.get("snr")):
@@ -252,7 +280,13 @@ def link_summary(rows: list[dict], *, now: float | None = None, window_days: flo
     return result
 
 
-def backbone(rows: list[dict], *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS, min_occasions: int = 3) -> list[dict]:
+def backbone(
+    rows: list[dict],
+    *,
+    now: float | None = None,
+    window_days: float = DEFAULT_WINDOW_DAYS,
+    min_occasions: int = 3,
+) -> list[dict]:
     """Links seen on at least min_occasions separate occasions in the window."""
     return [
         item
@@ -261,7 +295,13 @@ def backbone(rows: list[dict], *, now: float | None = None, window_days: float =
     ]
 
 
-def best_paths(history: list[dict], destination: str, *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS) -> dict:
+def best_paths(
+    history: list[dict],
+    destination: str,
+    *,
+    now: float | None = None,
+    window_days: float = DEFAULT_WINDOW_DAYS,
+) -> dict:
     """Most frequent complete responded non-MQTT forward path to destination, plus alternates."""
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400
@@ -271,7 +311,9 @@ def best_paths(history: list[dict], destination: str, *, now: float | None = Non
     for r in history or []:
         if r.get("destination") != destination or r.get("state") not in SUCCESS:
             continue
-        if r.get("transport") == "MQTT-assisted" or (r.get("rf_evidence") or {}).get("mqtt_assisted"):
+        if r.get("transport") == "MQTT-assisted" or (r.get("rf_evidence") or {}).get(
+            "mqtt_assisted"
+        ):
             continue
         req_t = r.get("requested") or 0
         if req_t < cutoff:
@@ -284,7 +326,9 @@ def best_paths(history: list[dict], destination: str, *, now: float | None = Non
         vals = [v for v in (fwd.get("snr_db") or []) if finite(v)]
         if vals:
             snrs_by_path.setdefault(path_tuple, []).append(min(vals))
-        last_by_path[path_tuple] = max(last_by_path.get(path_tuple, 0.0), float(r.get("response_time") or req_t))
+        last_by_path[path_tuple] = max(
+            last_by_path.get(path_tuple, 0.0), float(r.get("response_time") or req_t)
+        )
 
     ranked = [
         {
@@ -304,7 +348,14 @@ def best_paths(history: list[dict], destination: str, *, now: float | None = Non
     }
 
 
-def critical_nodes(rows: list[dict], station_id: str, *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS, min_occasions: int = 3) -> list[dict]:
+def critical_nodes(
+    rows: list[dict],
+    station_id: str,
+    *,
+    now: float | None = None,
+    window_days: float = DEFAULT_WINDOW_DAYS,
+    min_occasions: int = 3,
+) -> list[dict]:
     """Nodes whose removal disconnects other nodes from station_id in the backbone graph."""
     bb = backbone(rows, now=now, window_days=window_days, min_occasions=min_occasions)
     adj = {}
@@ -345,7 +396,9 @@ def critical_nodes(rows: list[dict], station_id: str, *, now: float | None = Non
     return out
 
 
-def inbound_relays(observations: list[dict], *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS) -> list[dict]:
+def inbound_relays(
+    observations: list[dict], *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS
+) -> list[dict]:
     """Share of received packets per resolved first-hop relay."""
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400
@@ -446,7 +499,12 @@ class LinkStore:
         rssi: float | None = None,
         observed: float | None = None,
     ) -> None:
-        if not (isinstance(from_node, str) and from_node.startswith("!") and isinstance(to_node, str) and to_node.startswith("!")):
+        if not (
+            isinstance(from_node, str)
+            and from_node.startswith("!")
+            and isinstance(to_node, str)
+            and to_node.startswith("!")
+        ):
             return
         if from_node == to_node:
             return
@@ -466,8 +524,14 @@ class LinkStore:
                 ),
             )
 
-    def record_event_links(self, scope: str, event: dict, relay_resolution: dict | None = None) -> None:
-        if event.get("direction") == "out" or transport(event) == "MQTT-assisted" or event.get("via_mqtt") is True:
+    def record_event_links(
+        self, scope: str, event: dict, relay_resolution: dict | None = None
+    ) -> None:
+        if (
+            event.get("direction") == "out"
+            or transport(event) == "MQTT-assisted"
+            or event.get("via_mqtt") is True
+        ):
             return
         observed = event.get("observed_at") or time.time()
         ev_id = event.get("event_id") or f"ev-{int(observed * 1000)}"
@@ -511,7 +575,11 @@ class LinkStore:
         # 3. Resolved first-hop relay link to this station
         rf = classify_rf_evidence(event)
         if local_id and rf["rf_reception"] and not rf["mqtt_assisted"]:
-            if rf["rf_class"] == "direct_rf" and event.get("sender") and event.get("sender") != local_id:
+            if (
+                rf["rf_class"] == "direct_rf"
+                and event.get("sender")
+                and event.get("sender") != local_id
+            ):
                 self.record_link(
                     scope,
                     event_id=f"{ev_id}:direct",
@@ -541,11 +609,14 @@ class LinkStore:
     def backfill_links(self, scope: str) -> int:
         """Idempotently backfill mesh_links from historical traceroutes and neighborinfo rows."""
         with self.lock:
-            before = self.db.execute("SELECT count(*) FROM mesh_links WHERE scope=?", (scope,)).fetchone()[0]
+            before = self.db.execute(
+                "SELECT count(*) FROM mesh_links WHERE scope=?", (scope,)
+            ).fetchone()[0]
             reqs = {
                 r["packet_id"]: dict(r)
                 for r in self.db.execute(
-                    "SELECT * FROM diagnostic_requests WHERE scope=? AND packet_id IS NOT NULL", (scope,)
+                    "SELECT * FROM diagnostic_requests WHERE scope=? AND packet_id IS NOT NULL",
+                    (scope,),
                 ).fetchall()
             }
             ev_rows = self.db.execute(
@@ -607,7 +678,9 @@ class LinkStore:
                 )
 
         with self.lock:
-            after = self.db.execute("SELECT count(*) FROM mesh_links WHERE scope=?", (scope,)).fetchone()[0]
+            after = self.db.execute(
+                "SELECT count(*) FROM mesh_links WHERE scope=?", (scope,)
+            ).fetchone()[0]
         return after - before
 
     def link_rows(self, scope: str, *, since: float = 0, limit: int = 20000) -> list[dict]:
@@ -622,11 +695,17 @@ class LinkStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def links_report(self, scope: str, *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS) -> dict:
+    def links_report(
+        self, scope: str, *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS
+    ) -> dict:
         now = time.time() if now is None else now
         since = now - window_days * 86400
         rows = self.link_rows(scope, since=since)
-        obs = self.observation_history(scope, limit=5000) if hasattr(self, "observation_history") else []
+        obs = (
+            self.observation_history(scope, limit=5000)
+            if hasattr(self, "observation_history")
+            else []
+        )
         local_id = scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else scope
         return {
             "scope": scope,

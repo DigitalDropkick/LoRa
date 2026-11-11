@@ -95,7 +95,8 @@ def run_sweep(argv=None):
     )
     parser.add_argument("--interval", type=float, default=60)
     parser.add_argument("--timeout", type=float, default=60)
-    parser.add_argument("--hops", type=int, default=7)
+    parser.add_argument("--hops", type=int, default=None)
+    parser.add_argument("--escalate", action="store_true")
     parser.add_argument("--channel", type=int, default=0)
     parser.add_argument("--label", default="Sweep (closest-out)")
     parser.add_argument("--max-age-minutes", type=float)
@@ -120,6 +121,7 @@ def run_sweep(argv=None):
                 max_age_minutes=args.max_age_minutes,
                 limit=args.limit,
                 frontier=args.frontier,
+                escalate=args.escalate,
                 targets=args.target,
             )
             print(json.dumps(result, indent=2, ensure_ascii=False))

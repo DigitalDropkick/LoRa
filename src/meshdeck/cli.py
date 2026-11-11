@@ -38,7 +38,9 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
     sub.add_parser("ui", help="Open the interactive terminal client (default)")
     daemon_p = sub.add_parser("daemon", help="Run 24/7 radio background service with IPC socket")
-    daemon_p.add_argument("--listen", dest="listen_socket", type=Path, help="Custom socket path to listen on")
+    daemon_p.add_argument(
+        "--listen", dest="listen_socket", type=Path, help="Custom socket path to listen on"
+    )
     sub.add_parser("devices", help="List USB serial ports without opening them")
     scripts = sub.add_parser(
         "scripts", help="Manage local scripts for authenticated radio commands"
@@ -82,21 +84,35 @@ def parser() -> argparse.ArgumentParser:
     diagnostics.add_argument("--to")
     diagnostics.add_argument("--label")
     diagnostics.add_argument("--evidence", action="store_true")
-    links_p = sub.add_parser("links", help="Read observed radio links and backbone graph without radio traffic")
+    links_p = sub.add_parser(
+        "links", help="Read observed radio links and backbone graph without radio traffic"
+    )
     links_p.add_argument("--scope", required=True)
     links_p.add_argument("--days", type=float, default=7.0)
-    path_p = sub.add_parser("path", help="Read best observed traceroute paths to a node without radio traffic")
+    path_p = sub.add_parser(
+        "path", help="Read best observed traceroute paths to a node without radio traffic"
+    )
     path_p.add_argument("to")
     path_p.add_argument("--scope", required=True)
     path_p.add_argument("--days", type=float, default=7.0)
-    reach_p = sub.add_parser("reach", help="Read confirmed round-trip reach by sector, hops, and lopsided paths")
+    reach_p = sub.add_parser(
+        "reach", help="Read confirmed round-trip reach by sector, hops, and lopsided paths"
+    )
     reach_p.add_argument("--scope", required=True)
-    frontier_p = sub.add_parser("frontier", help="Read frontier nodes heard over LoRa with no responded test")
+    frontier_p = sub.add_parser(
+        "frontier", help="Read frontier nodes heard over LoRa with no responded test"
+    )
     frontier_p.add_argument("--scope", required=True)
-    probe_p = sub.add_parser("probe", help="Enroll or send a measured DM delivery test to an enrolled node")
+    probe_p = sub.add_parser(
+        "probe", help="Enroll or send a measured DM delivery test to an enrolled node"
+    )
     probe_p.add_argument("to", nargs="?")
     probe_p.add_argument("--enroll", metavar="NODE", help="Enroll a node for delivery probes")
-    probe_p.add_argument("--summary", action="store_true", help="Read local delivery test summary without transmitting")
+    probe_p.add_argument(
+        "--summary",
+        action="store_true",
+        help="Read local delivery test summary without transmitting",
+    )
     probe_p.add_argument("--scope", help="Radio scope for local-only --enroll / --summary")
     probe_p.add_argument("--label", default="")
     probe_p.add_argument("--hops", type=int, default=3)
@@ -107,7 +123,8 @@ def parser() -> argparse.ArgumentParser:
         "--interval", type=float, default=60.0, help="Seconds between sends (minimum 60)"
     )
     sweep.add_argument(
-        "--action", choices=["start", "preview", "status", "pause", "resume", "cancel"],
+        "--action",
+        choices=["start", "preview", "status", "pause", "resume", "cancel"],
         default="start",
     )
     sweep.add_argument("--target", action="append", help="Select explicit node IDs (repeatable)")
@@ -121,10 +138,53 @@ def parser() -> argparse.ArgumentParser:
         "--max-age-minutes", type=float, default=None, help="Only nodes heard within N minutes"
     )
     sweep.add_argument("--limit", type=int, default=None, help="Max number of nodes to trace")
-    sweep.add_argument("--frontier", type=int, default=None, help="Preview top N frontier nodes not tested in 24h")
+    sweep.add_argument(
+        "--frontier", type=int, default=None, help="Preview top N frontier nodes not tested in 24h"
+    )
+    sweep.add_argument(
+        "--escalate",
+        action="store_true",
+        help="Preview non-responders from last sweep at hop limit 5",
+    )
     sweep.add_argument(
         "--dry-run", action="store_true", help="Preview ordered node list without transmitting"
     )
+    survey_p = sub.add_parser(
+        "survey",
+        help="Manage GPS drive-test survey nodes and labeled windows without radio traffic",
+    )
+    survey_p.add_argument("--scope", help="Radio scope")
+    survey_p.add_argument("--enroll", metavar="NODE", help="Enroll a GPS node as a survey node")
+    survey_p.add_argument("--start", metavar="LABEL", help="Start a labeled survey window")
+    survey_p.add_argument("--finish", action="store_true", help="Finish an open survey window")
+    survey_p.add_argument("--ident", help="Survey window identifier")
+    survey_p.add_argument("--label", default="", help="Survey label filter")
+    survey_p.add_argument("--node", help="Filter breadcrumbs to one enrolled survey node")
+    survey_p.add_argument("--precise", action="store_true", help="Include exact coordinates")
+    los_p = sub.add_parser(
+        "los", help="Offline terrain line-of-sight check between two node IDs or LAT,LON points"
+    )
+    los_p.add_argument("point_a", help="Node ID (!12345678) or LAT,LON")
+    los_p.add_argument("point_b", help="Node ID (!12345678) or LAT,LON")
+    los_p.add_argument("--scope", help="Radio scope")
+    los_p.add_argument("--height-a", type=float, default=None)
+    los_p.add_argument("--height-b", type=float, default=None)
+    los_p.add_argument("--freq-mhz", type=float, default=None)
+    site_p = sub.add_parser(
+        "site", help="Offline terrain candidate repeater site evaluation and calibration"
+    )
+    site_p.add_argument("latitude", type=float)
+    site_p.add_argument("longitude", type=float)
+    site_p.add_argument(
+        "--height", type=float, default=2.0, help="Candidate antenna height in metres"
+    )
+    site_p.add_argument("--scope", help="Radio scope")
+    site_p.add_argument("--freq-mhz", type=float, default=None)
+    advise_p = sub.add_parser(
+        "advise", help="Display-only hop-limit advisor from 30-day measurements"
+    )
+    advise_p.add_argument("topic", choices=["hops"], nargs="?", default="hops")
+    advise_p.add_argument("--scope", help="Radio scope")
     for operation in ("telemetry", "traceroute", "position-request"):
         request = sub.add_parser(operation, help=f"Request {operation} from a specific node")
         request.add_argument("to")
@@ -205,6 +265,7 @@ def connection_spec(args, store: Store, default_to_socket: bool = True) -> Conne
         if sock_p.exists():
             try:
                 import socket
+
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.connect(str(sock_p))
                 s.close()
@@ -212,7 +273,11 @@ def connection_spec(args, store: Store, default_to_socket: bool = True) -> Conne
             except OSError:
                 pass
         devs = list_devices()
-        serial_devs = [d["port"] for d in devs if "ttyACM" in d["device"] or "ttyUSB" in d["device"] or "usb" in d["port"]]
+        serial_devs = [
+            d["port"]
+            for d in devs
+            if "ttyACM" in d["device"] or "ttyUSB" in d["device"] or "usb" in d["port"]
+        ]
         if serial_devs:
             return ConnectionSpec("serial", serial_devs[0])
     return None
@@ -273,12 +338,18 @@ def execute(args, store, output=emit) -> int:
         from meshdeck.trace_sweep import run_sweep
 
         sweep_argv = [
-            "--action", args.action,
-            "--interval", str(args.interval),
-            "--timeout", str(args.wait),
-            "--hops", str(args.hops),
-            "--channel", str(args.channel),
-            "--label", args.label,
+            "--action",
+            args.action,
+            "--interval",
+            str(args.interval),
+            "--timeout",
+            str(args.wait),
+            "--hops",
+            str(args.hops),
+            "--channel",
+            str(args.channel),
+            "--label",
+            args.label,
         ]
         if args.socket:
             sweep_argv.extend(["--socket", str(args.socket)])
@@ -290,6 +361,8 @@ def execute(args, store, output=emit) -> int:
             sweep_argv.extend(["--limit", str(args.limit)])
         if getattr(args, "frontier", None) is not None:
             sweep_argv.extend(["--frontier", str(args.frontier)])
+        if getattr(args, "escalate", False):
+            sweep_argv.append("--escalate")
         for target in args.target or []:
             sweep_argv.extend(["--target", target])
         if args.dry_run:
@@ -301,8 +374,11 @@ def execute(args, store, output=emit) -> int:
             rows = [r for r in rows if r["destination"] == args.to]
         if args.label is not None:
             rows = [r for r in rows if r["label"] == args.label]
-        out({"requests": rows, "evidence": store.diagnostic_unmatched(args.scope)}
-            if args.evidence else rows)
+        out(
+            {"requests": rows, "evidence": store.diagnostic_unmatched(args.scope)}
+            if args.evidence
+            else rows
+        )
         return 0
     if command == "links":
         store.backfill_links(args.scope)
@@ -314,6 +390,115 @@ def execute(args, store, output=emit) -> int:
         dest = node_id(args.to, broadcast=False)
         hist = store.diagnostic_history(args.scope, limit=5000)
         out(best_paths(hist, dest, window_days=args.days))
+        return 0
+    if command == "survey":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        if args.enroll:
+            out(store.enroll_survey_node(scope, args.enroll, label=args.label))
+        elif args.start:
+            out(store.start_survey(scope, args.start))
+        elif args.finish:
+            out(store.finish_survey(scope, ident=args.ident, label=args.label or None))
+        else:
+            priv = "precise" if args.precise else "generalized"
+            out(store.survey_report(scope, node=args.node, label=args.label or None, privacy=priv))
+        return 0
+    if command == "advise":
+        from meshdeck.reach import advise_hops
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        out(advise_hops(store.diagnostic_history(scope, limit=5000)))
+        return 0
+    if command in {"los", "site"}:
+        from meshdeck.links import backbone, critical_nodes, link_summary
+        from meshdeck.presentation import _coordinates
+        from meshdeck.reach import frontier_list
+        from meshdeck.station_config import antenna_heights, local_station_id
+        from meshdeck.terrain import default_terrain_dir, evaluate_site, line_of_sight
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        st_rows = [s for s in store.stations() if not scope or s["scope"] == scope]
+        if not scope and st_rows:
+            scope = st_rows[0]["scope"]
+        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
+        merged = (
+            store.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+            if scope
+            else {"nodes": []}
+        )
+        nodes = merged.get("nodes", [])
+        node_map = {n["id"]: n for n in nodes if isinstance(n, dict) and n.get("id")}
+        heights = antenna_heights()
+        tdir = default_terrain_dir(store.root)
+
+        if command == "los":
+
+            def _resolve_pt(val, override_h):
+                if "," in val:
+                    lat_s, lon_s = val.split(",", 1)
+                    return (
+                        (float(lat_s), float(lon_s)),
+                        float(override_h if override_h is not None else 2.0),
+                        None,
+                    )
+                nid = node_id(val, broadcast=False)
+                n = node_map.get(nid, {})
+                c = _coordinates(n.get("position"))
+                if not c:
+                    raise MeshError(f"Position unknown for node {nid}.")
+                h = float(override_h if override_h is not None else heights.get(nid, 2.0))
+                return c, h, nid
+
+            ca, ha, id_a = _resolve_pt(args.point_a, args.height_a)
+            cb, hb, id_b = _resolve_pt(args.point_b, args.height_b)
+            res = line_of_sight(
+                ca, cb, terrain_dir=tdir, height_a_m=ha, height_b_m=hb, freq_mhz=args.freq_mhz
+            )
+            if scope and id_a and id_b:
+                pair = tuple(sorted((id_a, id_b)))
+                lks = link_summary(store.link_rows(scope), window_days=7)
+                res["measured_link"] = next(
+                    (lk for lk in lks if (lk["node_a"], lk["node_b"]) == pair), None
+                )
+            out(res)
+            return 0
+
+        raw_links = store.link_rows(scope) if scope else []
+        sum_links = link_summary(raw_links)
+        bb_links = backbone(raw_links)
+        local_id = (
+            scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else (loc or "")
+        )
+        crit = critical_nodes(raw_links, local_id) if local_id else []
+        hist = store.diagnostic_history(scope, limit=5000) if scope else []
+        obs = store.observation_history(scope, limit=5000) if scope else []
+        diag_obs = store.diagnostic_observations(scope) if scope else {}
+        front = frontier_list(nodes, hist, obs, diag_obs)
+        out(
+            evaluate_site(
+                args.latitude,
+                args.longitude,
+                args.height,
+                nodes,
+                sum_links,
+                bb_links,
+                crit,
+                front,
+                terrain_dir=tdir,
+                heights=heights,
+                freq_mhz=args.freq_mhz,
+            )
+        )
         return 0
     if command in {"reach", "frontier"}:
         from meshdeck.reach import frontier_list, reach_report
@@ -331,14 +516,24 @@ def execute(args, store, output=emit) -> int:
         return 0
     if command == "probe" and (args.enroll or args.summary):
         from meshdeck.delivery import delivery_summary
+        from meshdeck.station_config import local_station_id
 
-        scope = args.scope or "radio:!cba00f77"
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
         if args.enroll:
             out(store.enroll_probe_target(scope, args.enroll, label=args.label))
         else:
             store.reconcile_delivery_probes(scope)
             rows = store.delivery_tests(scope, limit=1000)
-            out({"summary": delivery_summary(rows), "tests": rows[:50], "targets": store.probe_targets(scope)})
+            out(
+                {
+                    "summary": delivery_summary(rows),
+                    "tests": rows[:50],
+                    "targets": store.probe_targets(scope),
+                }
+            )
         return 0
     if command == "traceroute":
         from meshdeck.diagnostics import timeout_value
@@ -358,7 +553,11 @@ def execute(args, store, output=emit) -> int:
         radio_spec = connection_spec(args, store, default_to_socket=False)
         if not radio_spec:
             devs = list_devices()
-            serial_devs = [d["port"] for d in devs if "ttyACM" in d["device"] or "ttyUSB" in d["device"] or "usb" in d["port"]]
+            serial_devs = [
+                d["port"]
+                for d in devs
+                if "ttyACM" in d["device"] or "ttyUSB" in d["device"] or "usb" in d["port"]
+            ]
             if serial_devs:
                 radio_spec = ConnectionSpec("serial", serial_devs[0])
             else:
@@ -367,9 +566,11 @@ def execute(args, store, output=emit) -> int:
         daemon = RadioDaemon(radio_spec, store, socket_path=sock_path)
         daemon.start()
         import signal
+
         def _term(sig, frame):
             daemon.stop()
             sys.exit(0)
+
         signal.signal(signal.SIGINT, _term)
         signal.signal(signal.SIGTERM, _term)
         try:
@@ -458,6 +659,7 @@ def execute(args, store, output=emit) -> int:
             return 3 if status == "unconfirmed" else 4 if status.startswith("failed") else 0
         elif command == "probe":
             import datetime
+
             from meshdeck.delivery import delivery_summary
 
             if not args.to:
@@ -473,12 +675,14 @@ def execute(args, store, output=emit) -> int:
                 timeout=args.wait,
                 reserve_cooldown=True,
             )
-            hhmm = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M")
+            hhmm = datetime.datetime.fromtimestamp(now, datetime.UTC).strftime("%H:%M")
             msg_text = f"MeshDeck delivery test {hhmm}"
             sent_res = session.call("send", text=msg_text, to=dest, channel=args.channel)
             pkt_id = sent_res.get("packet_id")
             if isinstance(pkt_id, int):
-                store.bind_delivery_probe_packet(session.scope, probe_row["ident"], pkt_id, now=time.time())
+                store.bind_delivery_probe_packet(
+                    session.scope, probe_row["ident"], pkt_id, now=time.time()
+                )
             deadline = time.monotonic() + args.wait
             while time.monotonic() < deadline and session.connected:
                 store.reconcile_delivery_probes(session.scope, now=time.time())
@@ -486,12 +690,19 @@ def execute(args, store, output=emit) -> int:
                 if cur["state"] in {"delivered", "failed"}:
                     break
                 time.sleep(0.2)
-            store.reconcile_delivery_probes(session.scope, now=time.time() if args.wait > 0 else now)
+            store.reconcile_delivery_probes(
+                session.scope, now=time.time() if args.wait > 0 else now
+            )
             final_row = store.delivery_tests(session.scope, ident=probe_row["ident"])[0]
             if final_row["state"] in {"reserved", "submitted"} and args.wait > 0:
                 store.reconcile_delivery_probes(session.scope, now=final_row["deadline"] + 1)
                 final_row = store.delivery_tests(session.scope, ident=probe_row["ident"])[0]
-            out({"probe": final_row, "summary": delivery_summary(store.delivery_tests(session.scope, limit=500))})
+            out(
+                {
+                    "probe": final_row,
+                    "summary": delivery_summary(store.delivery_tests(session.scope, limit=500)),
+                }
+            )
             return 0
         elif command in {"telemetry", "traceroute", "position-request"}:
             result = session.call(
@@ -500,8 +711,11 @@ def execute(args, store, output=emit) -> int:
                 channel=args.channel,
                 hops=args.hops,
                 metric=getattr(args, "metric", "device_metrics"),
-                **({"trace_timeout": args.wait, "label": args.label}
-                   if command == "traceroute" else {}),
+                **(
+                    {"trace_timeout": args.wait, "label": args.label}
+                    if command == "traceroute"
+                    else {}
+                ),
             )
             out(session.await_response(result, args.wait))
         elif command == "config":

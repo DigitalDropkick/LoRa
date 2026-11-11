@@ -156,7 +156,9 @@ class Radio:
             topic = getattr(proxymessage, "topic", "")
             if not topic:
                 return
-            payload = getattr(proxymessage, "data", b"") or getattr(proxymessage, "text", "").encode("utf-8")
+            payload = getattr(proxymessage, "data", b"") or getattr(
+                proxymessage, "text", ""
+            ).encode("utf-8")
             retained = bool(getattr(proxymessage, "retained", False))
             self.mqtt_client.publish(topic, payload=payload, retain=retained)
         except Exception:
@@ -269,7 +271,7 @@ class Radio:
         if operation == "snapshot":
             return self.snapshot()
         if operation == "remote_node_info":
-            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+            dest = node_id(args["to"], broadcast=False)
             num = int(dest[1:], 16)
             raw_entry = dict((self.iface.nodesByNum or {}).get(num, {}))
             raw_entry.pop("raw", None)
@@ -285,13 +287,23 @@ class Radio:
             raw_entry["deviceMetrics"] = metrics
             out = {"node_db": raw_entry}
             if args.get("fetch_config"):
-                rnode = self.iface.getNode(dest, requestChannels=False, timeout=int(args.get("timeout", 20)))
+                rnode = self.iface.getNode(
+                    dest, requestChannels=False, timeout=int(args.get("timeout", 20))
+                )
                 out["localConfig"] = config_view(rnode)
             return out
+        if operation in {
+            "remote_admin_test",
+            "remote_ensure_role",
+            "remote_set_hops",
+        } and not args.get("experimental_remote_admin"):
+            raise MeshError("Remote administration requires --experimental-remote-admin.")
         if operation == "remote_admin_test":
-            from meshtastic.protobuf import admin_pb2, config_pb2
             import base64
-            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+
+            from meshtastic.protobuf import admin_pb2, config_pb2
+
+            dest = node_id(args["to"], broadcast=False)
             num = int(dest[1:], 16)
             pub_b64 = args.get("public_key") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
             pub_bytes = base64.b64decode(pub_b64)
@@ -313,15 +325,23 @@ class Radio:
             raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
             rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
             admin_events = []
+
             def _on_any(packet, interface=None):
                 dec = packet.get("decoded") or {}
                 if packet.get("fromId") == dest or packet.get("from") == num:
-                    admin_events.append({"port": dec.get("portnum"), "routing": dec.get("routing"), "admin": str(dec.get("admin", ""))[:400]})
+                    admin_events.append(
+                        {
+                            "port": dec.get("portnum"),
+                            "routing": dec.get("routing"),
+                            "admin": str(dec.get("admin", ""))[:400],
+                        }
+                    )
                     if dec.get("portnum") == "ADMIN_APP":
                         try:
                             rnode.onResponseRequestSettings(packet)
                         except Exception as ex:
                             admin_events.append({"err": str(ex)})
+
             pub.subscribe(_on_any, "meshtastic.receive")
             try:
                 p_req = admin_pb2.AdminMessage()
@@ -407,21 +427,31 @@ class Radio:
             }
         if operation == "remote_ensure_role":
             from meshtastic.protobuf import admin_pb2, config_pb2
-            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+
+            dest = node_id(args["to"], broadcast=False)
             target_role_name = args.get("role", "ROUTER_LATE")
             target_role = config_pb2.Config.DeviceConfig.Role.Value(target_role_name)
             num = int(dest[1:], 16)
             rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
             admin_events = []
+
             def _on_adm(p):
-                admin_events.append({"port": (p.get("decoded") or {}).get("portnum"), "routing": (p.get("decoded") or {}).get("routing"), "has_admin": "admin" in (p.get("decoded") or {})})
+                admin_events.append(
+                    {
+                        "port": (p.get("decoded") or {}).get("portnum"),
+                        "routing": (p.get("decoded") or {}).get("routing"),
+                        "has_admin": "admin" in (p.get("decoded") or {}),
+                    }
+                )
                 try:
                     rnode.onResponseRequestSettings(p)
                 except Exception as ex:
                     admin_events.append({"err": str(ex)})
+
             import base64
+
             raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
-            pub_b64 = raw_user.get("publicKey") or "bCOpVVEQIUMz8Dwvoj6bclyO5T0khyr4WtRtuBYu6zY="
+            pub_b64 = args.get("public_key") or raw_user.get("publicKey")
             pub_bytes = base64.b64decode(pub_b64)
             p_req = admin_pb2.AdminMessage()
             p_req.get_config_request = admin_pb2.AdminMessage.ConfigType.DEVICE_CONFIG
@@ -442,7 +472,8 @@ class Radio:
             has_dev = rnode.localConfig.HasField("device")
             before_cfg_role = (
                 config_pb2.Config.DeviceConfig.Role.Name(rnode.localConfig.device.role)
-                if has_dev else None
+                if has_dev
+                else None
             )
             changed = False
             if has_dev and rnode.localConfig.device.role != target_role:
@@ -466,7 +497,9 @@ class Radio:
                 time.sleep(4.0)
             # Also request fresh NodeInfo from the remote node so nodesByNum updates immediately
             u_msg = mesh_pb2.User()
-            own_user = ((self.iface.nodesByNum or {}).get(self.iface.myInfo.my_node_num) or {}).get("user", {})
+            own_user = ((self.iface.nodesByNum or {}).get(self.iface.myInfo.my_node_num) or {}).get(
+                "user", {}
+            )
             u_msg.id = own_user.get("id", node_id(self.iface.myInfo.my_node_num, broadcast=False))
             u_msg.long_name = own_user.get("longName", "DD Rook Radio")
             u_msg.short_name = own_user.get("shortName", "ROOK")
@@ -487,14 +520,18 @@ class Radio:
                 "changed": changed,
                 "after_config_role": (
                     config_pb2.Config.DeviceConfig.Role.Name(rnode.localConfig.device.role)
-                    if rnode.localConfig.HasField("device") else None
+                    if rnode.localConfig.HasField("device")
+                    else None
                 ),
                 "node_db_user": after_user,
-                "device_config": as_dict(rnode.localConfig.device) if rnode.localConfig.HasField("device") else {},
+                "device_config": as_dict(rnode.localConfig.device)
+                if rnode.localConfig.HasField("device")
+                else {},
                 "admin_events": admin_events,
             }
         if operation == "enable_neighbor_info":
             from meshtastic.protobuf import admin_pb2
+
             interval = int(args.get("interval", 14400))
             tx_lora = bool(args.get("transmit_over_lora", True))
             # 1. Enable on local node if requested
@@ -513,15 +550,20 @@ class Radio:
             remote_dest = args.get("remote")
             remote_ok = None
             if remote_dest:
+                if not args.get("experimental_remote_admin"):
+                    raise MeshError("Remote administration requires --experimental-remote-admin.")
                 import base64
+
                 dest = node_id(remote_dest, broadcast=False)
                 num = int(dest[1:], 16)
                 rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
                 raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
-                pub_b64 = raw_user.get("publicKey") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
+                pub_b64 = args.get("public_key") or raw_user.get("publicKey")
                 pub_bytes = base64.b64decode(pub_b64)
                 p_req = admin_pb2.AdminMessage()
-                p_req.get_module_config_request = admin_pb2.AdminMessage.ModuleConfigType.NEIGHBORINFO_CONFIG
+                p_req.get_module_config_request = (
+                    admin_pb2.AdminMessage.ModuleConfigType.NEIGHBORINFO_CONFIG
+                )
                 self.iface.sendData(
                     p_req,
                     destinationId=dest,
@@ -563,7 +605,9 @@ class Radio:
         if operation == "request_nodeinfo":
             dest = node_id(args["to"], broadcast=False)
             u_msg = mesh_pb2.User()
-            own_user = ((self.iface.nodesByNum or {}).get(self.iface.myInfo.my_node_num) or {}).get("user", {})
+            own_user = ((self.iface.nodesByNum or {}).get(self.iface.myInfo.my_node_num) or {}).get(
+                "user", {}
+            )
             u_msg.id = own_user.get("id", node_id(self.iface.myInfo.my_node_num, broadcast=False))
             u_msg.long_name = own_user.get("longName", "DD Rook Radio")
             u_msg.short_name = own_user.get("shortName", "ROOK")
@@ -577,21 +621,25 @@ class Radio:
             )
             return {"packet_id": pkt.id, "to": dest}
         if operation == "remote_set_hops":
-            from meshtastic.protobuf import admin_pb2
             import base64
-            dest = node_id(args.get("to", "!b4cb0e30"), broadcast=False)
+
+            from meshtastic.protobuf import admin_pb2
+
+            dest = node_id(args["to"], broadcast=False)
             hops = int(args.get("hops", 7))
             num = int(dest[1:], 16)
             rnode = self.iface.getNode(dest, requestChannels=False, timeout=8)
             raw_user = ((self.iface.nodesByNum or {}).get(num) or {}).get("user") or {}
-            pub_b64 = raw_user.get("publicKey") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
+            pub_b64 = args.get("public_key") or raw_user.get("publicKey")
             pub_bytes = base64.b64decode(pub_b64)
+
             def _on_any(packet, interface=None):
                 if packet.get("from") == num and "admin" in (packet.get("decoded") or {}):
                     try:
                         rnode.onResponseRequestSettings(packet)
                     except Exception:
                         pass
+
             pub.subscribe(_on_any, "meshtastic.receive")
             try:
                 p_req = admin_pb2.AdminMessage()
@@ -705,20 +753,28 @@ class Radio:
                 hopLimit=hops,
             )
             if operation == "traceroute":
-                self.emit({
-                    "kind": "trace_request", "event_id": uuid.uuid4().hex,
-                    "diagnostic_id": args.get("diagnostic_id", uuid.uuid4().hex),
-                    "packet_id": packet.id, "target": dest,
-                    "sender": node_id(self.iface.myInfo.my_node_num, broadcast=False),
-                    "time": requested_at, "timeout": args.get("trace_timeout", 60),
-                    "label": args.get("label", ""),
-                })
+                self.emit(
+                    {
+                        "kind": "trace_request",
+                        "event_id": uuid.uuid4().hex,
+                        "diagnostic_id": args.get("diagnostic_id", uuid.uuid4().hex),
+                        "packet_id": packet.id,
+                        "target": dest,
+                        "sender": node_id(self.iface.myInfo.my_node_num, broadcast=False),
+                        "time": requested_at,
+                        "timeout": args.get("trace_timeout", 60),
+                        "label": args.get("label", ""),
+                    }
+                )
             return {
                 "packet_id": packet.id,
                 "status": "requested",
                 "to": dest,
-                **({"diagnostic_id": args.get("diagnostic_id")}
-                   if operation == "traceroute" else {}),
+                **(
+                    {"diagnostic_id": args.get("diagnostic_id")}
+                    if operation == "traceroute"
+                    else {}
+                ),
                 "response_kind": "position" if operation == "position_request" else operation,
             }
         if operation == "config_preview":
