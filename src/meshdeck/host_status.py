@@ -61,6 +61,27 @@ def _node(value):
     return value if isinstance(value, str) and re.fullmatch(r"![0-9a-f]{8}", value) else None
 
 
+def _resolved_pinned_node() -> str | None:
+    if _node(PINNED_NODE):
+        return PINNED_NODE
+    try:
+        if __package__:
+            from meshdeck.station_config import pinned_node_id
+
+            return _node(pinned_node_id())
+        import tomllib
+
+        st_path = Path.home() / ".config/meshdeck/station.toml"
+        if st_path.is_file() and not st_path.is_symlink():
+            with st_path.open("rb") as f:
+                data = tomllib.load(f)
+            st = data.get("station") if isinstance(data.get("station"), dict) else data
+            return _node(st.get("pinned_node_id") or st.get("mobile_node_id"))
+    except Exception:
+        return None
+    return None
+
+
 def _ipv4(value):
     try:
         return str(ipaddress.IPv4Address(value)) if isinstance(value, str) else None
@@ -153,7 +174,7 @@ def sanitize(value):
             for key in ("node_count", "heard_15m", "heard_1h")
         },
         "pinned": {
-            "node_id": PINNED_NODE,
+            "node_id": _resolved_pinned_node() or _node(pinned.get("node_id")),
             "age_seconds": _number(pinned.get("age_seconds"), 0, 1e12),
             "snr": _number(pinned.get("snr"), -100, 100),
             "rssi": _number(pinned.get("rssi"), -200, 100),
@@ -547,8 +568,9 @@ def mesh_summary(snapshot=None):
         return max(0, now - stamp) if stamp is not None else None
 
     ages = [value for node in nodes if (value := age(node)) is not None]
+    pin_id = _resolved_pinned_node()
     base = next((node for node in nodes if node.get("id") == snapshot.get("local_id")), {})
-    target = next((node for node in nodes if node.get("id") == PINNED_NODE), {})
+    target = next((node for node in nodes if pin_id and node.get("id") == pin_id), {})
     distance, direction = distance_bearing(base, target)
     return {
         "local_id": snapshot.get("local_id"),
@@ -558,7 +580,7 @@ def mesh_summary(snapshot=None):
         "heard_15m": sum(value <= 900 for value in ages),
         "heard_1h": sum(value <= 3600 for value in ages),
         "pinned": {
-            "node_id": PINNED_NODE,
+            "node_id": pin_id,
             "age_seconds": age(target),
             "snr": target.get("snr"),
             "rssi": target.get("rssi"),

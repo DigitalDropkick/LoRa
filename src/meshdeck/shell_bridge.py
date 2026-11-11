@@ -66,19 +66,48 @@ def fingerprint(value):
     return hashlib.sha256(key_bytes(value)).hexdigest()
 
 
+def _station_defaults(path: Path) -> dict:
+    from meshdeck.station_config import load_station_config, local_station_id, pinned_node_id
+
+    candidates = [path.parent / "station.toml"]
+    if path == config_path():
+        from meshdeck.station_config import station_config_path
+
+        candidates.append(station_config_path())
+    for st_path in candidates:
+        if st_path.exists():
+            try:
+                st_cfg = load_station_config(st_path)
+                out = {}
+                pin = pinned_node_id(st_cfg)
+                loc = local_station_id(st_cfg)
+                if pin:
+                    out["node_id"] = pin
+                if loc:
+                    out["local_id"] = loc
+                return out
+            except Exception:
+                return {}
+    return {}
+
+
 def load_config(path):
     cfg = dict(DEFAULTS)
+    cfg.update(_station_defaults(path))
     if path.exists():
         if path.is_symlink() or path.stat().st_mode & 0o022:
             raise ValueError("Configuration must not be symlinked or group/world writable")
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError("Configuration must be an object")
-        cfg.update(data)
+        for k, v in data.items():
+            if k in {"node_id", "local_id"} and v == "" and cfg.get(k):
+                continue
+            cfg[k] = v
     for name in ("node_id", "local_id"):
-        if not isinstance(cfg[name], str) or not NODE.fullmatch(cfg[name]):
+        if cfg[name] != "" and (not isinstance(cfg[name], str) or not NODE.fullmatch(cfg[name])):
             raise ValueError(f"Invalid {name}")
-    if cfg["node_id"] == cfg["local_id"]:
+    if cfg["node_id"] and cfg["local_id"] and cfg["node_id"] == cfg["local_id"]:
         raise ValueError("Sender and local node must differ")
     if type(cfg["enabled"]) is not bool:
         raise ValueError("enabled must be boolean")
@@ -382,17 +411,20 @@ class ShellBridge:
         with self.audit_lock:
             audit = dict(self.audit)
         worker_ok = bool(self.thread and self.thread.is_alive() and not self.stop_event.is_set())
+        ids_configured = bool(cfg.get("node_id") and cfg.get("local_id"))
+        status_error = self.error or ("" if ids_configured else "pinned node not configured")
         return {
-            "enabled": cfg["enabled"],
+            "enabled": bool(cfg["enabled"] and ids_configured),
             "execution_enabled": bool(
                 cfg["enabled"]
+                and ids_configured
                 and cfg["public_key"]
                 and ok
                 and worker_ok
                 and ledger_count is not None
                 and ledger_count < cfg["max_requests"]
             ),
-            "pinned_node": cfg["node_id"] if cfg["public_key"] else None,
+            "pinned_node": cfg["node_id"] if (cfg["public_key"] and ids_configured) else None,
             "fingerprint_prefix": fingerprint(cfg["public_key"])[:12]
             if cfg["public_key"]
             else None,
@@ -402,7 +434,7 @@ class ShellBridge:
             "ledger_count": ledger_count,
             "audit": audit,
             "scripts": scripts,
-            "error": self.error,
+            "error": status_error,
             **audit,
         }
 
@@ -490,6 +522,8 @@ class ShellBridge:
             job.future.set_exception(ValueError("Local test outcome uncertain"))
 
     def _authenticate(self, event, cfg):
+        if not cfg.get("node_id") or not cfg.get("local_id"):
+            return False
         if not cfg["public_key"] or event.get("pki_encrypted") is not True:
             return False
         if (
@@ -800,8 +834,11 @@ def main(argv=None):
                 )
             ):
                 raise ValueError("Candidate and expected public keys do not match")
-            if not NODE.fullmatch(args.node) or not NODE.fullmatch(args.local_node):
+            node_val = args.node or cfg.get("node_id") or ""
+            local_val = args.local_node or cfg.get("local_id") or ""
+            if not NODE.fullmatch(node_val) or not NODE.fullmatch(local_val):
                 raise ValueError("Invalid node identity")
+            args.node, args.local_node = node_val, local_val
             if args.node == args.local_node:
                 raise ValueError("Sender and local node must differ")
             cfg.update(public_key=value, node_id=args.node, local_id=args.local_node, enabled=False)

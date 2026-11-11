@@ -82,7 +82,12 @@ def call(radio, operation, args):
     if radio.spec.kind != "serial" or iface.metadata.firmware_version != AUDITED_FIRMWARE:
         raise MeshError("Shell bridge needs the audited serial firmware version.")
     if operation == "shell_identity":
-        number = int(args["node"][1:], 16)
+        from meshdeck.station_config import pinned_node_id
+
+        node_str = args.get("node") or pinned_node_id()
+        if not isinstance(node_str, str) or not node_str.startswith("!"):
+            raise MeshError("pinned node not configured")
+        number = int(node_str[1:], 16)
         user = (iface.nodesByNum.get(number) or {}).get("user", {})
         candidate = user.get("publicKey", "")
         key = base64.b64decode(candidate, validate=True)

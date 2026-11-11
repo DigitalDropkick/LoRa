@@ -65,6 +65,9 @@ def test_daemon_socket_shell_rpc_and_sanitized_event(tmp_path, monkeypatch):
 def test_pin_badge_requires_node_and_full_key_match(tmp_path):
     key = bytes(range(32))
     path = tmp_path / "shell-bridge.json"
+    st_toml = tmp_path / "station.toml"
+    st_toml.write_text('[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n')
+    st_toml.chmod(0o600)
     save_config(path, dict(DEFAULTS, public_key=base64.b64encode(key).decode()))
     bridge = SimpleNamespace(path=path, status=lambda: {"fingerprint_prefix": "unused"})
     matching = {"id": "!bd63d91c", **public_identity({"publicKey": base64.b64encode(key).decode()})}

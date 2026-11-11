@@ -55,6 +55,13 @@ def hub_node_id(config: dict | None = None, path: Path | None = None) -> str | N
     return str(hub) if isinstance(hub, str) and hub.startswith("!") else None
 
 
+def pinned_node_id(config: dict | None = None, path: Path | None = None) -> str | None:
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    station = cfg.get("station") if isinstance(cfg.get("station"), dict) else cfg
+    pin = station.get("pinned_node_id") or station.get("mobile_node_id")
+    return str(pin) if isinstance(pin, str) and pin.startswith("!") else None
+
+
 def local_station_id(config: dict | None = None, path: Path | None = None) -> str | None:
     cfg = config if isinstance(config, dict) else load_station_config(path)
     station = cfg.get("station") if isinstance(cfg.get("station"), dict) else cfg
