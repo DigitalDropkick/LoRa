@@ -94,6 +94,7 @@ class RadioDaemon:
         self._last_public_reply: float = 0.0
         self._own_sent_packet_ids: set[int] = set()
         self._followup_cooldowns: dict[str, float] = {}
+        self._roundtrip_reply_cooldowns: dict[str, float] = {}
         self._last_opp_probe = 0.0
         self._last_nodeinfo_req = 0.0
         self._nodeinfo_cooldowns: dict[str, float] = {}
@@ -102,6 +103,7 @@ class RadioDaemon:
             self._send_shell_reply,
             on_event=self.fanout.broadcast,
             snapshot_provider=self._shell_snapshot,
+            survey_handler=self._handle_shell_survey,
         )
 
     def _hub_id(self) -> str | None:
@@ -201,6 +203,13 @@ class RadioDaemon:
                     daemon=True,
                     name="daemon-ai-reply",
                 ).start()
+        if event.get("kind") == "traceroute" and event.get("direction") != "out":
+            threading.Thread(
+                target=self._handle_traceroute_roundtrip_reply,
+                args=(event,),
+                daemon=True,
+                name="daemon-tester-roundtrip",
+            ).start()
         self._maybe_opportunistic_probe(event)
         self._broadcast(event)
 
@@ -481,6 +490,128 @@ class RadioDaemon:
                             )
         except Exception as exc:
             logger.warning("Responder handling error (%s)", type(exc).__name__)
+
+    def _handle_traceroute_roundtrip_reply(self, event: dict):
+        """B4: When a Tester follow-up traceroute settles as responded, send one DM (<200B, 1/6h, airtime-guarded)."""  # noqa: E501
+        try:
+            from meshdeck.diagnostics import finite
+            from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
+
+            if event.get("via_mqtt") is True or event.get("transport") == "TRANSPORT_MQTT":
+                return
+            sender = event.get("sender")
+            req_id = event.get("request_id")
+            now = float(event.get("observed_at") or time.time())
+            snap = self.session.snapshot or {}
+            local_id = snap.get("local_id")
+            scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+            if not isinstance(sender, str) or not sender.startswith("!") or sender == local_id:
+                return
+
+            hist = [
+                r
+                for r in self.store.diagnostic_history(scope, now=now, limit=200)
+                if r.get("destination") == sender
+            ]
+            matched = None
+            for r in hist:
+                if r.get("label") != "Tester follow-up" or r.get("state") != "responded":
+                    continue
+                if r.get("transport") == "MQTT-assisted" or (r.get("rf_evidence") or {}).get(
+                    "mqtt_assisted"
+                ):
+                    continue
+                if req_id is not None and r.get("packet_id") == req_id:
+                    matched = r
+                    break
+                if req_id is None and (now - float(r.get("requested") or 0)) <= 300.0:
+                    matched = r
+                    break
+            if not matched:
+                return
+
+            fwd = matched.get("forward") or {}
+            bck = matched.get("back") or {}
+            hops_out = fwd.get("hops") if isinstance(fwd.get("hops"), int) else "?"
+            hops_back = bck.get("hops") if isinstance(bck.get("hops"), int) else "?"
+            fwd_snrs = [float(x) for x in (fwd.get("snr_db") or []) if finite(x)]
+            bck_snrs = [float(x) for x in (bck.get("snr_db") or []) if finite(x)]
+            w_out = f"{min(fwd_snrs):+.1f}dB" if fwd_snrs else "n/a"
+            w_back = f"{min(bck_snrs):+.1f}dB" if bck_snrs else "n/a"
+
+            nodes = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
+            base_node = nodes.get(local_id, {})
+            local_metrics = base_node.get("metrics") or {}
+            ch_util = local_metrics.get("channelUtilization")
+            tx_util = local_metrics.get("airUtilTx")
+            airtime_busy = (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (
+                finite(tx_util) and tx_util >= TX_HOLD
+            )
+
+            # Check 6-hour per-sender cooldown in memory and in tester_reports
+            recent_rt = False
+            if hasattr(self.store, "tester_reports"):
+                for rep in self.store.tester_reports(scope, limit=200):
+                    if (
+                        rep.get("sender") == sender
+                        and (now - float(rep.get("observed") or 0)) < FOLLOWUP_COOLDOWN
+                        and rep.get("roundtrip_outcome") == "roundtrip_replied"
+                    ):
+                        recent_rt = True
+                        break
+
+            with self._responder_lock:
+                last_rt = self._roundtrip_reply_cooldowns.get(sender, -1e9)
+                if airtime_busy:
+                    rt_outcome = "held: airtime"
+                elif recent_rt or (now - last_rt) < FOLLOWUP_COOLDOWN:
+                    rt_outcome = "held: roundtrip_cooldown"
+                else:
+                    self._roundtrip_reply_cooldowns[sender] = now
+                    rt_outcome = "roundtrip_replied"
+
+            if hasattr(self.store, "record_tester_roundtrip"):
+                self.store.record_tester_roundtrip(
+                    scope, sender=sender, observed=now, outcome=rt_outcome
+                )
+
+            if rt_outcome != "roundtrip_replied":
+                return
+
+            msg = (
+                f"Round-trip trace: out {hops_out} hop(s) (weakest SNR {w_out}), "
+                f"back {hops_back} hop(s) (weakest SNR {w_back})."
+            )
+            enc = msg.encode("utf-8")
+            if len(enc) >= 200:
+                msg = enc[:199].decode("utf-8", errors="ignore").rstrip()
+
+            # B4 rule: send as direct message (to=sender), NEVER on public channel
+            ch = int(matched.get("channel") or 0)
+            with self.session_lock:
+                sent_ev = self.session.call("send", text=msg, to=sender, channel=ch)
+                if isinstance(sent_ev, dict) and isinstance(sent_ev.get("packet_id"), int):
+                    self._own_sent_packet_ids.add(sent_ev["packet_id"])
+        except Exception as exc:
+            logger.warning("Responder round-trip reply error (%s)", type(exc).__name__)
+
+    def _handle_shell_survey(self, action: str, label: str, sender: str) -> dict:
+        snap = self.session.snapshot or {}
+        local_id = snap.get("local_id")
+        scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+        if action == "start":
+            if (
+                hasattr(self.store, "enroll_survey_node")
+                and isinstance(sender, str)
+                and sender.startswith("!")
+            ):
+                self.store.enroll_survey_node(
+                    scope, sender, label=label or "Handheld survey", now=time.time()
+                )
+            return self.store.start_survey(scope, label=label or "Handheld survey", now=time.time())
+        if action == "finish":
+            return self.store.finish_survey(scope, now=time.time())
+        raise MeshError("Unsupported survey action")
 
     def _handle_ai_dm(self, event: dict):
         try:
@@ -770,6 +901,13 @@ class RadioDaemon:
 
                     collect_once(self.store, scope, self.socket_path, allow_transmit=True)
 
+            with contextlib.suppress(Exception):
+                scope = (self.session.snapshot or {}).get("scope")
+                if scope:
+                    from meshdeck.digest import evaluate_alerts
+
+                    evaluate_alerts(self.store, scope, self.session.snapshot, notify=True)
+
             try:
                 self.monitor.tick(self.session.snapshot, self.session.connected)
                 self.monitor_error = False
@@ -785,7 +923,96 @@ class RadioDaemon:
                 self.monitor_error = True
 
     def _shell_snapshot(self):
-        return dict(self.session.snapshot or {}, connected=bool(self.session.connected))
+        snap = dict(self.session.snapshot or {}, connected=bool(self.session.connected))
+        with contextlib.suppress(Exception):
+            scope = snap.get("scope")
+            if scope:
+                from meshdeck.advisor import next_actions
+                from meshdeck.links import backbone, best_paths, critical_nodes
+                from meshdeck.presentation import _coordinates
+                from meshdeck.reach import confirmed_reach, frontier_list
+                from meshdeck.station_config import base_coordinates
+
+                now = time.time()
+                nodes = list(snap.get("nodes") or [])
+                node_map = {n.get("id"): n for n in nodes if isinstance(n, dict) and n.get("id")}
+                local_id = snap.get("local_id") or scope.split(":", 1)[-1]
+                local_n = node_map.get(local_id) or next(
+                    (n for n in nodes if isinstance(n, dict) and n.get("local")), None
+                )
+                base_pos = _coordinates(local_n.get("position")) if local_n else None
+                if not base_pos:
+                    cc = base_coordinates()
+                    if cc:
+                        base_pos = {"latitude": cc[0], "longitude": cc[1]}
+                hist = self.store.diagnostic_history(scope, now=now, limit=2000)
+                obs = self.store.observation_history(scope, limit=2000)
+                diag_obs = self.store.diagnostic_observations(scope)
+                lks = self.store.link_rows(scope, since=now - 7 * 86400)
+                dels = self.store.delivery_tests(scope, limit=500)
+
+                conf = confirmed_reach(nodes, hist, dms=None, base_pos=base_pos, now=now, days=7.0)
+                front = frontier_list(
+                    nodes, hist, obs, diag_obs, base_pos=base_pos, now=now, days=7.0
+                )
+                bb = backbone(lks, now=now, window_days=7.0, min_occasions=3)
+                crits = critical_nodes(lks, local_id, now=now, window_days=7.0)
+                nxt = next_actions(nodes, hist, obs, diag_obs, lks, dels, scope=scope, now=now)
+
+                bb_counts: dict[str, int] = {}
+                for edge in bb:
+                    for endp in (edge["node_a"], edge["node_b"]):
+                        if endp != local_id:
+                            bb_counts[endp] = bb_counts.get(endp, 0) + 1
+
+                def _short(nid: str) -> str:
+                    nd = node_map.get(nid) or {}
+                    return str(nd.get("short_name") or nd.get("name") or nid[-4:])[:16]
+
+                paths_dict = {}
+                for nid in sorted(bb_counts, key=lambda k: (-bb_counts[k], k))[:40]:
+                    bp = best_paths(hist, nid, now=now, window_days=7.0).get("best_path")
+                    if bp and bp.get("nodes"):
+                        paths_dict[nid] = {
+                            "name": _short(nid),
+                            "path": [_short(x) for x in bp["nodes"][:8]],
+                            "hops": bp.get("hops") or max(0, len(bp["nodes"]) - 1),
+                            "min_snr_db": bp.get("median_min_snr_db"),
+                            "count": bp.get("count", 1),
+                        }
+
+                c_nodes = conf.get("confirmed_nodes") or conf.get("nodes") or []
+                far = c_nodes[0] if c_nodes else {}
+                snap["reach"] = {
+                    "confirmed": {
+                        "count": conf.get("node_count", len(c_nodes)),
+                        "max_distance_km": conf.get("max_distance_km"),
+                        "farthest_name": _short(far["id"]) if far.get("id") else None,
+                        "farthest_id": far.get("id"),
+                    },
+                    "frontier": [
+                        {
+                            "id": f["id"],
+                            "name": _short(f["id"]),
+                            "distance_km": f.get("distance_km"),
+                            "bearing": f.get("bearing"),
+                            "hops": f.get("hops_traversed"),
+                        }
+                        for f in front[:10]
+                    ],
+                    "relays": [
+                        {
+                            "id": c["node"],
+                            "name": _short(c["node"]),
+                            "dependents": c["dependent_count"],
+                            "backbone_links": bb_counts.get(c["node"], 0),
+                        }
+                        for c in crits[:10]
+                    ],
+                    "next": nxt.get("lines", [])[:6],
+                    "paths": paths_dict,
+                }
+        return snap
 
     def _ui_snapshot(self):
         merged = self.store.sync_node_archive(self.session.snapshot)

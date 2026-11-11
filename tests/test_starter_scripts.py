@@ -12,12 +12,12 @@ def test_installer_preserves_hello_and_existing_custom_word(tmp_path):
     hello = shell_scripts.create("hello", directory=library)
     before = hello.read_bytes()
     first = starter_scripts.install(library)
-    assert set(first["installed"]) == {"vitals", "pwr", "net", "mesh", "svcs"}
+    assert set(first["installed"]) == set(starter_scripts.SOURCES)
     assert hello.read_bytes() == before
     custom = library / "vitals.py"
     custom.write_text("print('custom')\n")
     second = starter_scripts.install(library)
-    assert second["installed"] == [] and len(second["kept"]) == 5
+    assert second["installed"] == [] and len(second["kept"]) == len(starter_scripts.SOURCES)
     assert custom.read_text() == "print('custom')\n"
     assert all(
         (library / (name + ".py")).stat().st_mode & 0o777 == 0o600 for name in first["installed"]
@@ -99,6 +99,11 @@ def test_starters_receive_host_snapshot_and_fit_one_chunk():
         "net": "GW:192.0.2.1",
         "mesh": "DDM1:-70dBm/5.0dB",
         "svcs": "meshdeck:UP",
+        "reach": "REACH:",
+        "frontier": "FRONTIER",
+        "relays": "RELAYS",
+        "next": "NEXT:",
+        "path": "PATHS:",
     }
     for name, source in starter_scripts.SOURCES.items():
         result = shell_runner.run_script(
