@@ -248,6 +248,37 @@ def parser() -> argparse.ArgumentParser:
     for operation in ("reboot", "shutdown"):
         s = sub.add_parser(operation, help=f"Request local radio {operation}")
         s.add_argument("--yes", action="store_true")
+    swh_cmd = sub.add_parser(
+        "send-when-heard",
+        help="Queue a direct message to send within 5s when the target node is heard over LoRa",
+    )
+    swh_cmd.add_argument("to", help="Target node ID (!hex)")
+    swh_cmd.add_argument("text", help="Message text (<= 200 UTF-8 bytes)")
+    swh_cmd.add_argument(
+        "--expires",
+        type=float,
+        default=24.0,
+        help="Expiration in hours (default: 24, max: 72)",
+    )
+    swh_cmd.add_argument(
+        "--rf-only",
+        action="store_true",
+        default=True,
+        help="Trigger only on direct/relayed LoRa reception (default: true)",
+    )
+    swh_cmd.add_argument("--channel", type=int, default=0, help="Channel index (default: 0)")
+    swh_cmd.add_argument("--scope", help="Radio scope")
+
+    q_cmd = sub.add_parser("queue", help="List or cancel send-when-heard queued messages")
+    q_cmd.add_argument("--cancel", metavar="ID", help="Cancel queued message by ID")
+    q_cmd.add_argument("--scope", help="Radio scope")
+
+    hr_cmd = sub.add_parser(
+        "hours", help="Show 24-hour local-time utilization and delivery probe strip"
+    )
+    hr_cmd.add_argument("--days", type=float, default=7.0, help="Window in days (default: 7)")
+    hr_cmd.add_argument("--scope", help="Radio scope")
+
     dg_cmd = sub.add_parser(
         "digest", help="Print network digest and evaluate alerts (no radio needed)"
     )
@@ -423,6 +454,44 @@ def execute(args, store, output=emit) -> int:
         else:
             priv = "precise" if args.precise else "generalized"
             out(store.survey_report(scope, node=args.node, label=args.label or None, privacy=priv))
+        return 0
+    if command == "send-when-heard":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        item = store.enqueue_when_heard(
+            scope,
+            args.to,
+            args.text,
+            channel=args.channel,
+            expires_hours=args.expires,
+            rf_only=args.rf_only,
+        )
+        out(item)
+        return 0
+    if command == "queue":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        if args.cancel:
+            out(store.cancel_queue_item(scope, args.cancel))
+        else:
+            out(store.queue_summary(scope))
+        return 0
+    if command == "hours":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        out(store.hours_report(scope, days=args.days))
         return 0
     if command == "digest":
         from meshdeck.digest import build_digest, evaluate_alerts, send_notification

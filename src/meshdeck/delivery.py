@@ -44,7 +44,43 @@ CREATE TABLE IF NOT EXISTS delivery_tests (
 );
 CREATE INDEX IF NOT EXISTS delivery_tests_time ON delivery_tests(scope, requested);
 CREATE INDEX IF NOT EXISTS delivery_tests_packet ON delivery_tests(scope, packet_id);
+
+CREATE TABLE IF NOT EXISTS outbound_queue (
+    ident TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    target TEXT NOT NULL,
+    text TEXT NOT NULL,
+    channel INTEGER NOT NULL,
+    rf_only INTEGER NOT NULL,
+    created REAL NOT NULL,
+    expires REAL NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    last_attempt REAL,
+    last_packet_id INTEGER,
+    last_probe_ident TEXT,
+    delivered_at REAL,
+    error TEXT,
+    PRIMARY KEY(scope, ident)
+);
+CREATE INDEX IF NOT EXISTS outbound_queue_state ON outbound_queue(scope, state, target);
+
+CREATE TABLE IF NOT EXISTS local_utilization_samples (
+    scope TEXT NOT NULL,
+    observed REAL NOT NULL,
+    channel_utilization REAL,
+    air_util_tx REAL,
+    PRIMARY KEY(scope, observed)
+);
+CREATE INDEX IF NOT EXISTS local_util_time ON local_utilization_samples(scope, observed);
 """
+
+MAX_QUEUE_TOTAL = 20
+MAX_QUEUE_PER_TARGET = 3
+MAX_QUEUE_ATTEMPTS = 3
+MIN_ATTEMPT_INTERVAL = 600.0
+DEFAULT_EXPIRES_HOURS = 24.0
+MAX_EXPIRES_HOURS = 72.0
 
 
 def classify_probe_ack(target: str, ack_event: dict) -> tuple[str, str | None]:
@@ -314,6 +350,308 @@ class DeliveryStore:
                         "UPDATE delivery_tests SET state='timed-out' WHERE scope=? AND ident=?",
                         (scope, probe["ident"]),
                     )
+                    best_state = "timed-out"
+                if probe.get("label") == "send-when-heard":
+                    if best_state == "delivered":
+                        ack_ts = (
+                            float(best_ack.get("observed_at") or best_ack.get("time") or now)
+                            if best_ack
+                            else now
+                        )  # noqa: E501
+                        self.db.execute(
+                            "UPDATE outbound_queue SET state='delivered', delivered_at=? WHERE scope=? AND last_probe_ident=?",  # noqa: E501
+                            (ack_ts, scope, probe["ident"]),
+                        )
+                    elif best_state in {"relay-ack", "failed", "timed-out"} and (
+                        best_state != "relay-ack" or now >= float(probe["deadline"])
+                    ):
+                        self.db.execute(
+                            "UPDATE outbound_queue SET state='expired', error=? WHERE scope=? AND last_probe_ident=? AND state='queued' AND attempts>=?",  # noqa: E501
+                            (best_err or best_state, scope, probe["ident"], MAX_QUEUE_ATTEMPTS),
+                        )
+
+    def record_local_utilization(
+        self,
+        scope: str,
+        channel_utilization: float | None,
+        air_util_tx: float | None,
+        *,
+        observed: float | None = None,
+    ) -> None:
+        if not (finite(channel_utilization) or finite(air_util_tx)):
+            return
+        ts = time.time() if not finite(observed) else float(observed)
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO local_utilization_samples VALUES (?,?,?,?)",
+                (
+                    scope,
+                    ts,
+                    float(channel_utilization) if finite(channel_utilization) else None,
+                    float(air_util_tx) if finite(air_util_tx) else None,
+                ),
+            )
+
+    def local_utilization_history(
+        self, scope: str, *, since: float = 0.0, limit: int = 20000
+    ) -> list[dict]:
+        with self.lock:
+            rows = [
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT * FROM local_utilization_samples WHERE scope=? AND observed>=? ORDER BY observed DESC LIMIT ?",  # noqa: E501
+                    (scope, float(since), max(1, min(int(limit), 50000))),
+                ).fetchall()
+            ]
+            local_id = scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else None
+            if local_id:
+                obs_rows = self.db.execute(
+                    "SELECT observed, measurements FROM network_observations WHERE scope=? AND node=? AND kind='telemetry' AND observed>=? ORDER BY observed DESC LIMIT ?",  # noqa: E501
+                    (scope, local_id, float(since), max(1, min(int(limit), 20000))),
+                ).fetchall()
+                seen_ts = {r["observed"] for r in rows}
+                for orow in obs_rows:
+                    if orow["observed"] in seen_ts:
+                        continue
+                    meas = json.loads(orow["measurements"] or "{}")
+                    dm = (
+                        meas.get("deviceMetrics")
+                        if isinstance(meas.get("deviceMetrics"), dict)
+                        else {}
+                    )
+                    cu = dm.get("channelUtilization")
+                    au = dm.get("airUtilTx")
+                    if finite(cu) or finite(au):
+                        rows.append(
+                            {
+                                "scope": scope,
+                                "observed": orow["observed"],
+                                "channel_utilization": float(cu) if finite(cu) else None,
+                                "air_util_tx": float(au) if finite(au) else None,
+                            }
+                        )
+        return rows
+
+    def hours_report(
+        self,
+        scope: str,
+        *,
+        days: float = 7.0,
+        now: float | None = None,
+        tz: datetime.tzinfo | None = None,
+    ) -> dict:
+        now = time.time() if now is None else float(now)
+        since = now - float(days) * 86400.0
+        dels = self.delivery_tests(scope, limit=5000)
+        utils = self.local_utilization_history(scope, since=since)
+        rep = hourly_history(dels, utils, now=now, days=days, tz=tz)
+        rep["scope"] = scope
+        return rep
+
+    def expire_outbound_queue(self, scope: str, *, now: float | None = None) -> int:
+        if now is None:
+            now = time.time()
+        else:
+            now = float(now)
+        with self.lock, self.db:
+            cur = self.db.execute(
+                "UPDATE outbound_queue SET state='expired' WHERE scope=? AND state='queued' AND expires<=?",  # noqa: E501
+                (scope, now),
+            )
+            return cur.rowcount
+
+    def enqueue_when_heard(
+        self,
+        scope: str,
+        target: str,
+        text: str,
+        *,
+        channel: int = 0,
+        expires_hours: float = DEFAULT_EXPIRES_HOURS,
+        rf_only: bool = True,
+        now: float | None = None,
+    ) -> dict:
+        target = node_id(target, broadcast=False)
+        if not isinstance(text, str) or not text.strip():
+            raise MeshError("Message text must not be empty.")
+        enc = text.encode("utf-8")
+        if len(enc) > 200:
+            raise MeshError("Queued message must be 200 UTF-8 bytes or fewer.")
+        if not finite(expires_hours) or not (0.0 < float(expires_hours) <= MAX_EXPIRES_HOURS):
+            raise MeshError(f"--expires must be between 0 and {int(MAX_EXPIRES_HOURS)} hours.")
+        now = time.time() if now is None else float(now)
+        self.expire_outbound_queue(scope, now=now)
+        with self.lock, self.db:
+            total_q = self.db.execute(
+                "SELECT count(*) FROM outbound_queue WHERE scope=? AND state='queued'",
+                (scope,),
+            ).fetchone()[0]
+            if total_q >= MAX_QUEUE_TOTAL:
+                raise MeshError(f"Outbound queue is full (max {MAX_QUEUE_TOTAL} queued messages).")
+            target_q = self.db.execute(
+                "SELECT count(*) FROM outbound_queue WHERE scope=? AND target=? AND state='queued'",
+                (scope, target),
+            ).fetchone()[0]
+            if target_q >= MAX_QUEUE_PER_TARGET:
+                raise MeshError(
+                    f"Target {target} already has {MAX_QUEUE_PER_TARGET} queued messages."
+                )
+            ident = uuid.uuid4().hex[:12]
+            expires = now + float(expires_hours) * 3600.0
+            self.db.execute(
+                "INSERT INTO outbound_queue VALUES (?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL)",
+                (
+                    ident,
+                    scope,
+                    target,
+                    text,
+                    int(channel),
+                    1 if rf_only else 0,
+                    now,
+                    expires,
+                    "queued",
+                ),
+            )
+        return self.queue_items(scope, ident=ident, now=now)[0]
+
+    def cancel_queue_item(self, scope: str, ident: str, *, now: float | None = None) -> dict:
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT * FROM outbound_queue WHERE scope=? AND ident=?", (scope, ident)
+            ).fetchone()
+            if not row:
+                raise MeshError(f"No queued item with ID {ident}.")
+            if row["state"] == "queued":
+                self.db.execute(
+                    "UPDATE outbound_queue SET state='cancelled' WHERE scope=? AND ident=?",
+                    (scope, ident),
+                )
+        return self.queue_items(scope, ident=ident, now=now)[0]
+
+    def queue_items(
+        self,
+        scope: str,
+        *,
+        ident: str | None = None,
+        state: str | None = None,
+        include_text: bool = False,
+        now: float | None = None,
+    ) -> list[dict]:
+        if now is not None:
+            self.expire_outbound_queue(scope, now=now)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM outbound_queue WHERE scope=? AND (? IS NULL OR ident=?) "
+                "AND (? IS NULL OR state=?) ORDER BY created ASC",
+                (scope, ident, ident, state, state),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            raw_txt = d.pop("text", "")
+            d["rf_only"] = bool(d.get("rf_only"))
+            d["byte_length"] = len(raw_txt.encode("utf-8"))
+            if include_text:
+                d["text"] = raw_txt
+            out.append(d)
+        return out
+
+    def queue_summary(self, scope: str, *, now: float | None = None) -> dict:
+        self.expire_outbound_queue(scope, now=now)
+        items = self.queue_items(scope, include_text=False, now=now)
+        counts = {"queued": 0, "delivered": 0, "expired": 0, "cancelled": 0}
+        by_target: dict[str, int] = {}
+        for it in items:
+            st = it["state"]
+            counts[st] = counts.get(st, 0) + 1
+            if st == "queued":
+                by_target[it["target"]] = by_target.get(it["target"], 0) + 1
+        return {
+            "scope": scope,
+            "queued": counts.get("queued", 0),
+            "delivered": counts.get("delivered", 0),
+            "expired": counts.get("expired", 0),
+            "cancelled": counts.get("cancelled", 0),
+            "by_target": by_target,
+            "items": items[:50],
+        }
+
+    def due_queue_items_for_sender(
+        self,
+        scope: str,
+        sender: str,
+        *,
+        is_lora_rf: bool,
+        now: float | None = None,
+    ) -> list[dict]:
+        now = time.time() if now is None else float(now)
+        self.reconcile_delivery_probes(scope, now=now)
+        self.expire_outbound_queue(scope, now=now)
+        items = self.queue_items(scope, state="queued", include_text=True, now=now)
+        due = []
+        for it in items:
+            if it["target"] != sender:
+                continue
+            if it["rf_only"] and not is_lora_rf:
+                continue
+            if it["attempts"] >= MAX_QUEUE_ATTEMPTS:
+                continue
+            last_att = it.get("last_attempt")
+            if finite(last_att) and (now - float(last_att)) < MIN_ATTEMPT_INTERVAL:
+                continue
+            due.append(it)
+        return due
+
+    def record_queue_attempt(
+        self,
+        scope: str,
+        ident: str,
+        packet_id: int | None,
+        *,
+        hop_limit: int = 3,
+        now: float | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> dict:
+        now = time.time() if now is None else float(now)
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT * FROM outbound_queue WHERE scope=? AND ident=?", (scope, ident)
+            ).fetchone()
+            if not row:
+                raise MeshError(f"Queue item {ident} not found.")
+            target = row["target"]
+            probe_ident = f"swh-{ident}-{int(row['attempts']) + 1}"
+            deadline = now + float(timeout)
+            self.db.execute(
+                "INSERT OR REPLACE INTO delivery_tests VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,NULL)",  # noqa: E501
+                (
+                    probe_ident,
+                    scope,
+                    target,
+                    "send-when-heard",
+                    now,
+                    deadline,
+                    int(packet_id) if isinstance(packet_id, int) else None,
+                    int(hop_limit),
+                    "submitted" if isinstance(packet_id, int) else "reserved",
+                    json.dumps({}),
+                ),
+            )
+            new_attempts = int(row["attempts"]) + 1
+            self.db.execute(
+                "UPDATE outbound_queue SET attempts=?, last_attempt=?, last_packet_id=?, last_probe_ident=? WHERE scope=? AND ident=?",  # noqa: E501
+                (
+                    new_attempts,
+                    now,
+                    int(packet_id) if isinstance(packet_id, int) else None,
+                    probe_ident,
+                    scope,
+                    ident,
+                ),
+            )
+        if isinstance(packet_id, int):
+            self.reconcile_delivery_probes(scope, now=now)
+        return self.queue_items(scope, ident=ident, now=now)[0]
 
     def delivery_tests(
         self, scope: str, *, ident: str | None = None, limit: int = 500
@@ -328,3 +666,82 @@ class DeliveryStore:
                 (scope, ident, ident, max(1, min(int(limit), 5000))),
             ).fetchall()
         return [dict(r, relay_evidence=json.loads(r["relay_evidence"] or "{}")) for r in rows]
+
+
+def hourly_history(
+    delivery_rows: list[dict],
+    util_rows: list[dict],
+    *,
+    now: float | None = None,
+    days: float = 7.0,
+    tz: datetime.tzinfo | None = None,
+) -> dict:
+    """C2: Build 24-hour local-time strip of channelUtilization, airUtilTx, and delivery probes (<5 settled = insufficient)."""  # noqa: E501
+    now = time.time() if now is None else float(now)
+    cutoff = now - float(days) * 86400.0
+    local_tz = tz or datetime.datetime.now().astimezone().tzinfo or datetime.UTC
+
+    ch_by_hr: dict[int, list[float]] = {h: [] for h in range(24)}
+    tx_by_hr: dict[int, list[float]] = {h: [] for h in range(24)}
+    settled_by_hr: dict[int, int] = {h: 0 for h in range(24)}
+    deliv_by_hr: dict[int, int] = {h: 0 for h in range(24)}
+
+    for u in util_rows or []:
+        obs = u.get("observed")
+        if not finite(obs) or float(obs) < cutoff:
+            continue
+        hr = datetime.datetime.fromtimestamp(float(obs), tz=local_tz).hour
+        cu = u.get("channel_utilization")
+        au = u.get("air_util_tx")
+        if finite(cu):
+            ch_by_hr[hr].append(float(cu))
+        if finite(au):
+            tx_by_hr[hr].append(float(au))
+
+    for r in delivery_rows or []:
+        req_t = r.get("requested")
+        st = r.get("state")
+        if not finite(req_t) or float(req_t) < cutoff:
+            continue
+        if st not in {"delivered", "relay-ack", "failed", "timed-out"}:
+            continue
+        hr = datetime.datetime.fromtimestamp(float(req_t), tz=local_tz).hour
+        settled_by_hr[hr] += 1
+        if st == "delivered":
+            deliv_by_hr[hr] += 1
+
+    def _stats(vals: list[float]) -> dict:
+        if not vals:
+            return {"min": None, "median": None, "max": None, "samples": 0}
+        return {
+            "min": round(min(vals), 2),
+            "median": round(median(vals), 2),
+            "max": round(max(vals), 2),
+            "samples": len(vals),
+        }
+
+    hours = []
+    for h in range(24):
+        s_cnt = settled_by_hr[h]
+        d_cnt = deliv_by_hr[h]
+        sufficient = s_cnt >= 5
+        hours.append(
+            {
+                "hour": h,
+                "label": f"{h:02d}:00",
+                "channel_utilization": _stats(ch_by_hr[h]),
+                "air_util_tx": _stats(tx_by_hr[h]),
+                "settled_tests": s_cnt,
+                "delivered_tests": d_cnt,
+                "status": "measured" if sufficient else "insufficient",
+                "delivered_fraction": round(d_cnt / s_cnt, 4) if sufficient else None,
+            }
+        )
+
+    return {
+        "days": days,
+        "generated_at": now,
+        "timezone": str(local_tz),
+        "min_settled_for_rate": 5,
+        "hours": hours,
+    }

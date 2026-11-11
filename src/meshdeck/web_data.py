@@ -38,11 +38,16 @@ from meshdeck.observatory import (
     snr_rssi_history,
 )
 from meshdeck.reach import frontier_list, reach_report
-from meshdeck.station_config import antenna_heights, hub_node_id
+from meshdeck.station_config import hub_node_id
 from meshdeck.survey import SurveyStore
 from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
-from meshdeck.terrain import default_terrain_dir, evaluate_site
+from meshdeck.terrain import (
+    default_terrain_dir,
+    evaluate_site,
+    height_values_map,
+    resolve_antenna_heights,
+)
 
 
 class ReadOnlyHistory(
@@ -283,6 +288,13 @@ class ObservatoryData:
             self.analysis_cache[key] = value
             return value
 
+    def hours(self, days: float = 7.0) -> dict:
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {"scope": None, "days": days, "hours": []}
+        return self.history.hours_report(scope, days=days, now=state.get("generated_at"))
+
     def testers(self, days: float = 7.0, precise: bool = False) -> dict:
         state = self.state()
         scope = state.get("scope")
@@ -332,6 +344,16 @@ class ObservatoryData:
             self.history.delivery_tests(scope, limit=1000) if scope else []
         )
         reps = self.history.tester_reports(scope, limit=2000) if scope else []
+        rep["outbound_queue"] = (
+            self.history.queue_summary(scope, now=state.get("generated_at"))
+            if scope
+            else {"queued": 0, "delivered": 0, "expired": 0, "cancelled": 0, "by_target": {}}
+        )
+        rep["hours"] = (
+            self.history.hours_report(scope, days=7.0, now=state.get("generated_at"))
+            if scope
+            else {"hours": []}
+        )
         rep["tester_reports"] = tester_summary(
             reps,
             state.get("history", []),
@@ -375,7 +397,9 @@ class ObservatoryData:
             crit,
             front,
             terrain_dir=default_terrain_dir(db_root),
-            heights=antenna_heights(),
+            heights=height_values_map(
+                resolve_antenna_heights(nodes, [r for r in obs if r.get("kind") == "position"])
+            ),
         )
 
     def links(self, days=7, destination=None):

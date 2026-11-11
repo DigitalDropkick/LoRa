@@ -98,6 +98,18 @@
  function renderReachSection(){
   const host=$('reach-section');
   if(!host||!reachData)return;
+  const hHost=$('hours-strip');
+  if(hHost){
+   const hrs=(reachData.hours&&reachData.hours.hours)||[];
+   const q=reachData.outbound_queue||{};
+   const qLine=`<p class="caption"><strong>Send-when-heard queue:</strong> ${q.queued||0} queued · ${q.delivered||0} delivered · ${q.expired||0} expired · ${q.cancelled||0} cancelled</p>`;
+   const cols=hrs.map(h=>{
+    const rate=h.status==='insufficient'?'insufficient':Math.round((h.delivered_fraction||0)*100)+'%';
+    const cu=h.channel_utilization&&finite(h.channel_utilization.median)?h.channel_utilization.median+'%':'—';
+    return `<div style="display:inline-block;min-width:58px;padding:4px;margin:2px;border:1px solid #244a54;border-radius:4px;font-size:11px;text-align:center;"><strong>${esc(h.label)}</strong><br>Ch:${esc(cu)}<br>Probe:${esc(rate)}</div>`;
+   }).join('');
+   hHost.innerHTML=qLine+(cols?`<div><p class="caption">24-hour local-time utilization & probe delivery strip (&lt;5 settled tests = insufficient):</p>${cols}</div>`:'');
+  }
   const cr=reachData.confirmed_reach||{},secs=cr.sectors||[],front=reachData.frontier||[],lop=reachData.lopsided_paths||[],adv=reachData.hop_advisor||{};
   const far=cr.overall_farthest;
   let html=`<p><strong>Overall farthest confirmed round trip:</strong> ${far?`${esc(far.name)} (${esc(far.node)}) · ${far.distance_km} km ${far.sector} · ${far.forward_hops||'?'}→/${far.return_hops||'?'}← hops · ${esc(far.repeatability)} (${far.responses_in_window} in 7d)`:'None recorded'}</p>`;

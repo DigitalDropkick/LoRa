@@ -110,6 +110,10 @@ def create_app(data, access, maps_dir: Path | None = None):
     def reach():
         return data.reach()
 
+    @app.get("/api/hours")
+    def hours_route(days: int = Query(7, ge=1, le=90)):
+        return data.hours(days=days)
+
     @app.get("/api/testers")
     def testers(days: int = Query(7, ge=1, le=90), precise: bool = False):
         return data.testers(days=days, precise=precise)
