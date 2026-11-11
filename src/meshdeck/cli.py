@@ -181,10 +181,16 @@ def parser() -> argparse.ArgumentParser:
     site_p.add_argument("--scope", help="Radio scope")
     site_p.add_argument("--freq-mhz", type=float, default=None)
     advise_p = sub.add_parser(
-        "advise", help="Display-only hop-limit advisor from 30-day measurements"
+        "advise", help="Display-only hop-limit advisor or prioritized do-next actions"
     )
-    advise_p.add_argument("topic", choices=["hops"], nargs="?", default="hops")
+    advise_p.add_argument("topic", choices=["hops", "next"], nargs="?", default="hops")
     advise_p.add_argument("--scope", help="Radio scope")
+    testers_p = sub.add_parser(
+        "testers", help="Read summarized responder tester reports without radio traffic"
+    )
+    testers_p.add_argument("--days", type=float, default=7.0, help="Window in days (default 7)")
+    testers_p.add_argument("--scope", help="Radio scope")
+    testers_p.add_argument("--precise", action="store_true", help="Include exact coordinates")
     for operation in ("telemetry", "traceroute", "position-request"):
         request = sub.add_parser(operation, help=f"Request {operation} from a specific node")
         request.add_argument("to")
@@ -408,7 +414,24 @@ def execute(args, store, output=emit) -> int:
             priv = "precise" if args.precise else "generalized"
             out(store.survey_report(scope, node=args.node, label=args.label or None, privacy=priv))
         return 0
+    if command == "testers":
+        from meshdeck.links import tester_summary
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        st_rows = [s for s in store.stations() if s["scope"] == scope]
+        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
+        merged = store.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+        hist = store.diagnostic_history(scope, limit=5000)
+        reps = store.tester_reports(scope, limit=2000)
+        priv = "precise" if args.precise else "generalized"
+        out(tester_summary(reps, hist, merged.get("nodes", []), days=args.days, privacy=priv))
+        return 0
     if command == "advise":
+        from meshdeck.advisor import next_actions
         from meshdeck.reach import advise_hops
         from meshdeck.station_config import local_station_id
 
@@ -416,7 +439,18 @@ def execute(args, store, output=emit) -> int:
         scope = args.scope or (f"radio:{loc}" if loc else None)
         if not scope:
             raise MeshError("Supply --scope or configure local_node_id in station.toml.")
-        out(advise_hops(store.diagnostic_history(scope, limit=5000)))
+        hist = store.diagnostic_history(scope, limit=5000)
+        if args.topic == "next":
+            st_rows = [s for s in store.stations() if s["scope"] == scope]
+            snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
+            merged = store.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+            obs = store.observation_history(scope, limit=5000)
+            diag_obs = store.diagnostic_observations(scope)
+            lks = store.link_rows(scope)
+            dels = store.delivery_tests(scope, limit=1000)
+            out(next_actions(merged.get("nodes", []), hist, obs, diag_obs, lks, dels, scope=scope))
+        else:
+            out(advise_hops(hist))
         return 0
     if command in {"los", "site"}:
         from meshdeck.links import backbone, critical_nodes, link_summary

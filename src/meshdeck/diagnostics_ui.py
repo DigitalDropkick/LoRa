@@ -104,6 +104,7 @@ class DiagnosticsPane(VerticalScroll):
     }
     DiagnosticsPane Button { min-width: 8; }
     #diag-summary { height: 3; padding: 0 1; }
+    #diag-next { height: auto; max-height: 8; padding: 0 1; }
     #diag-health, #diag-sweep-status { height: 1; padding: 0 1; }
     #diag-controls { height: auto; padding: 0; }
     #diag-panels { height: 1fr; min-height: 15; }
@@ -113,7 +114,8 @@ class DiagnosticsPane(VerticalScroll):
     DiagnosticsPane .panel-title Button { width: 10; min-width: 8; }
     #diag-nodes, #diag-history, #diag-route-scroll { height: 1fr; }
     #diag-detail, #diag-raw, #diag-compare { height: auto; padding: 0 1; }
-    DiagnosticsPane.compact #diag-route-panel, DiagnosticsPane.compact #diag-health {
+    DiagnosticsPane.compact #diag-route-panel, DiagnosticsPane.compact #diag-health,
+    DiagnosticsPane.compact #diag-next-panel {
         display: none;
     }
     DiagnosticsPane.compact #diag-summary { height: 2; }
@@ -124,7 +126,7 @@ class DiagnosticsPane(VerticalScroll):
     DiagnosticsPane.compact #diag-panels { min-height: 10; }
     DiagnosticsPane.expanded #diag-summary, DiagnosticsPane.expanded #diag-health,
     DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status,
-    DiagnosticsPane.expanded #diag-monitoring {
+    DiagnosticsPane.expanded #diag-monitoring, DiagnosticsPane.expanded #diag-next-panel {
         display: none;
     }
     DiagnosticsPane.expanded #diag-panels { min-height: 5; }
@@ -147,6 +149,10 @@ class DiagnosticsPane(VerticalScroll):
     def compose(self):
         yield Static("Connect to inspect diagnostics.", id="diag-summary", markup=False)
         yield Static("", id="diag-health", markup=False)
+        with Collapsible(
+            title="Do next · recommended CLI actions", collapsed=True, id="diag-next-panel"
+        ):
+            yield Static("Do next: awaiting diagnostics…", id="diag-next", markup=False)
         with Collapsible(title="Power · critical nodes · local alerts", id="diag-monitoring"):
             with VerticalScroll(id="diag-monitor-scroll"):
                 yield Static("Monitoring not configured.", id="diag-monitor-detail", markup=False)
@@ -480,6 +486,22 @@ class DiagnosticsPane(VerticalScroll):
                 f"Session: {self.active_label or 'Unlabeled'} · No automatic transmissions. "
                 "Recent window: " + str(round(window / 60)) + "m · cache ≠ RF. Latest 500 tests."
             )
+        )
+        from meshdeck.advisor import next_actions
+
+        nxt = next_actions(
+            nodes,
+            history,
+            store.observation_history(session.scope, limit=1000),
+            observations,
+            store.link_rows(session.scope) if hasattr(store, "link_rows") else [],
+            store.delivery_tests(session.scope, limit=500)
+            if hasattr(store, "delivery_tests")
+            else [],
+            scope=session.scope,
+        )
+        self.query_one("#diag-next", Static).update(
+            Text("DO NEXT (≤6 actions)\n" + "\n".join(nxt["lines"][:6]))
         )
         local = next((n for n in nodes if n.get("local")), {})
         metrics = local.get("metrics", {})
