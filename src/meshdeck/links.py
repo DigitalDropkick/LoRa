@@ -452,7 +452,10 @@ class LinkStore:
         ident = ident or uuid.uuid4().hex
         with self.lock, self.db:
             self.db.execute(
-                "INSERT OR IGNORE INTO tester_reports VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO tester_reports "
+                "(scope,ident,sender,observed,channel,transport,hop_start,hop_limit,"
+                "snr,rssi,relay_evidence,position,position_age,outcome) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     scope,
                     ident,
@@ -472,6 +475,55 @@ class LinkStore:
             )
         return ident
 
+    def record_tester_roundtrip(
+        self,
+        scope: str,
+        *,
+        sender: str,
+        observed: float | None = None,
+        outcome: str,
+    ) -> None:
+        if not isinstance(sender, str) or not sender.startswith("!"):
+            return
+        observed = time.time() if not finite(observed) else float(observed)
+        with self.lock, self.db:
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(tester_reports)").fetchall()}
+            if "roundtrip_outcome" not in cols:
+                self.db.execute("ALTER TABLE tester_reports ADD COLUMN roundtrip_outcome TEXT")
+            row = self.db.execute(
+                "SELECT ident FROM tester_reports WHERE scope=? AND sender=? ORDER BY observed DESC LIMIT 1",  # noqa: E501
+                (scope, sender),
+            ).fetchone()
+            if row:
+                self.db.execute(
+                    "UPDATE tester_reports SET roundtrip_outcome=? WHERE scope=? AND ident=?",
+                    (str(outcome), scope, row["ident"]),
+                )
+            else:
+                ident = f"tester-rt-{sender}-{int(observed * 1000)}"
+                self.db.execute(
+                    "INSERT OR IGNORE INTO tester_reports "
+                    "(scope,ident,sender,observed,channel,transport,hop_start,hop_limit,snr,rssi,relay_evidence,position,position_age,outcome,roundtrip_outcome) "  # noqa: E501
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        scope,
+                        ident,
+                        sender,
+                        observed,
+                        0,
+                        "LoRa reception; full path Unknown",
+                        None,
+                        None,
+                        None,
+                        None,
+                        "{}",
+                        "{}",
+                        None,
+                        str(outcome),
+                        str(outcome),
+                    ),
+                )
+
     def tester_reports(self, scope: str, limit: int = 200) -> list[dict]:
         with self.lock:
             rows = self.db.execute(
@@ -479,11 +531,11 @@ class LinkStore:
                 (scope, max(1, min(int(limit), 5000))),
             ).fetchall()
         return [
-            dict(
-                r,
-                relay_evidence=json.loads(r["relay_evidence"]),
-                position=json.loads(r["position"]),
-            )
+            {
+                **dict(r),
+                "relay_evidence": json.loads(r["relay_evidence"]),
+                "position": json.loads(r["position"]),
+            }
             for r in rows
         ]
 

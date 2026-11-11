@@ -182,7 +182,7 @@ def command_category(text):
         return "cmd"
     if not words:
         return "cmd"
-    if words[0] in {"help", "status", "scripts", "more"}:
+    if words[0] in {"help", "status", "scripts", "more", "survey"}:
         return words[0]
     name = words[1] if words[0] == "run" and len(words) > 1 else words[0][1:]
     if (words[0] == "run" or words[0].startswith(".")) and re.fullmatch(
@@ -209,6 +209,7 @@ class ShellBridge:
         *,
         on_event=None,
         snapshot_provider=None,
+        survey_handler=None,
     ):
         if runner is None:
             from meshdeck import shell_runner
@@ -218,6 +219,7 @@ class ShellBridge:
         self.runner = runner
         self.on_event = on_event
         self.snapshot_provider = snapshot_provider
+        self.survey_handler = survey_handler
         self.execution_lock = threading.Lock()
         self.audit_lock = threading.Lock()
         self.probe_lock = threading.Lock()
@@ -659,6 +661,40 @@ class ShellBridge:
                     response += "\nTRUNCATED; full list: meshdeck scripts list locally"
             except shell_scripts.ScriptError as exc:
                 response = f"Script library unavailable: {exc}"
+        elif command == "survey" or command.startswith("survey "):
+            try:
+                parts = shlex.split(command)
+            except ValueError:
+                parts = command.split()
+            if len(parts) >= 2 and parts[1] == "start":
+                label = " ".join(parts[2:]).strip() or "Handheld survey"
+                if self.survey_handler is None:
+                    response = "Survey control unavailable on this bridge."
+                else:
+                    try:
+                        res = self.survey_handler("start", label, event["sender"])
+                        response = f"Survey started: {res.get('label', label)} (id {str(res.get('survey_id', ''))[:8]})"  # noqa: E501
+                    except Exception as exc:
+                        response = f"Survey refused: {exc}"
+            elif len(parts) == 2 and parts[1] == "finish":
+                if self.survey_handler is None:
+                    response = "Survey control unavailable on this bridge."
+                else:
+                    try:
+                        res = self.survey_handler("finish", "", event["sender"])
+                        response = (
+                            f"Survey finished: {res.get('label', 'survey')} "
+                            f"({res.get('breadcrumb_count', 0)} pts, "
+                            f"{len(res.get('no_reception_stretches') or [])} gap(s))"
+                        )
+                    except Exception as exc:
+                        response = f"Survey refused: {exc}"
+            else:
+                response = "Usage: !sh survey start LABEL | !sh survey finish"
+            self._state(identity, packet, "done")
+            self._audit(event, "done", request_id, exit_code=0, chunk_count=1)
+            self._reply(response[:180], event, cfg)
+            return
         elif command == "status":
             with self.execution_lock:
                 ok, reason = self._probe()

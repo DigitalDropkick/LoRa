@@ -79,3 +79,16 @@ def antenna_heights(config: dict | None = None, path: Path | None = None) -> dic
         for k, v in raw.items()
         if isinstance(k, str) and isinstance(v, (int, float)) and 0.0 <= float(v) <= 500.0
     }
+
+
+def notification_command(config: dict | None = None, path: Path | None = None) -> list[str] | None:
+    """Return configured local notification command argv list, or None when disabled/unset."""
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    notif = cfg.get("notifications") if isinstance(cfg.get("notifications"), dict) else {}
+    if notif.get("enabled") is False:
+        return None
+    cmd = notif.get("command")
+    if isinstance(cmd, list) and cmd and all(isinstance(x, str) and x.strip() for x in cmd):
+        if notif.get("enabled") is True or "enabled" not in notif:
+            return [str(x) for x in cmd]
+    return None

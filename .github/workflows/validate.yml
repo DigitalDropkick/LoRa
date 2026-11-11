@@ -20,19 +20,28 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install bubblewrap for sandbox tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          python-version: ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies and warm build cache
+        run: |
+          uv sync --frozen --all-extras --python ${{ matrix.python-version }}
+          uv build --wheel
 
       - name: Run full validation suite
-        run: |
-          uv sync --frozen --extra dev
-          ./scripts/validate.sh
+        run: ./scripts/validate.sh

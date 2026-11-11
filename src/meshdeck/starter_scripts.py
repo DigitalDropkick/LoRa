@@ -123,6 +123,83 @@ emit(f"ROOK:{local[:9]} NODES:{fmt(m.get('node_count'))}({fmt(m.get('heard_1h'))
      f"DDM1:{fmt(p.get('rssi'))}dBm/{fmt(p.get('snr'),1)}dB {age(p.get('age_seconds'))} ago "
      f"{distance}{bearing} H:{fmt(p.get('hops'))}")
 """,
+    "reach": """r = section('reach')
+c = r.get('confirmed') if isinstance(r.get('confirmed'), dict) else {}
+f = r.get('frontier') if isinstance(r.get('frontier'), list) else []
+rl = r.get('relays') if isinstance(r.get('relays'), list) else []
+p = r.get('paths') if isinstance(r.get('paths'), dict) else {}
+md = c.get('max_distance_km')
+far = str(c.get('farthest_name') or c.get('farthest_id') or 'none')
+if num(md) is not None:
+    far += '@' + fmt(md, 1) + 'km'
+emit(f"REACH:{fmt(c.get('count'))} FAR:{far} "
+     f"FRONTIER:{len(f)} RELAYS:{len(rl)} PATHS:{len(p)}")
+""",
+    "frontier": """r = section('reach')
+items = r.get('frontier') if isinstance(r.get('frontier'), list) else []
+if not items:
+    emit("FRONTIER: none")
+else:
+    parts = []
+    for it in items[:4]:
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get('name') or it.get('id') or '?')[:10]
+        dk = it.get('distance_km')
+        d = fmt(dk, 1) + 'km' if num(dk) is not None else '?km'
+        b = str(it.get('bearing') or '')
+        h = 'H' + str(int(it['hops'])) if num(it.get('hops')) is not None else 'H?'
+        parts.append(f"{nm}:{d}{b}({h})")
+    emit("FRONTIER " + " | ".join(parts))
+""",
+    "relays": """r = section('reach')
+items = r.get('relays') if isinstance(r.get('relays'), list) else []
+if not items:
+    emit("RELAYS: none")
+else:
+    parts = []
+    for it in items[:4]:
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get('name') or it.get('id') or '?')[:10]
+        dep = fmt(it.get('dependents'))
+        bb = fmt(it.get('backbone_links'))
+        parts.append(f"{nm}:{dep}dep/{bb}bb")
+    emit("RELAYS " + " | ".join(parts))
+""",
+    "next": """r = section('reach')
+items = r.get('next') if isinstance(r.get('next'), list) else []
+if not items:
+    emit("NEXT: no immediate actions")
+else:
+    emit("NEXT: " + " ; ".join(str(x) for x in items[:2]))
+""",
+    "path": """import sys
+r = section('reach')
+paths = r.get('paths') if isinstance(r.get('paths'), dict) else {}
+q = (sys.argv[1].strip().lower() if len(sys.argv) > 1 else '')
+if not q:
+    emit(f"PATHS:{len(paths)} cached. Usage: !sh .path NODE")
+else:
+    match = None
+    for nid, info in paths.items():
+        if not isinstance(info, dict):
+            continue
+        nm = str(info.get('name') or '').lower()
+        if q == nid.lower() or nid.lower().endswith(q.lstrip('!')) or (nm and q in nm):
+            match = (nid, info)
+            break
+    if not match:
+        emit(f"PATH {q[:16]}: no backbone path recorded")
+    else:
+        nid, info = match
+        chain = '>'.join(str(x) for x in (info.get('path') or [])[:6]) or nid
+        ms = info.get('min_snr_db')
+        snr = fmt(ms, 1) + 'dB' if num(ms) is not None else '?dB'
+        nm_lbl = info.get('name') or nid
+        emit(f"PATH {nm_lbl}: {chain} "
+             f"({fmt(info.get('hops'))}h min:{snr} {fmt(info.get('count'))}x)")
+""",
     "svcs": """s = section('services')
 def state(name):
     value = s.get(name)

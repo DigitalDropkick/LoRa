@@ -14,6 +14,8 @@ from platformdirs import user_data_path
 from meshdeck.delivery import SCHEMA as DELIVERY_SCHEMA
 from meshdeck.delivery import DeliveryStore
 from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
+from meshdeck.digest import SCHEMA as DIGEST_SCHEMA
+from meshdeck.digest import DigestStore
 from meshdeck.links import SCHEMA as LINKS_SCHEMA
 from meshdeck.links import LinkStore
 from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
@@ -50,6 +52,7 @@ class Store(
     LinkStore,
     DeliveryStore,
     SurveyStore,
+    DigestStore,
 ):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
@@ -93,6 +96,10 @@ class Store(
         self.db.executescript(LINKS_SCHEMA)
         self.db.executescript(DELIVERY_SCHEMA)
         self.db.executescript(SURVEY_SCHEMA)
+        self.db.executescript(DIGEST_SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(tester_reports)").fetchall()}
+        if "roundtrip_outcome" not in cols:
+            self.db.execute("ALTER TABLE tester_reports ADD COLUMN roundtrip_outcome TEXT")
         self.db.execute(
             "INSERT OR IGNORE INTO station_receipts "
             "SELECT scope,ident,scope,NULL,observed FROM network_observations"

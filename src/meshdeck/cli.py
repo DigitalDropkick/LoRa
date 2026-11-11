@@ -248,6 +248,16 @@ def parser() -> argparse.ArgumentParser:
     for operation in ("reboot", "shutdown"):
         s = sub.add_parser(operation, help=f"Request local radio {operation}")
         s.add_argument("--yes", action="store_true")
+    dg_cmd = sub.add_parser(
+        "digest", help="Print network digest and evaluate alerts (no radio needed)"
+    )
+    dg_cmd.add_argument("--scope", help="Radio scope (default: latest observed scope)")
+    dg_cmd.add_argument("--days", type=float, default=7.0, help="Window in days (default: 7)")
+    dg_cmd.add_argument(
+        "--notify",
+        action="store_true",
+        help="Pipe digest to configured local notification command",
+    )
     profile = sub.add_parser("profiles", help="Save or list connection profiles")
     profile.add_argument("--save", metavar="NAME", help="Save the selected transport as NAME")
     return p
@@ -413,6 +423,24 @@ def execute(args, store, output=emit) -> int:
         else:
             priv = "precise" if args.precise else "generalized"
             out(store.survey_report(scope, node=args.node, label=args.label or None, privacy=priv))
+        return 0
+    if command == "digest":
+        from meshdeck.digest import build_digest, evaluate_alerts, send_notification
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else "radio:local")
+        st_rows = [s for s in store.stations() if s["scope"] == scope]
+        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
+        snap = store.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+        rep = build_digest(store, scope, snap, days=args.days)
+        rep["alerts"] = evaluate_alerts(store, scope, snap, notify=args.notify)
+        if args.notify:
+            rep["digest_notification"] = send_notification(rep["text"])
+        if args.json:
+            out(rep)
+        else:
+            print(rep["text"])
         return 0
     if command == "testers":
         from meshdeck.links import tester_summary

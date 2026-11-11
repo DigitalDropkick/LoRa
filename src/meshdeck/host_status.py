@@ -89,6 +89,93 @@ def _ipv4(value):
         return None
 
 
+def _safe_label(val, limit=24):
+    if not isinstance(val, str):
+        return None
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", val).strip()
+    return cleaned[:limit] if cleaned else None
+
+
+def _sanitize_reach(raw):
+    raw = _dict(raw)
+    conf = _dict(raw.get("confirmed"))
+    frontier_in = raw.get("frontier") if isinstance(raw.get("frontier"), list) else []
+    relays_in = raw.get("relays") if isinstance(raw.get("relays"), list) else []
+    next_in = raw.get("next") if isinstance(raw.get("next"), list) else []
+    paths_in = _dict(raw.get("paths"))
+
+    frontier_out = []
+    for item in frontier_in[:10]:
+        item = _dict(item)
+        nid = _node(item.get("id"))
+        if not nid:
+            continue
+        dist = _number(item.get("distance_km"), 0, 21000)
+        frontier_out.append(
+            {
+                "id": nid,
+                "name": _safe_label(item.get("name"), 16) or nid[-4:],
+                "distance_km": round(float(dist), 1) if dist is not None else None,
+                "bearing": _enum(
+                    item.get("bearing"), {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}, None
+                ),
+                "hops": _number(item.get("hops"), 0, 15),
+            }
+        )
+
+    relays_out = []
+    for item in relays_in[:10]:
+        item = _dict(item)
+        nid = _node(item.get("id") or item.get("node"))
+        if not nid:
+            continue
+        relays_out.append(
+            {
+                "id": nid,
+                "name": _safe_label(item.get("name"), 16) or nid[-4:],
+                "dependents": int(_number(item.get("dependents"), 0, 10000) or 0),
+                "backbone_links": int(_number(item.get("backbone_links"), 0, 10000) or 0),
+            }
+        )
+
+    next_out = []
+    for line in next_in[:6]:
+        s = _safe_label(line, 140)
+        if s:
+            next_out.append(s)
+
+    paths_out = {}
+    for k, v in itertools.islice(paths_in.items(), 40):
+        nid = _node(k)
+        v = _dict(v)
+        if not nid:
+            continue
+        hops_raw = v.get("path") if isinstance(v.get("path"), list) else []
+        clean_hops = [_safe_label(h, 12) for h in hops_raw[:10] if _safe_label(h, 12)]
+        snr = _number(v.get("min_snr_db"), -100, 100)
+        paths_out[nid] = {
+            "name": _safe_label(v.get("name"), 16) or nid[-4:],
+            "path": clean_hops,
+            "hops": int(_number(v.get("hops"), 0, 15) or max(0, len(clean_hops) - 1)),
+            "min_snr_db": round(float(snr), 1) if snr is not None else None,
+            "count": int(_number(v.get("count"), 0, 100000) or 0),
+        }
+
+    max_d = _number(conf.get("max_distance_km"), 0, 21000)
+    return {
+        "confirmed": {
+            "count": int(_number(conf.get("count"), 0, 100000) or 0),
+            "max_distance_km": round(float(max_d), 1) if max_d is not None else None,
+            "farthest_name": _safe_label(conf.get("farthest_name"), 16),
+            "farthest_id": _node(conf.get("farthest_id")),
+        },
+        "frontier": frontier_out,
+        "relays": relays_out,
+        "next": next_out,
+        "paths": paths_out,
+    }
+
+
 def sanitize(value):
     """Rebuild the complete whitelist, rejecting arbitrary extra keys and text."""
     value = _dict(value)
@@ -185,6 +272,7 @@ def sanitize(value):
             ),
         },
     }
+    result["reach"] = _sanitize_reach(value.get("reach"))
     return result
 
 
@@ -620,5 +708,6 @@ def collect(mesh_snapshot=None):
         },
         "vitals": _vitals(),
         "mesh": mesh_summary(mesh_snapshot),
+        "reach": _dict(mesh_snapshot).get("reach") or {},
     }
     return sanitize(result)
