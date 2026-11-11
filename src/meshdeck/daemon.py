@@ -210,8 +210,67 @@ class RadioDaemon:
                 daemon=True,
                 name="daemon-tester-roundtrip",
             ).start()
+        if event.get("direction") != "out" and isinstance(event.get("sender"), str):
+            threading.Thread(
+                target=self._maybe_dispatch_when_heard,
+                args=(event,),
+                daemon=True,
+                name="daemon-send-when-heard",
+            ).start()
         self._maybe_opportunistic_probe(event)
         self._broadcast(event)
+
+    def _maybe_dispatch_when_heard(self, event: dict):
+        """C1: Send queued outbound_queue messages within 5s when target is heard over LoRa."""
+        try:
+            from meshdeck.diagnostics import classify_rf_evidence, finite
+            from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
+
+            sender = event.get("sender")
+            if not isinstance(sender, str) or not sender.startswith("!"):
+                return
+            snap = self.session.snapshot or {}
+            local_id = snap.get("local_id")
+            if sender == local_id:
+                return
+            scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+            rf = classify_rf_evidence(event)
+            is_lora_rf = bool(rf["rf_reception"] and not rf["mqtt_assisted"])
+
+            # Wait 0.5s (well within the 5s window) so any immediate ACK/routing settles
+            time.sleep(0.5)
+            now = time.time()
+            due = self.store.due_queue_items_for_sender(
+                scope, sender, is_lora_rf=is_lora_rf, now=now
+            )
+            if not due:
+                return
+            if self.sweeps.command("status").get("state") in {"running", "paused"}:
+                return
+            nodes = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
+            base_node = nodes.get(local_id, {})
+            local_metrics = base_node.get("metrics") or {}
+            ch_util = local_metrics.get("channelUtilization")
+            tx_util = local_metrics.get("airUtilTx")
+            if (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (
+                finite(tx_util) and tx_util >= TX_HOLD
+            ):
+                return
+
+            item = due[0]
+            with self.session_lock:
+                sent_ev = self.session.call(
+                    "send",
+                    text=item["text"],
+                    to=item["target"],
+                    channel=int(item.get("channel") or 0),
+                )
+            pkt_id = sent_ev.get("packet_id") if isinstance(sent_ev, dict) else None
+            if isinstance(pkt_id, int):
+                self._own_sent_packet_ids.add(pkt_id)
+            self.store.record_queue_attempt(scope, item["ident"], pkt_id, now=time.time())
+        except Exception as exc:
+            logger.warning("Send-when-heard dispatch error (%s)", type(exc).__name__)
 
     def _maybe_opportunistic_probe(self, event: dict):
         try:
@@ -843,6 +902,16 @@ class RadioDaemon:
                             result = self.shell_bridge.test_script(
                                 args.get("name"), args.get("args", [])
                             )
+                        elif op == "queue_send":
+                            scope = (self.session.snapshot or {}).get("scope") or "radio:local"
+                            result = self.store.enqueue_when_heard(
+                                scope,
+                                args.get("to", ""),
+                                args.get("text", ""),
+                                channel=int(args.get("channel", 0)),
+                                expires_hours=float(args.get("expires_hours", 24.0)),
+                                rf_only=bool(args.get("rf_only", True)),
+                            )
                         elif op == "ping":
                             result = "pong"
                         elif op == "snapshot":
@@ -902,11 +971,27 @@ class RadioDaemon:
                     collect_once(self.store, scope, self.socket_path, allow_transmit=True)
 
             with contextlib.suppress(Exception):
-                scope = (self.session.snapshot or {}).get("scope")
+                snap = self.session.snapshot or {}
+                scope = snap.get("scope")
                 if scope:
+                    local_id = snap.get("local_id")
+                    local_n = next(
+                        (
+                            n
+                            for n in (snap.get("nodes") or [])
+                            if isinstance(n, dict) and (n.get("id") == local_id or n.get("local"))
+                        ),
+                        {},
+                    )
+                    m = local_n.get("metrics") or {}
+                    self.store.record_local_utilization(
+                        scope, m.get("channelUtilization"), m.get("airUtilTx")
+                    )
+                    self.store.reconcile_delivery_probes(scope)
+                    self.store.expire_outbound_queue(scope)
                     from meshdeck.digest import evaluate_alerts
 
-                    evaluate_alerts(self.store, scope, self.session.snapshot, notify=True)
+                    evaluate_alerts(self.store, scope, snap, notify=True)
 
             try:
                 self.monitor.tick(self.session.snapshot, self.session.connected)

@@ -282,6 +282,7 @@ class MeshDeckApp(App):
                         id="message",
                     )
                     yield Button("Send", variant="success", id="send")
+                    yield Button("Queue until heard", id="queue-send")
             with TabPane("Nodes", id="nodes-tab"):
                 yield Input(
                     placeholder="Filter nodes by name or !id (/ to focus)", id="node-filter"
@@ -920,6 +921,9 @@ class MeshDeckApp(App):
             f"{count}/233 UTF-8 bytes · ~{packets} packet(s) · {hint}"
         )
         self.view("#send", Button).disabled = count > 233 or not message.strip()
+        conv = self.view("#conversation", Select).value
+        is_dm = isinstance(conv, str) and conv.startswith("!")
+        self.view("#queue-send", Button).disabled = not is_dm or count > 200 or not message.strip()
 
     def move_message_history(self, direction):
         if not self.message_history:
@@ -943,6 +947,32 @@ class MeshDeckApp(App):
     @on(Input.Submitted, "#message")
     def message_submitted(self):
         self.send_message()
+
+    def queue_message(self):
+        value = self.view("#conversation", Select).value
+        if not isinstance(value, str) or not value.startswith("!"):
+            self.notify("Select a direct-message node to queue until heard.", severity="warning")
+            return
+        field = self.view("#message", Input)
+        text = field.value
+        if not text.strip():
+            self.notify("Type a message before queuing.", severity="warning")
+            return
+        if len(text.encode("utf-8")) > 200:
+            self.notify("Queued message must be 200 UTF-8 bytes or fewer.", severity="error")
+            return
+        scope = (
+            (self.session.scope if self.session else None)
+            or self.snap.get("scope")
+            or (f"radio:{self.snap['local_id']}" if self.snap.get("local_id") else "radio:local")
+        )
+        try:
+            item = self.store.enqueue_when_heard(scope, value, text, rf_only=True)
+            field.value = ""
+            self.notify(f"Queued until {value} is heard over LoRa (ID {item['ident']}).")
+            self.activity(f"Queued send-when-heard {item['ident']} -> {value}")
+        except MeshError as exc:
+            self.error(exc)
 
     def send_message(self):
         value = self.view("#conversation", Select).value

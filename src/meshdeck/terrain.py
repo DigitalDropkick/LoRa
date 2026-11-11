@@ -135,6 +135,103 @@ def _interpolate_point(
     return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
 
 
+def resolve_antenna_heights(
+    nodes: list[dict] | None = None,
+    position_observations: list[dict] | None = None,
+    *,
+    terrain_dir: Path | None = None,
+    configured_heights: dict[str, float] | None = None,
+) -> dict[str, dict]:
+    """C3: Resolve per-node antenna height above ground.
+    Precedence: station.toml -> derived ("from reported altitude", 1..150 m, >=3 reports within 10 m) -> 2.0 m default.
+    """  # noqa: E501
+    from statistics import median
+
+    from meshdeck.station_config import antenna_heights
+
+    tdir = Path(terrain_dir) if terrain_dir else default_terrain_dir()
+    cfg = dict(configured_heights) if isinstance(configured_heights, dict) else antenna_heights()
+
+    samples_by_node: dict[str, list[tuple[float, float, float]]] = {}
+    for row in position_observations or []:
+        if not isinstance(row, dict):
+            continue
+        nid = row.get("node") or (row.get("evidence") or {}).get("sender")
+        if not isinstance(nid, str) or not nid.startswith("!"):
+            continue
+        meas = row.get("measurements") if isinstance(row.get("measurements"), dict) else row
+        pos = meas.get("position") if isinstance(meas.get("position"), dict) else meas
+        coords = _coordinates(pos)
+        alt = pos.get("altitude")
+        if coords and finite(alt):
+            samples_by_node.setdefault(nid, []).append((coords[0], coords[1], float(alt)))
+
+    all_ids = set(cfg) | set(samples_by_node)
+    for n in nodes or []:
+        if isinstance(n, dict) and isinstance(n.get("id"), str):
+            nid = n["id"]
+            all_ids.add(nid)
+            pos = n.get("position") if isinstance(n.get("position"), dict) else {}
+            coords = _coordinates(pos)
+            alt = pos.get("altitude")
+            if coords and finite(alt) and nid not in samples_by_node:
+                samples_by_node.setdefault(nid, []).append((coords[0], coords[1], float(alt)))
+
+    resolved: dict[str, dict] = {}
+    for nid in sorted(all_ids):
+        if nid in cfg and finite(cfg[nid]) and float(cfg[nid]) > 0:
+            resolved[nid] = {
+                "height_m": round(float(cfg[nid]), 2),
+                "source": "station.toml",
+            }
+            continue
+
+        agls: list[float] = []
+        for lat, lon, alt in samples_by_node.get(nid, []):
+            try:
+                ground = elevation(lat, lon, terrain_dir=tdir)
+            except MeshError:
+                ground = None
+            if ground is None:
+                continue
+            agl = float(alt) - float(ground)
+            if 1.0 <= agl <= 150.0:
+                agls.append(agl)
+
+        derived_val = None
+        if len(agls) >= 3:
+            s_agls = sorted(agls)
+            best_cluster: list[float] = []
+            for i in range(len(s_agls)):
+                cluster = [x for x in s_agls[i:] if x - s_agls[i] <= 10.0]
+                if len(cluster) >= 3 and len(cluster) >= len(best_cluster):
+                    best_cluster = cluster
+            if len(best_cluster) >= 3:
+                derived_val = round(float(median(best_cluster)), 2)
+
+        if derived_val is not None:
+            resolved[nid] = {
+                "height_m": derived_val,
+                "source": "from reported altitude",
+            }
+        else:
+            resolved[nid] = {
+                "height_m": DEFAULT_HEIGHT_M,
+                "source": "default 2.0 m",
+            }
+    return resolved
+
+
+def height_values_map(resolved: dict[str, dict] | dict[str, float] | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for k, v in (resolved or {}).items():
+        if isinstance(v, dict) and finite(v.get("height_m")):
+            out[k] = float(v["height_m"])
+        elif finite(v):
+            out[k] = float(v)
+    return out
+
+
 def sample_count_for_distance(distance_m: float) -> int:
     """A2 rule: one sample per 30 m, minimum 50, maximum 4000."""
     if not finite(distance_m) or distance_m <= 0:
@@ -200,6 +297,8 @@ def line_of_sight(
     *,
     height_a_m: float = DEFAULT_HEIGHT_M,
     height_b_m: float = DEFAULT_HEIGHT_M,
+    height_a_source: str = "default 2.0 m",
+    height_b_source: str = "default 2.0 m",
     freq_mhz: float | None = None,
     freq_source: str | None = None,
     samples: int | None = None,
@@ -222,6 +321,8 @@ def line_of_sight(
             "distance_km": round(total_m / 1000.0, 2),
             "height_a_m": float(height_a_m),
             "height_b_m": float(height_b_m),
+            "height_a_source": height_a_source,
+            "height_b_source": height_b_source,
             "freq_mhz": used_freq,
             "freq_source": used_source,
             "worst_clearance_point": None,
@@ -248,6 +349,8 @@ def line_of_sight(
             "distance_km": round(total_m / 1000.0, 2),
             "height_a_m": float(height_a_m),
             "height_b_m": float(height_b_m),
+            "height_a_source": height_a_source,
+            "height_b_source": height_b_source,
             "freq_mhz": used_freq,
             "freq_source": used_source,
             "worst_clearance_point": pt0,
@@ -304,6 +407,8 @@ def line_of_sight(
         "distance_km": round(total_m / 1000.0, 2),
         "height_a_m": float(height_a_m),
         "height_b_m": float(height_b_m),
+        "height_a_source": height_a_source,
+        "height_b_source": height_b_source,
         "freq_mhz": used_freq,
         "freq_source": used_source,
         "worst_clearance_point": worst_clearance_pt,
