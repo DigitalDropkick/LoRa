@@ -48,10 +48,10 @@ _downloader = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_downloader)
 
 PROFILES = {
-    "bluegrass-aerial": {"bounds": [-84.65, 38.0, -84.42, 38.29], "factor": 4, "maxzoom": 18},
+    "bluegrass-aerial": {"bounds": [-84.72, 37.95, -84.35, 38.31], "factor": 4, "maxzoom": 18},
     # Lexington fills out already downloaded source tiles; no additional sources needed.
     "lexington-aerial": {
-        "bounds": [-84.5382, 38.01391, -84.47, 38.08172], "factor": 1, "maxzoom": 20,
+        "bounds": [-84.548, 38.005, -84.455, 38.156], "factor": 1, "maxzoom": 20,
     },
     # One statute mile out from each edge of the original Georgetown rectangle.
     "georgetown-aerial": {

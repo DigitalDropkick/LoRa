@@ -39,7 +39,7 @@ REGIONS = {
     "bluegrass-aerial": (
         "Georgetown–Lexington aerial corridor",
         "aerial",
-        [-84.65, 38.0, -84.42, 38.29],
+        [-84.72, 37.95, -84.35, 38.31],
     ),
     "georgetown-aerial": (
         "Georgetown native-detail aerial",
@@ -49,7 +49,7 @@ REGIONS = {
     "lexington-aerial": (
         "Central Lexington native-detail aerial",
         "aerial",
-        [-84.53, 38.02, -84.47, 38.07],
+        [-84.548, 38.005, -84.455, 38.156],
     ),
 }
 
