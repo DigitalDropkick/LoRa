@@ -36,6 +36,12 @@ def event(packet=1, text="!sh hostname", **changes):
 
 @pytest.fixture
 def bridge(tmp_path):
+    station_toml = tmp_path / "config/station.toml"
+    station_toml.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    station_toml.write_text(
+        '[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n'
+    )
+    station_toml.chmod(0o600)
     cfg = dict(DEFAULTS, public_key=KEY, enabled=True)
     save_config(tmp_path / "config/shell-bridge.json", cfg)
     runner = Mock()
@@ -225,6 +231,9 @@ def test_utf8_chunks_and_truncation(bridge):
 
 
 def test_enrollment_requires_expected_ownership_and_stays_disabled(tmp_path, capsys):
+    st_toml = tmp_path / "station.toml"
+    st_toml.write_text('[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n')
+    st_toml.chmod(0o600)
     args = [
         "--config-dir",
         str(tmp_path),
@@ -542,3 +551,16 @@ def test_disabled_fallback_keeps_sanitized_audit(monkeypatch):
     assert events[0]["outcome"] == "rejected"
     assert "private" not in json.dumps(events)
     assert fallback.status()["audit"]["rejected"] == 1
+
+
+def test_unconfigured_pinned_node_stays_disabled_without_raising(tmp_path):
+    send = Mock()
+    bridge = ShellBridge(send, tmp_path / "empty_cfg", Mock(), tmp_path / "state")
+    try:
+        st = bridge.status()
+        assert st["enabled"] is False
+        assert st["execution_enabled"] is False
+        assert st["pinned_node"] is None
+        assert "pinned node not configured" in st["error"]
+    finally:
+        bridge.close()

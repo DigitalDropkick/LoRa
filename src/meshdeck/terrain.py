@@ -1,4 +1,4 @@
-"""Step 8: Offline 1-arc-second (.hgt) terrain line-of-sight and candidate site scoring.
+"""Step 8 & Part A (A2/A3): Offline 1-arc-second (.hgt) terrain line-of-sight and site scoring.
 
 Terrain only: knows nothing about trees, buildings, antenna gain, or RF noise.
 """
@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import struct
+from collections import OrderedDict
 from pathlib import Path
 
 from platformdirs import user_data_path
@@ -25,6 +26,9 @@ EFFECTIVE_EARTH_RADIUS_M = (4.0 / 3.0) * EARTH_RADIUS_M
 SPEED_OF_LIGHT = 299792458.0
 DEFAULT_HEIGHT_M = 2.0
 DEFAULT_FREQ_MHZ = 915.0
+MIN_SAMPLES = 50
+MAX_SAMPLES = 4000
+SAMPLE_STEP_M = 30.0
 TERRAIN_NOTE = "terrain only — trees, buildings, antenna gain and noise are not modeled"
 
 
@@ -54,6 +58,7 @@ def load_terrain_manifest(terrain_dir: Path | None = None) -> dict:
 
 
 _VERIFIED_TILE_CACHE: dict[tuple[str, float], bytes] = {}
+_PROFILE_CACHE: OrderedDict[tuple, list[dict]] = OrderedDict()
 
 
 def _read_verified_tile(tdir: Path, name: str) -> bytes | None:
@@ -94,7 +99,6 @@ def elevation(lat: float, lon: float, terrain_dir: Path | None = None) -> float 
         return None
     lat_floor = math.floor(float(lat))
     lon_floor = math.floor(float(lon))
-    # Row 0 is the northern edge (lat_floor + 1), Row 3600 is the southern edge (lat_floor)
     u = (float(lon) - lon_floor) * (HGT_SAMPLES - 1)
     v = ((lat_floor + 1.0) - float(lat)) * (HGT_SAMPLES - 1)
     col0 = max(0, min(HGT_SAMPLES - 2, int(math.floor(u))))
@@ -131,31 +135,61 @@ def _interpolate_point(
     return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
 
 
+def sample_count_for_distance(distance_m: float) -> int:
+    """A2 rule: one sample per 30 m, minimum 50, maximum 4000."""
+    if not finite(distance_m) or distance_m <= 0:
+        return MIN_SAMPLES
+    return max(MIN_SAMPLES, min(MAX_SAMPLES, math.ceil(float(distance_m) / SAMPLE_STEP_M)))
+
+
 def profile(
     a: tuple[float, float],
     b: tuple[float, float],
     terrain_dir: Path | None = None,
     *,
-    samples: int = 200,
+    samples: int | None = None,
 ) -> list[dict]:
-    """Ground elevation profile along the path between a and b."""
-    samples = max(2, min(int(samples), 2000))
+    """Ground elevation profile along the path between a and b (1 sample per 30 m, 50..4000)."""
+    tdir = Path(terrain_dir) if terrain_dir else default_terrain_dir()
     total_m = _great_circle_distance_m(a, b)
+    count = (
+        sample_count_for_distance(total_m)
+        if samples is None
+        else max(MIN_SAMPLES, min(int(samples), MAX_SAMPLES))
+    )
+    mpath = tdir / "manifest.json"
+    mtime = mpath.stat().st_mtime if mpath.exists() else 0.0
+    cache_key = (
+        round(float(a[0]), 6),
+        round(float(a[1]), 6),
+        round(float(b[0]), 6),
+        round(float(b[1]), 6),
+        count,
+        str(tdir),
+        mtime,
+    )
+    if cache_key in _PROFILE_CACHE:
+        _PROFILE_CACHE.move_to_end(cache_key)
+        return _PROFILE_CACHE[cache_key]
+
     out = []
-    for i in range(samples + 1):
-        t = i / samples
+    for i in range(count + 1):
+        t = i / count
         pt = _interpolate_point(a, b, t)
-        elev = elevation(pt[0], pt[1], terrain_dir=terrain_dir)
+        elev = elevation(pt[0], pt[1], terrain_dir=tdir)
         out.append(
             {
                 "index": i,
-                "fraction": round(t, 4),
+                "fraction": round(t, 6),
                 "distance_m": round(total_m * t, 2),
                 "latitude": round(pt[0], 6),
                 "longitude": round(pt[1], 6),
                 "elevation_m": elev,
             }
         )
+    if len(_PROFILE_CACHE) >= 512:
+        _PROFILE_CACHE.popitem(last=False)
+    _PROFILE_CACHE[cache_key] = out
     return out
 
 
@@ -168,9 +202,9 @@ def line_of_sight(
     height_b_m: float = DEFAULT_HEIGHT_M,
     freq_mhz: float | None = None,
     freq_source: str | None = None,
-    samples: int = 200,
+    samples: int | None = None,
 ) -> dict:
-    """Evaluate terrain line of sight with 4/3 earth curvature and 60% first Fresnel zone."""
+    """Evaluate terrain LOS with 4/3 earth curvature, 60% F1, and separate clearance/Fresnel tracking."""  # noqa: E501
     used_freq = float(freq_mhz) if (finite(freq_mhz) and float(freq_mhz) > 0) else DEFAULT_FREQ_MHZ
     used_source = freq_source or (
         "radio config" if (finite(freq_mhz) and float(freq_mhz) > 0) else "fallback 915.0 MHz"
@@ -178,16 +212,20 @@ def line_of_sight(
     wavelength_m = SPEED_OF_LIGHT / (used_freq * 1e6)
     pts = profile(a, b, terrain_dir=terrain_dir, samples=samples)
     total_m = pts[-1]["distance_m"] if pts else 0.0
+    sample_count = len(pts) - 1 if pts else 0
 
     if not pts or any(p["elevation_m"] is None for p in pts):
         return {
             "verdict": "unknown",
+            "samples": sample_count,
             "distance_m": round(total_m, 2),
             "distance_km": round(total_m / 1000.0, 2),
             "height_a_m": float(height_a_m),
             "height_b_m": float(height_b_m),
             "freq_mhz": used_freq,
             "freq_source": used_source,
+            "worst_clearance_point": None,
+            "worst_fresnel_point": None,
             "worst_point": None,
             "note": TERRAIN_NOTE,
         }
@@ -196,27 +234,32 @@ def line_of_sight(
     end_abs = pts[-1]["elevation_m"] + float(height_b_m)
 
     if total_m < 1.0:
+        pt0 = {
+            "distance_from_a_m": 0.0,
+            "clearance_m": round(min(float(height_a_m), float(height_b_m)), 2),
+            "fresnel_60_margin_m": round(min(float(height_a_m), float(height_b_m)), 2),
+            "latitude": pts[0]["latitude"],
+            "longitude": pts[0]["longitude"],
+        }
         return {
             "verdict": "clear",
+            "samples": sample_count,
             "distance_m": round(total_m, 2),
             "distance_km": round(total_m / 1000.0, 2),
             "height_a_m": float(height_a_m),
             "height_b_m": float(height_b_m),
             "freq_mhz": used_freq,
             "freq_source": used_source,
-            "worst_point": {
-                "distance_from_a_m": 0.0,
-                "clearance_m": round(min(float(height_a_m), float(height_b_m)), 2),
-                "fresnel_60_margin_m": round(min(float(height_a_m), float(height_b_m)), 2),
-                "latitude": pts[0]["latitude"],
-                "longitude": pts[0]["longitude"],
-            },
+            "worst_clearance_point": pt0,
+            "worst_fresnel_point": pt0,
+            "worst_point": pt0,
             "note": TERRAIN_NOTE,
         }
 
-    worst_los_clearance = float("inf")
-    worst_fresnel_margin = float("inf")
-    worst_pt = None
+    min_los_clearance = float("inf")
+    min_fresnel_margin = float("inf")
+    worst_clearance_pt = None
+    worst_fresnel_pt = None
 
     for p in pts[1:-1]:
         d1 = p["distance_m"]
@@ -229,36 +272,43 @@ def line_of_sight(
         f60_r = 0.6 * f1_r
         los_clearance = sight_h - eff_terrain_h
         fresnel_margin = los_clearance - f60_r
-        if fresnel_margin < worst_fresnel_margin:
-            worst_fresnel_margin = fresnel_margin
-            worst_los_clearance = los_clearance
-            worst_pt = {
-                "distance_from_a_m": round(d1, 2),
-                "clearance_m": round(los_clearance, 2),
-                "fresnel_60_margin_m": round(fresnel_margin, 2),
-                "terrain_elevation_m": p["elevation_m"],
-                "earth_bulge_m": round(bulge_m, 2),
-                "fresnel_60_radius_m": round(f60_r, 2),
-                "latitude": p["latitude"],
-                "longitude": p["longitude"],
-            }
+        sample_info = {
+            "distance_from_a_m": round(d1, 2),
+            "clearance_m": round(los_clearance, 2),
+            "fresnel_60_margin_m": round(fresnel_margin, 2),
+            "terrain_elevation_m": p["elevation_m"],
+            "earth_bulge_m": round(bulge_m, 2),
+            "fresnel_60_radius_m": round(f60_r, 2),
+            "latitude": p["latitude"],
+            "longitude": p["longitude"],
+        }
+        if los_clearance < min_los_clearance:
+            min_los_clearance = los_clearance
+            worst_clearance_pt = sample_info
+        if fresnel_margin < min_fresnel_margin:
+            min_fresnel_margin = fresnel_margin
+            worst_fresnel_pt = sample_info
 
-    if worst_los_clearance <= 0.0:
+    if min_los_clearance <= 0.0:
         verdict = "obstructed"
-    elif worst_fresnel_margin < 0.0:
+    elif min_fresnel_margin < 0.0:
         verdict = "marginal"
     else:
         verdict = "clear"
 
+    primary_worst = worst_clearance_pt if verdict == "obstructed" else worst_fresnel_pt
     return {
         "verdict": verdict,
+        "samples": sample_count,
         "distance_m": round(total_m, 2),
         "distance_km": round(total_m / 1000.0, 2),
         "height_a_m": float(height_a_m),
         "height_b_m": float(height_b_m),
         "freq_mhz": used_freq,
         "freq_source": used_source,
-        "worst_point": worst_pt,
+        "worst_clearance_point": worst_clearance_pt,
+        "worst_fresnel_point": worst_fresnel_pt,
+        "worst_point": primary_worst,
         "note": TERRAIN_NOTE,
     }
 
@@ -284,6 +334,7 @@ def calibrate_terrain(
     observed_pairs = set()
     two_way_counts = {"clear": 0, "marginal": 0, "obstructed": 0, "unknown": 0}
     one_way_counts = {"clear": 0, "marginal": 0, "obstructed": 0, "unknown": 0}
+    link_verdicts = {}
 
     for lk in summarized_links or []:
         na, nb = lk["node_a"], lk["node_b"]
@@ -298,9 +349,14 @@ def calibrate_terrain(
             height_b_m=heights.get(nb, DEFAULT_HEIGHT_M),
             freq_mhz=freq_mhz,
             freq_source=freq_source,
-            samples=80,
         )
         v = res["verdict"]
+        link_verdicts[f"{na}<->{nb}"] = {
+            "directionality": lk.get("directionality"),
+            "verdict": v,
+            "samples": res["samples"],
+            "distance_km": res["distance_km"],
+        }
         if lk.get("directionality") == "two-way":
             two_way_counts[v] = two_way_counts.get(v, 0) + 1
         else:
@@ -323,7 +379,6 @@ def calibrate_terrain(
                 height_b_m=heights.get(nb, DEFAULT_HEIGHT_M),
                 freq_mhz=freq_mhz,
                 freq_source=freq_source,
-                samples=60,
             )
             if res["verdict"] == "clear":
                 unobserved_clear_15km += 1
@@ -332,6 +387,7 @@ def calibrate_terrain(
         "two_way_links": two_way_counts,
         "one_way_links": one_way_counts,
         "unobserved_clear_pairs_within_15km": unobserved_clear_15km,
+        "link_verdicts": link_verdicts,
         "note": TERRAIN_NOTE,
     }
 
@@ -382,15 +438,17 @@ def evaluate_site(
             height_b_m=nh,
             freq_mhz=freq_mhz,
             freq_source=freq_source,
-            samples=100,
         )
         entry = {
             "node": nid,
             "name": n.get("name", nid),
             "distance_km": res["distance_km"],
+            "samples": res["samples"],
             "verdict": res["verdict"],
             "node_height_m": nh,
             "worst_point": res["worst_point"],
+            "worst_clearance_point": res["worst_clearance_point"],
+            "worst_fresnel_point": res["worst_fresnel_point"],
             "is_frontier": nid in frontier_ids,
             "is_backbone": nid in backbone_nodes,
         }

@@ -4,6 +4,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from meshdeck import host_status
 
 
@@ -171,3 +173,13 @@ def test_power_parses_numeric_ups_fields_without_identifiers(monkeypatch):
     assert result["status"] == "ON_BATTERY" and result["battery_percent"] == 55
     assert result["runtime_seconds"] == 300 and result["load_percent"] == 25
     assert "SECRET" not in json.dumps(result)
+
+
+@pytest.fixture(autouse=True)
+def fixture_station_toml(tmp_path, monkeypatch):
+    st_toml = tmp_path / "station.toml"
+    st_toml.write_text('[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n')
+    st_toml.chmod(0o600)
+    monkeypatch.setattr(
+        "meshdeck.station_config.station_config_path", lambda config_dir=None: st_toml
+    )

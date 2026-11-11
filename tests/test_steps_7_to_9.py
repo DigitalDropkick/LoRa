@@ -220,3 +220,53 @@ def test_step9_hop_advisor_sweep_defaults_escalate_and_station_config(tmp_path):
     )
     # Note: if ~/.config/meshdeck/station.toml exists on host, test explicit empty config
     assert base_coordinates(config={}) is None
+
+
+def test_part_a_sampling_and_distinct_clearance_vs_fresnel_points(tmp_path):
+    from meshdeck.terrain import sample_count_for_distance
+
+    # A2: 1 sample per 30 m, min 50, max 4000
+    assert sample_count_for_distance(500.0) == 50
+    assert sample_count_for_distance(30000.0) == 1000
+    assert sample_count_for_distance(200000.0) == 4000
+
+    # A3: Sharp endpoint ridge (row 3560, narrow Fresnel zone, clearance <= 0) vs broader midpoint hill (row 3490, wide Fresnel zone)  # noqa: E501
+    tdir = tmp_path / "terrain_a3"
+    tdir.mkdir(parents=True, exist_ok=True)
+    buf = bytearray(HGT_BYTES)
+    struct.pack_into(
+        f">{HGT_SAMPLES * HGT_SAMPLES}h", buf, 0, *([200] * (HGT_SAMPLES * HGT_SAMPLES))
+    )
+    for c in range(0, 600):
+        # Sharp 221m ridge near southern endpoint (rows 3558..3562): sight line is 220m, clearance = -1.0m, F60 ~ 1.5m -> margin = -2.5m  # noqa: E501
+        for r in range(3558, 3563):
+            struct.pack_into(">h", buf, (r * HGT_SAMPLES + c) * 2, 221)
+        # Midpoint 219m hill (lat ~38.0305 -> row 3490): sight line is 220m, clearance = +1.0m (>0!), F60 ~ 8.0m -> margin = -7.0m (worse Fresnel!)  # noqa: E501
+        for r in range(3485, 3495):
+            struct.pack_into(">h", buf, (r * HGT_SAMPLES + c) * 2, 219)
+    raw = bytes(buf)
+    (tdir / "N38W085.hgt").write_bytes(raw)
+    (tdir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "tiles": {
+                    "N38W085.hgt": {
+                        "name": "N38W085.hgt",
+                        "bytes": len(raw),
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                    }
+                }
+            }
+        )
+    )
+
+    res = line_of_sight(
+        (38.01, -84.95), (38.05, -84.95), terrain_dir=tdir, height_a_m=20.0, height_b_m=20.0
+    )
+    assert res["verdict"] == "obstructed"
+    assert res["worst_clearance_point"]["clearance_m"] <= 0.0
+    assert res["worst_fresnel_point"]["clearance_m"] > 0.0
+    assert (
+        res["worst_clearance_point"]["distance_from_a_m"]
+        != res["worst_fresnel_point"]["distance_from_a_m"]
+    )
