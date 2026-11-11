@@ -10,7 +10,7 @@ from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, finite
 from meshdeck.presentation import _coordinates
 from meshdeck.station_config import base_coordinates
 
-# Application policy constant: minimum median weakest-hop SNR difference (dB) to flag a path as lopsided.
+# Application policy constant: minimum median weakest-hop SNR difference (dB) to flag a path as lopsided.  # noqa: E501
 LOPSIDED_THRESHOLD_DB = 6.0
 SECTORS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
@@ -62,7 +62,7 @@ def frontier_list(
     window_days: float = 30.0,
     base_coords: tuple[float, float] | None = None,
 ) -> list[dict]:
-    """Nodes with LoRa reception evidence in the last 30 days, known position, and no responded non-MQTT test."""
+    """Nodes with LoRa reception evidence in the last 30 days, known position, and no responded non-MQTT test."""  # noqa: E501
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400.0
     base = _resolve_base_coords(nodes, base_coords)
@@ -231,7 +231,7 @@ def lopsided_paths(
     min_tests: int = 3,
     threshold_db: float = LOPSIDED_THRESHOLD_DB,
 ) -> list[dict]:
-    """Destinations with >=min_tests responded tests where median weakest forward vs return SNR differs by >=threshold_db."""
+    """Destinations with >=min_tests responded tests where median weakest forward vs return SNR differs by >=threshold_db."""  # noqa: E501
     by_dest = {}
     for r in history or []:
         if not is_responded_non_mqtt(r):
@@ -289,7 +289,7 @@ def lopsided_paths(
                     "weak_direction": weak_dir,
                     "weak_hop": weak_hop,
                     "policy_threshold_db": threshold_db,
-                    "policy_note": f"Application policy threshold ({threshold_db:g} dB); not a protocol limit.",
+                    "policy_note": f"Application policy threshold ({threshold_db:g} dB); not a protocol limit.",  # noqa: E501
                 }
             )
     out.sort(key=lambda x: (-x["difference_db"], x["destination"]))
@@ -302,7 +302,7 @@ def advise_hops(
     now: float | None = None,
     window_days: float = 30.0,
 ) -> dict:
-    """Step 9 Hop-limit advisor: smallest hop limit reaching >=95% of responded destinations in 30d. Display only."""
+    """Step 9 Hop-limit advisor: smallest hop limit reaching >=95% of responded destinations in 30d. Display only."""  # noqa: E501
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400.0
     min_hops_by_dest: dict[str, int] = {}
@@ -327,7 +327,7 @@ def advise_hops(
             "recommended_hop_limit": 3,
             "target_coverage_fraction": 0.95,
             "by_hop_limit": {},
-            "note": "No responded non-MQTT traces with forward hop counts in window; default recommendation is 3.",
+            "note": "No responded non-MQTT traces with forward hop counts in window; default recommendation is 3.",  # noqa: E501
         }
 
     by_limit = {}

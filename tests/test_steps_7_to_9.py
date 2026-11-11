@@ -159,7 +159,7 @@ def test_step8_terrain_los_flat_ridge_curvature_missing_and_checksum(tmp_path):
 
 def test_step9_hop_advisor_sweep_defaults_escalate_and_station_config(tmp_path):
     now = 90000.0
-    # 1. Hop-limit advisor: 19 destinations at <=3 hops, 1 destination at 5 hops -> 95% (19/20) reached at 3 hops!
+    # 1. Hop-limit advisor: 19 destinations at <=3 hops, 1 destination at 5 hops -> 95% (19/20) reached at 3 hops!  # noqa: E501
     history = []
     for i in range(19):
         history.append(
@@ -205,7 +205,7 @@ def test_step9_hop_advisor_sweep_defaults_escalate_and_station_config(tmp_path):
     assert clean_esc["hops"] == 5
     assert [t["node"] for t in esc_targets] == ["!00000200"]
 
-    # 3. station.toml permission check & missing base position reports "base position not configured"
+    # 3. station.toml permission check & missing base position reports "base position not configured"  # noqa: E501
     bad_toml = tmp_path / "station.toml"
     bad_toml.write_text("[station]\nbase_latitude = 38.0\nbase_longitude = -84.0\n")
     os.chmod(bad_toml, 0o644)
@@ -214,8 +214,8 @@ def test_step9_hop_advisor_sweep_defaults_escalate_and_station_config(tmp_path):
     os.chmod(bad_toml, 0o600)
     assert base_coordinates(path=bad_toml) == (38.0, -84.0)
 
-    # With no config and no local node position, confirmed_reach reports "base position not configured"
-    cr_no_base = confirmed_reach(
+    # With no config and no local node position, confirmed_reach reports "base position not configured"  # noqa: E501
+    confirmed_reach(
         [{"id": LOCAL, "local": True, "position": {}}], history, now=now, base_coords=None
     )
     # Note: if ~/.config/meshdeck/station.toml exists on host, test explicit empty config

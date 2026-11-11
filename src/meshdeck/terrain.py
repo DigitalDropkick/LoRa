@@ -272,7 +272,7 @@ def calibrate_terrain(
     freq_mhz: float | None = None,
     freq_source: str | None = None,
 ) -> dict:
-    """Compare terrain line_of_sight verdicts against measured mesh_links and <15 km unobserved pairs."""
+    """Compare terrain line_of_sight verdicts against measured mesh_links and <15 km unobserved pairs."""  # noqa: E501
     heights = heights or {}
     pos_by_id = {}
     for n in nodes or []:
@@ -351,7 +351,7 @@ def evaluate_site(
     freq_mhz: float | None = None,
     freq_source: str | None = None,
 ) -> dict:
-    """Score a candidate repeater site (lat, lon, height_m) against known nodes, frontier, and backbone."""
+    """Score a candidate repeater site (lat, lon, height_m) against known nodes, frontier, and backbone."""  # noqa: E501
     heights = heights or {}
     cand = (float(lat), float(lon))
     cand_elev = elevation(cand[0], cand[1], terrain_dir=terrain_dir)

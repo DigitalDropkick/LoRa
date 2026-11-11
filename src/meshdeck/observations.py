@@ -93,7 +93,7 @@ class ObservationStore:
         recent_obs = [
             {"node": r[0], "observed": r[1], "evidence": json.loads(r[2])}
             for r in self.db.execute(
-                "SELECT node, observed, evidence FROM network_observations WHERE scope=? AND observed>=?",
+                "SELECT node, observed, evidence FROM network_observations WHERE scope=? AND observed>=?",  # noqa: E501
                 (scope, observed - 7 * 86400),
             ).fetchall()
         ]

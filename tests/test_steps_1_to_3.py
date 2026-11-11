@@ -86,7 +86,7 @@ def make_daemon(tmp_path, *, ch_util=1.0, tx_util=0.5):
 def test_step1_unknown_hops_mqtt_wording_cooldown_loop_guard_and_report(tmp_path):
     daemon, store, sent, traces = make_daemon(tmp_path)
 
-    # 1. Unknown hops never render as direct; report row written with no text; follow-up trace queued once
+    # 1. Unknown hops never render as direct; report row written with no text; follow-up trace queued once  # noqa: E501
     ev_unknown = {
         "kind": "message",
         "event_id": "ev-unk",
@@ -250,7 +250,7 @@ def test_step3_link_table_read_models_and_idempotent_backfill(tmp_path):
     )
     assert extract_traceroute_links(req, mqtt_resp) == []
 
-    # 2. Record valid 2-hop traceroute (LOCAL -> RELAY -> REMOTE and back) on 3 occasions for backbone & critical node
+    # 2. Record valid 2-hop traceroute (LOCAL -> RELAY -> REMOTE and back) on 3 occasions for backbone & critical node  # noqa: E501
     for i in range(3):
         tid = f"tr-{i}"
         pid = 200 + i
@@ -289,7 +289,7 @@ def test_step3_link_table_read_models_and_idempotent_backfill(tmp_path):
             },
         )
 
-    # 3. Record 0-hop direct observation from RELAY so RELAY is in direct_neighbors_7d, then relayed packet with relay_node=0x30
+    # 3. Record 0-hop direct observation from RELAY so RELAY is in direct_neighbors_7d, then relayed packet with relay_node=0x30  # noqa: E501
     store.record(
         SCOPE,
         {
@@ -323,7 +323,7 @@ def test_step3_link_table_read_models_and_idempotent_backfill(tmp_path):
     )
 
     # 4. Backfill is idempotent
-    added_first = store.backfill_links(SCOPE)
+    store.backfill_links(SCOPE)
     added_second = store.backfill_links(SCOPE)
     assert added_second == 0
 

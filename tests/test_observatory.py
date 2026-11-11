@@ -334,7 +334,7 @@ def test_phase2_rf_evidence_and_historical_records_never_misclassified(tmp_path)
         snr_rssi_history,
     )
 
-    # 1. Incomplete historical LoRa record lacking hop_start/hop_limit must NOT be classified as direct_rf
+    # 1. Incomplete historical LoRa record lacking hop_start/hop_limit must NOT be classified as direct_rf  # noqa: E501
     incomplete = classify_rf_evidence({"transport": "TRANSPORT_LORA", "snr": 6.0})
     assert incomplete["rf_class"] == "lora_hop_unknown"
     assert not incomplete["direct_rf"] and not incomplete["relayed_rf"]

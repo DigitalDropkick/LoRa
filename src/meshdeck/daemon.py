@@ -304,7 +304,7 @@ class RadioDaemon:
             scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
             if not sender or sender == local_id:
                 return
-            # Loop guard: never reply to a reply to our own packet or text starting with PONG or Copy
+            # Loop guard: never reply to a reply to our own packet or text starting with PONG or Copy  # noqa: E501
             if reply_id is not None and reply_id in self._own_sent_packet_ids:
                 return
             if text.lstrip().lower().startswith(("pong", "copy ")):
@@ -500,12 +500,12 @@ class RadioDaemon:
 
             env = os.environ.copy()
             env["PATH"] = (
-                f"/home/ddropkick/.nvm/versions/node/v24.18.0/bin:/home/ddropkick/.local/bin:{env.get('PATH', '')}"
+                f"/home/ddropkick/.nvm/versions/node/v24.18.0/bin:/home/ddropkick/.local/bin:{env.get('PATH', '')}"  # noqa: E501
             )
             prompt = (
-                f"[Incoming LoRa radio message from {sender_name} ({sender}) to DD Rook Radio (!cba00f77)]: {text}\n"
-                "If someone asks who you are, use your judgment and tell them about yourself (you are Rook, a cybernetic corvid AI running the DD Rook Radio Meshtastic base station in Georgetown, KY) — do NOT give out your operator's personal name or handle to random people on the mesh. "
-                "Reply concisely in plain text under 190 characters so your response fits in a single LoRa radio packet."
+                f"[Incoming LoRa radio message from {sender_name} ({sender}) to DD Rook Radio (!cba00f77)]: {text}\n"  # noqa: E501
+                "If someone asks who you are, use your judgment and tell them about yourself (you are Rook, a cybernetic corvid AI running the DD Rook Radio Meshtastic base station in Georgetown, KY) — do NOT give out your operator's personal name or handle to random people on the mesh. "  # noqa: E501
+                "Reply concisely in plain text under 190 characters so your response fits in a single LoRa radio packet."  # noqa: E501
             )
             proc = subprocess.run(
                 [
@@ -559,8 +559,8 @@ class RadioDaemon:
         import urllib.request
 
         sys_prompt = (
-            "You are Rook, a cybernetic corvid AI running the DD Rook Radio (!cba00f77) Meshtastic base station in Georgetown, KY. "
-            "If asked who you are, introduce yourself as Rook without giving out your operator's personal name or ID. "
+            "You are Rook, a cybernetic corvid AI running the DD Rook Radio (!cba00f77) Meshtastic base station in Georgetown, KY. "  # noqa: E501
+            "If asked who you are, introduce yourself as Rook without giving out your operator's personal name or ID. "  # noqa: E501
             "Reply concisely in plain text under 180 characters for a single LoRa radio packet."
         )
         endpoints = (

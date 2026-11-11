@@ -130,7 +130,7 @@ def resolve_relay(
 
 
 def extract_traceroute_links(request_row: dict, response_event: dict) -> list[dict]:
-    """Extract directed links from a responded non-MQTT traceroute. Never interpolates unknown hops."""
+    """Extract directed links from a responded non-MQTT traceroute. Never interpolates unknown hops."""  # noqa: E501
     if transport(response_event) == "MQTT-assisted" or response_event.get("via_mqtt") is True:
         return []
     data = response_event.get("data") or {}
@@ -565,7 +565,7 @@ class LinkStore:
         if kind == "traceroute" and event.get("request_id"):
             with self.lock:
                 req_row = self.db.execute(
-                    "SELECT * FROM diagnostic_requests WHERE scope=? AND packet_id=? ORDER BY requested DESC LIMIT 1",
+                    "SELECT * FROM diagnostic_requests WHERE scope=? AND packet_id=? ORDER BY requested DESC LIMIT 1",  # noqa: E501
                     (scope, event["request_id"]),
                 ).fetchone()
             if req_row:
@@ -623,7 +623,7 @@ class LinkStore:
                 "SELECT event FROM diagnostic_events WHERE scope=?", (scope,)
             ).fetchall()
             obs_rows = self.db.execute(
-                "SELECT ident, node, kind, observed, measurements, evidence FROM network_observations WHERE scope=?",
+                "SELECT ident, node, kind, observed, measurements, evidence FROM network_observations WHERE scope=?",  # noqa: E501
                 (scope,),
             ).fetchall()
 
@@ -690,7 +690,7 @@ class LinkStore:
             ).fetchone():
                 return []
             rows = self.db.execute(
-                "SELECT * FROM mesh_links WHERE scope=? AND observed>=? ORDER BY observed DESC LIMIT ?",
+                "SELECT * FROM mesh_links WHERE scope=? AND observed>=? ORDER BY observed DESC LIMIT ?",  # noqa: E501
                 (scope, since, max(1, min(int(limit), 50000))),
             ).fetchall()
         return [dict(r) for r in rows]
