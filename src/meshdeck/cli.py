@@ -248,6 +248,43 @@ def parser() -> argparse.ArgumentParser:
     for operation in ("reboot", "shutdown"):
         s = sub.add_parser(operation, help=f"Request local radio {operation}")
         s.add_argument("--yes", action="store_true")
+    ss_cmd = sub.add_parser(
+        "site-search",
+        help="Search a bounding box grid (<=2500 pts) for top 10 candidate repeater sites",
+    )
+    ss_cmd.add_argument(
+        "--bbox",
+        nargs=4,
+        type=float,
+        metavar=("S", "W", "N", "E"),
+        help="Bounding box: south west north east",
+    )
+    ss_cmd.add_argument("--height", type=float, default=10.0, help="Candidate antenna height (m)")
+    ss_cmd.add_argument(
+        "--step", type=float, default=250.0, help="Grid step in meters (default: 250)"
+    )
+    ss_cmd.add_argument("--terrain-dir", type=Path, help="Terrain .hgt directory")
+    ss_cmd.add_argument("--cancel", action="store_true", help="Cancel running daemon site search")
+    ss_cmd.add_argument("--status", action="store_true", help="Check daemon site search status")
+    ss_cmd.add_argument("--scope", help="Radio scope")
+
+    exp_obs = sub.add_parser(
+        "export-observations",
+        help="Export allowlisted JSONL observations and links since timestamp (no radio needed)",
+    )
+    exp_obs.add_argument(
+        "--since", type=float, default=0.0, help="Unix timestamp lower bound (default: 0)"
+    )
+    exp_obs.add_argument("--output", type=Path, help="Output file path (optional; default stdout)")
+    exp_obs.add_argument("--scope", help="Radio scope")
+
+    imp_obs = sub.add_parser(
+        "import-observations",
+        help="Idempotently import allowlisted JSONL observations from a second listening post",
+    )
+    imp_obs.add_argument("file", type=Path, help="JSONL file to import")
+    imp_obs.add_argument("--station", required=True, help="Station label (stored as station:LABEL)")
+
     swh_cmd = sub.add_parser(
         "send-when-heard",
         help="Queue a direct message to send within 5s when the target node is heard over LoRa",
@@ -454,6 +491,76 @@ def execute(args, store, output=emit) -> int:
         else:
             priv = "precise" if args.precise else "generalized"
             out(store.survey_report(scope, node=args.node, label=args.label or None, privacy=priv))
+        return 0
+    if command == "export-observations":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        jsonl = store.export_observations_jsonl(scope, since=args.since)
+        if args.output:
+            private_create(args.output, jsonl)
+            out({"exported": str(args.output), "scope": scope, "since": args.since})
+        else:
+            sys.stdout.write(jsonl)
+        return 0
+    if command == "import-observations":
+        if not args.file.is_file() or args.file.is_symlink():
+            raise MeshError("Import file must be an existing regular file.")
+        content = args.file.read_text(encoding="utf-8")
+        out(store.import_observations_jsonl(content, station_label=args.station))
+        return 0
+    if command == "site-search":
+        from meshdeck.reach import frontier_list
+        from meshdeck.station_config import local_station_id
+        from meshdeck.terrain import height_values_map, resolve_antenna_heights, search_sites
+
+        if args.cancel or args.status:
+            spec = connection_spec(args, store, default_to_socket=True)
+            with Session(spec, store) as session:
+                session.start()
+                act = "cancel" if args.cancel else "status"
+                out(session.call("site_search", action=act))
+            return 0
+        if not args.bbox:
+            raise MeshError("Provide --bbox S W N E (or --status / --cancel).")
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        st_rows = [s for s in store.stations() if s["scope"] == scope]
+        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
+        merged = store.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+        nodes = merged.get("nodes", [])
+        hist = store.diagnostic_history(scope, limit=5000)
+        obs = store.observation_history(scope, limit=5000)
+        diag_obs = store.diagnostic_observations(scope)
+        lrep = store.links_report(scope)
+        front = frontier_list(nodes, hist, obs, diag_obs)
+        heights = height_values_map(
+            resolve_antenna_heights(
+                nodes,
+                [r for r in obs if r.get("kind") == "position"],
+                terrain_dir=args.terrain_dir,
+            )
+        )
+        link_ver = f"{len(lrep['links'])}:{lrep['links'][0]['last_seen'] if lrep['links'] else 0}"
+        res = search_sites(
+            tuple(args.bbox),
+            args.height,
+            nodes,
+            lrep["links"],
+            lrep["backbone"],
+            lrep["critical_nodes"],
+            front,
+            terrain_dir=args.terrain_dir,
+            step_m=args.step,
+            heights=heights,
+            link_version=link_ver,
+        )
+        out(res)
         return 0
     if command == "send-when-heard":
         from meshdeck.station_config import local_station_id

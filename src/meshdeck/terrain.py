@@ -524,6 +524,14 @@ def evaluate_site(
         dep for c in (critical_list or []) for dep in c.get("dependent_nodes", [])
     }
 
+    snr_models = fit_snr_models(
+        nodes,
+        summarized_links,
+        terrain_dir=terrain_dir,
+        heights=heights,
+        freq_mhz=freq_mhz,
+        freq_source=freq_source,
+    )
     by_verdict = {"clear": [], "marginal": [], "obstructed": [], "unknown": []}
     clear_frontier = []
     clear_backbone = []
@@ -556,6 +564,7 @@ def evaluate_site(
             "worst_fresnel_point": res["worst_fresnel_point"],
             "is_frontier": nid in frontier_ids,
             "is_backbone": nid in backbone_nodes,
+            "predicted_snr": predict_snr_margin(res["verdict"], res["distance_km"], snr_models),
         }
         by_verdict.setdefault(res["verdict"], []).append(entry)
         if res["verdict"] == "clear":
@@ -589,6 +598,7 @@ def evaluate_site(
         "critical_bypass_count": len(clear_critical_bypass),
         "critical_bypass_nodes": clear_critical_bypass,
         "nodes_by_verdict": by_verdict,
+        "snr_models": snr_models,
         "calibration": calibrate_terrain(
             nodes,
             summarized_links,
@@ -604,3 +614,303 @@ def evaluate_site(
         },
         "note": TERRAIN_NOTE,
     }
+
+
+MAX_SITE_SEARCH_POINTS = 2500
+INSUFFICIENT_SNR_MSG = "not enough measured links to estimate"
+
+
+def fit_snr_models(
+    nodes: list[dict],
+    summarized_links: list[dict],
+    terrain_dir: Path | None = None,
+    *,
+    heights: dict[str, float] | None = None,
+    freq_mhz: float | None = None,
+    freq_source: str | None = None,
+) -> dict[str, dict]:
+    """C4: Standard-library least-squares fit of median link SNR vs log(distance_km) per terrain verdict.
+    Uses two-way links with >= 3 observations. Requires >= 8 links in a verdict class to estimate.
+    """  # noqa: E501
+    heights = heights or {}
+    pos_by_id = {}
+    for n in nodes or []:
+        if isinstance(n, dict) and n.get("id"):
+            c = _coordinates(n.get("position"))
+            if c:
+                pos_by_id[n["id"]] = c
+
+    by_class: dict[str, list[tuple[float, float]]] = {
+        "clear": [],
+        "marginal": [],
+        "obstructed": [],
+    }
+    for lk in summarized_links or []:
+        if lk.get("directionality") != "two-way":
+            continue
+        obs_cnt = lk.get("total_observations") or lk.get("occasion_count") or 0
+        med_snr = lk.get("median_snr_db")
+        if obs_cnt < 3 or not finite(med_snr):
+            continue
+        na, nb = lk.get("node_a"), lk.get("node_b")
+        if na not in pos_by_id or nb not in pos_by_id:
+            continue
+        los = line_of_sight(
+            pos_by_id[na],
+            pos_by_id[nb],
+            terrain_dir=terrain_dir,
+            height_a_m=heights.get(na, DEFAULT_HEIGHT_M),
+            height_b_m=heights.get(nb, DEFAULT_HEIGHT_M),
+            freq_mhz=freq_mhz,
+            freq_source=freq_source,
+        )
+        v = los["verdict"]
+        d_km = los["distance_km"]
+        if v in by_class and finite(d_km) and float(d_km) > 0.05:
+            by_class[v].append((float(d_km), float(med_snr)))
+
+    models: dict[str, dict] = {}
+    for v_class, pairs in by_class.items():
+        n_links = len(pairs)
+        if n_links < 8:
+            models[v_class] = {
+                "verdict": v_class,
+                "status": "insufficient",
+                "link_count": n_links,
+                "max_distance_km": round(max(p[0] for p in pairs), 2) if pairs else None,
+                "intercept": None,
+                "slope": None,
+                "sd_db": None,
+                "message": INSUFFICIENT_SNR_MSG,
+            }
+            continue
+        xs = [math.log(p[0]) for p in pairs]
+        ys = [p[1] for p in pairs]
+        mean_x = sum(xs) / n_links
+        mean_y = sum(ys) / n_links
+        s_xx = sum((x - mean_x) ** 2 for x in xs)
+        if s_xx <= 1e-12:
+            slope = 0.0
+            intercept = mean_y
+        else:
+            s_xy = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True))
+            slope = s_xy / s_xx
+            intercept = mean_y - slope * mean_x
+        residuals = [y - (intercept + slope * x) for x, y in zip(xs, ys, strict=True)]
+        variance = sum(r**2 for r in residuals) / n_links
+        sd = math.sqrt(max(0.0, variance))
+        models[v_class] = {
+            "verdict": v_class,
+            "status": "fitted",
+            "link_count": n_links,
+            "max_distance_km": round(max(p[0] for p in pairs), 2),
+            "intercept": round(intercept, 4),
+            "slope": round(slope, 4),
+            "sd_db": round(sd, 2),
+            "message": "fitted +/- 1 SD",
+        }
+    return models
+
+
+def predict_snr_margin(
+    verdict: str, distance_km: float | None, models: dict[str, dict] | None
+) -> dict:
+    """C4: Predict expected SNR range (fitted +/- 1 SD) when class has >= 8 links and distance <= max_distance."""  # noqa: E501
+    if not models or verdict not in models or not finite(distance_km) or float(distance_km) <= 0.0:
+        return {
+            "status": "insufficient",
+            "expected_snr_db": None,
+            "sd_db": None,
+            "range_db": None,
+            "estimate": INSUFFICIENT_SNR_MSG,
+        }
+    m = models[verdict]
+    if (
+        m.get("status") != "fitted"
+        or m.get("link_count", 0) < 8
+        or not finite(m.get("max_distance_km"))
+        or float(distance_km) > float(m["max_distance_km"])
+    ):
+        return {
+            "status": "insufficient",
+            "expected_snr_db": None,
+            "sd_db": None,
+            "range_db": None,
+            "estimate": INSUFFICIENT_SNR_MSG,
+        }
+    fitted = float(m["intercept"]) + float(m["slope"]) * math.log(max(0.05, float(distance_km)))
+    sd = float(m["sd_db"])
+    low = round(fitted - sd, 2)
+    high = round(fitted + sd, 2)
+    return {
+        "status": "estimated",
+        "expected_snr_db": round(fitted, 2),
+        "sd_db": round(sd, 2),
+        "range_db": [low, high],
+        "estimate": f"{low:+.1f} to {high:+.1f} dB (fitted {fitted:+.1f} +/- {sd:.1f} dB)",
+    }
+
+
+_SITE_SEARCH_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+
+
+def build_site_grid(
+    bbox: tuple[float, float, float, float], step_m: float = 250.0
+) -> list[tuple[float, float]]:
+    """Build grid points (lat, lon) inside (south, west, north, east) capped at 2,500 points."""
+    south, west, north, east = map(float, bbox)
+    if not (-90.0 <= south < north <= 90.0 and -180.0 <= west < east <= 180.0):
+        raise MeshError(
+            "Invalid --bbox: require south < north and west < east within valid lat/lon."
+        )
+    if not finite(step_m) or float(step_m) < 30.0:
+        raise MeshError("--step must be at least 30 meters.")
+    mid_lat = 0.5 * (south + north)
+    dlat = float(step_m) / 111320.0
+    dlon = float(step_m) / max(1.0, 111320.0 * math.cos(math.radians(mid_lat)))
+    n_rows = int(math.floor((north - south) / dlat)) + 1
+    n_cols = int(math.floor((east - west) / dlon)) + 1
+    total = n_rows * n_cols
+    if total > MAX_SITE_SEARCH_POINTS:
+        raise MeshError(
+            f"Site search grid has {total} points, exceeding the {MAX_SITE_SEARCH_POINTS}-point cap. Increase --step or shrink --bbox."  # noqa: E501
+        )
+    pts: list[tuple[float, float]] = []
+    for r in range(n_rows):
+        lat = round(south + r * dlat, 6)
+        for c in range(n_cols):
+            lon = round(west + c * dlon, 6)
+            pts.append((lat, lon))
+    return pts
+
+
+def search_sites(
+    bbox: tuple[float, float, float, float],
+    height_m: float,
+    nodes: list[dict],
+    summarized_links: list[dict],
+    backbone_links: list[dict],
+    critical_list: list[dict],
+    frontier_rows: list[dict],
+    terrain_dir: Path | None = None,
+    *,
+    step_m: float = 250.0,
+    heights: dict[str, float] | None = None,
+    link_version: str = "",
+    cancel_event=None,
+    progress_cb=None,
+) -> dict:
+    """C5: Evaluate grid of candidate sites (<=2500 pts), cached by (bbox, height, step, link_version), returning top 10."""  # noqa: E501
+    pts = build_site_grid(bbox, step_m=step_m)
+    tdir = Path(terrain_dir) if terrain_dir else default_terrain_dir()
+    mpath = tdir / "manifest.json"
+    mtime = mpath.stat().st_mtime if mpath.exists() else 0.0
+    cache_key = (
+        tuple(round(float(x), 5) for x in bbox),
+        round(float(height_m), 2),
+        round(float(step_m), 1),
+        str(link_version),
+        str(tdir),
+        mtime,
+    )
+    if cache_key in _SITE_SEARCH_CACHE:
+        _SITE_SEARCH_CACHE.move_to_end(cache_key)
+        cached = dict(_SITE_SEARCH_CACHE[cache_key], cached=True)
+        if progress_cb:
+            progress_cb(len(pts), len(pts))
+        return cached
+
+    heights = heights or {}
+    frontier_ids = {f.get("node") or f.get("id") for f in (frontier_rows or [])}
+    backbone_nodes = {lk["node_a"] for lk in (backbone_links or [])} | {
+        lk["node_b"] for lk in (backbone_links or [])
+    }
+    critical_dependents = {
+        dep for c in (critical_list or []) for dep in c.get("dependent_nodes", [])
+    }
+
+    positioned_nodes = []
+    for n in nodes or []:
+        nid = n.get("id")
+        coords = _coordinates(n.get("position"))
+        if nid and coords:
+            positioned_nodes.append((nid, coords, heights.get(nid, DEFAULT_HEIGHT_M)))
+
+    candidates = []
+    total = len(pts)
+    for idx, (lat, lon) in enumerate(pts, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "state": "cancelled",
+                "evaluated_points": idx - 1,
+                "total_points": total,
+                "top_sites": [],
+                "note": TERRAIN_NOTE,
+            }
+        ground = elevation(lat, lon, terrain_dir=tdir)
+        if ground is None:
+            if progress_cb:
+                progress_cb(idx, total)
+            continue
+        c_bb = 0
+        c_fr = 0
+        c_cb = 0
+        c_all = 0
+        for nid, coords, nh in positioned_nodes:
+            res = line_of_sight(
+                (lat, lon),
+                coords,
+                terrain_dir=tdir,
+                height_a_m=float(height_m),
+                height_b_m=nh,
+            )
+            if res["verdict"] == "clear":
+                c_all += 1
+                if nid in backbone_nodes:
+                    c_bb += 1
+                if nid in frontier_ids:
+                    c_fr += 1
+                if nid in critical_dependents:
+                    c_cb += 1
+        score = c_bb * 10 + c_fr * 5 + c_cb * 8 + c_all
+        candidates.append(
+            {
+                "latitude": lat,
+                "longitude": lon,
+                "ground_elevation_m": ground,
+                "antenna_height_m": float(height_m),
+                "score": score,
+                "clear_backbone_count": c_bb,
+                "clear_frontier_count": c_fr,
+                "critical_bypass_count": c_cb,
+                "clear_total_count": c_all,
+            }
+        )
+        if progress_cb:
+            progress_cb(idx, total)
+
+    candidates.sort(
+        key=lambda x: (
+            -x["score"],
+            -x["clear_backbone_count"],
+            -x["clear_frontier_count"],
+            -x["critical_bypass_count"],
+            -(x["ground_elevation_m"] or 0.0),
+        )
+    )
+    top_10 = [dict(c, rank=i + 1) for i, c in enumerate(candidates[:10])]
+    result = {
+        "state": "completed",
+        "cached": False,
+        "bbox": list(map(float, bbox)),
+        "height_m": float(height_m),
+        "step_m": float(step_m),
+        "evaluated_points": total,
+        "total_points": total,
+        "top_sites": top_10,
+        "note": TERRAIN_NOTE,
+    }
+    if len(_SITE_SEARCH_CACHE) >= 32:
+        _SITE_SEARCH_CACHE.popitem(last=False)
+    _SITE_SEARCH_CACHE[cache_key] = result
+    return result
