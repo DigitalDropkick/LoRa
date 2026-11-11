@@ -13,10 +13,6 @@ import subprocess
 import threading
 import time
 
-logger = logging.getLogger(__name__)
-RESPONDER_SENDER_COOLDOWN = 60.0
-RESPONDER_PUBLIC_FLOOR = 10.0
-FOLLOWUP_COOLDOWN = 6 * 3600.0
 from pathlib import Path
 
 from platformdirs import user_state_path
@@ -25,6 +21,11 @@ from meshdeck.connection import Session
 from meshdeck.daemon_support import SocketFanout, enrich_snapshot
 from meshdeck.model import ConnectionSpec, MeshError
 from meshdeck.storage import Store
+
+logger = logging.getLogger(__name__)
+RESPONDER_SENDER_COOLDOWN = 60.0
+RESPONDER_PUBLIC_FLOOR = 10.0
+FOLLOWUP_COOLDOWN = 6 * 3600.0
 
 
 def default_socket_path() -> Path:
