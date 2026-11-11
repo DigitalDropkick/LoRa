@@ -110,6 +110,14 @@ def create_app(data, access, maps_dir: Path | None = None):
     def reach():
         return data.reach()
 
+    @app.get("/api/testers")
+    def testers(days: int = Query(7, ge=1, le=90), precise: bool = False):
+        return data.testers(days=days, precise=precise)
+
+    @app.get("/api/next")
+    def next_actions_route():
+        return data.next()
+
     @app.get("/api/survey")
     def survey(
         node: str | None = Query(None, max_length=32),

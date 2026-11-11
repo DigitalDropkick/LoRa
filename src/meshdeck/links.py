@@ -716,3 +716,132 @@ class LinkStore:
             "critical_nodes": critical_nodes(rows, local_id, now=now, window_days=window_days),
             "inbound_relays": inbound_relays(obs, now=now, window_days=window_days),
         }
+
+
+def _arrival_class_rank(
+    transport_str: str, hop_start: int | None, hop_limit: int | None
+) -> tuple[int, str]:
+    if transport_str == "MQTT-assisted":
+        return (1, "MQTT only")
+    if (
+        isinstance(hop_start, int)
+        and isinstance(hop_limit, int)
+        and 0 <= hop_limit <= hop_start <= 7
+    ):
+        if hop_start == hop_limit:
+            return (4, "RF direct")
+        return (3, "RF relayed")
+    if str(transport_str).startswith("LoRa"):
+        return (2, "RF unknown hops")
+    return (0, "Unknown")
+
+
+def tester_summary(
+    reports: list[dict],
+    history: list[dict] | None = None,
+    nodes: list[dict] | None = None,
+    *,
+    now: float | None = None,
+    days: float = 7.0,
+    privacy: str = "generalized",
+    base_coords: tuple[float, float] | None = None,
+) -> list[dict]:
+    """B2: Summarize tester_reports per sender over the window with generalized positions by default."""  # noqa: E501
+    import math
+
+    from meshdeck.presentation import _coordinates
+    from meshdeck.station_config import base_coordinates
+
+    now = time.time() if now is None else float(now)
+    cutoff = now - float(days) * 86400.0
+    node_map = {n["id"]: n for n in (nodes or []) if isinstance(n, dict) and n.get("id")}
+    if base_coords is None:
+        local_n = next((n for n in (nodes or []) if isinstance(n, dict) and n.get("local")), None)
+        base_coords = (
+            _coordinates(local_n.get("position")) if local_n else None
+        ) or base_coordinates()
+
+    followup_responded_senders = set()
+    for h in history or []:
+        if (
+            h.get("label") == "Tester follow-up"
+            and h.get("state") in SUCCESS
+            and h.get("transport") != "MQTT-assisted"
+            and not (h.get("rf_evidence") or {}).get("mqtt_assisted")
+            and h.get("destination")
+        ):
+            followup_responded_senders.add(h["destination"])
+
+    by_sender: dict[str, list[dict]] = {}
+    for r in reports or []:
+        obs = r.get("observed")
+        sender = r.get("sender")
+        if not sender or not finite(obs) or obs < cutoff:
+            continue
+        by_sender.setdefault(sender, []).append(r)
+
+    out = []
+    for sender, rows in by_sender.items():
+        rows.sort(key=lambda x: x.get("observed") or 0.0)
+        last_seen = rows[-1]["observed"]
+        best_rank = (-1, "Unknown")
+        best_snr = None
+        latest_pos = None
+        for r in rows:
+            rk = _arrival_class_rank(r.get("transport", ""), r.get("hop_start"), r.get("hop_limit"))
+            if rk[0] > best_rank[0]:
+                best_rank = rk
+            if rk[1] != "MQTT only" and finite(r.get("snr")):
+                s_val = float(r["snr"])
+                best_snr = s_val if best_snr is None else max(best_snr, s_val)
+            pos = r.get("position")
+            if (
+                isinstance(pos, dict)
+                and finite(pos.get("latitude"))
+                and finite(pos.get("longitude"))
+            ):
+                latest_pos = (float(pos["latitude"]), float(pos["longitude"]))
+
+        n_rec = node_map.get(sender, {})
+        if latest_pos is None:
+            latest_pos = _coordinates(n_rec.get("position"))
+
+        dist_km = None
+        pos_out = None
+        if latest_pos:
+            if base_coords:
+                lat1, lon1 = map(math.radians, base_coords)
+                lat2, lon2 = map(math.radians, latest_pos)
+                dlat, dlon = lat2 - lat1, lon2 - lon1
+                a = (
+                    math.sin(dlat / 2) ** 2
+                    + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+                )
+                dist_km = round(6371.0 * 2.0 * math.asin(math.sqrt(min(1.0, max(0.0, a)))), 2)
+            if privacy == "precise":
+                pos_out = {"latitude": latest_pos[0], "longitude": latest_pos[1]}
+            elif privacy == "generalized":
+                pos_out = {
+                    "latitude": round(latest_pos[0], 2),
+                    "longitude": round(latest_pos[1], 2),
+                }
+
+        out.append(
+            {
+                "sender": sender,
+                "name": n_rec.get("name", sender),
+                "test_count": len(rows),
+                "last_seen": last_seen,
+                "best_arrival_class": best_rank[1],
+                "best_snr_db": round(best_snr, 2) if best_snr is not None else None,
+                "distance_km": dist_km,
+                "position": pos_out,
+                "followup_responded": sender in followup_responded_senders,
+            }
+        )
+
+    out.sort(key=lambda x: (-x["last_seen"], x["sender"]))
+    return out
+
+
+tester_summary.__test__ = False

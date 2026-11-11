@@ -12,11 +12,19 @@ import threading
 import time
 from pathlib import Path
 
+from meshdeck.advisor import next_actions
 from meshdeck.coverage import coverage_report
 from meshdeck.delivery import DeliveryStore, delivery_summary
 from meshdeck.diagnostics import DiagnosticsStore, classify_rf_evidence
 from meshdeck.intelligence import intelligence_report
-from meshdeck.links import LinkStore, backbone, best_paths, critical_nodes, link_summary
+from meshdeck.links import (
+    LinkStore,
+    backbone,
+    best_paths,
+    critical_nodes,
+    link_summary,
+    tester_summary,
+)
 from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import ObservationStore
 from meshdeck.observatory import (
@@ -275,6 +283,39 @@ class ObservatoryData:
             self.analysis_cache[key] = value
             return value
 
+    def testers(self, days: float = 7.0, precise: bool = False) -> dict:
+        state = self.state()
+        scope = state.get("scope")
+        reps = self.history.tester_reports(scope, limit=2000) if scope else []
+        priv = "precise" if precise else "generalized"
+        items = tester_summary(
+            reps,
+            state.get("history", []),
+            state.get("nodes", []),
+            now=state.get("generated_at"),
+            days=days,
+            privacy=priv,
+        )
+        return {"scope": scope, "days": days, "privacy": priv, "testers": items}
+
+    def next(self) -> dict:
+        state = self.state()
+        scope = state.get("scope")
+        obs = self.history.observation_history(scope, limit=5000) if scope else []
+        diag_obs = self.history.diagnostic_observations(scope) if scope else {}
+        lks = self.history.link_rows(scope) if scope else []
+        dels = self.history.delivery_tests(scope, limit=1000) if scope else []
+        return next_actions(
+            state.get("nodes", []),
+            state.get("history", []),
+            obs,
+            diag_obs,
+            lks,
+            dels,
+            scope=scope,
+            now=state.get("generated_at"),
+        )
+
     def reach(self):
         state = self.state()
         scope = state.get("scope")
@@ -289,6 +330,15 @@ class ObservatoryData:
         )
         rep["delivery_summary"] = delivery_summary(
             self.history.delivery_tests(scope, limit=1000) if scope else []
+        )
+        reps = self.history.tester_reports(scope, limit=2000) if scope else []
+        rep["tester_reports"] = tester_summary(
+            reps,
+            state.get("history", []),
+            state.get("nodes", []),
+            now=state.get("generated_at"),
+            days=7.0,
+            privacy="generalized",
         )
         return rep
 
