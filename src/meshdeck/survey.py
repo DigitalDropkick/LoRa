@@ -129,7 +129,7 @@ def breadcrumbs(
                     "threshold_seconds": round(gap_threshold, 2),
                     "start": _format_coord(a["_raw_pos"], privacy),
                     "end": _format_coord(b["_raw_pos"], privacy),
-                    "note": "Station received nothing from the survey node over this stretch; does not prove unreachability.",
+                    "note": "Station received nothing from the survey node over this stretch; does not prove unreachability.",  # noqa: E501
                 }
             )
 
@@ -208,12 +208,12 @@ class SurveyStore:
                 ).fetchone()
             elif label:
                 row = self.db.execute(
-                    "SELECT * FROM survey_windows WHERE scope=? AND label=? AND finished IS NULL ORDER BY started DESC LIMIT 1",
+                    "SELECT * FROM survey_windows WHERE scope=? AND label=? AND finished IS NULL ORDER BY started DESC LIMIT 1",  # noqa: E501
                     (scope, session_label(label)),
                 ).fetchone()
             else:
                 row = self.db.execute(
-                    "SELECT * FROM survey_windows WHERE scope=? AND finished IS NULL ORDER BY started DESC LIMIT 1",
+                    "SELECT * FROM survey_windows WHERE scope=? AND finished IS NULL ORDER BY started DESC LIMIT 1",  # noqa: E501
                     (scope,),
                 ).fetchone()
             if not row:

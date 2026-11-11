@@ -34,7 +34,7 @@ def test_step4_honest_map_no_edge_without_link_evidence_and_fallback_flag(tmp_pa
             "data": {"latitude": 38.05, "longitude": -84.50, "time": int(now - 100)},
         },
     )
-    # Record a link between LOCAL and RELAY (one-way first, then two-way) with older fallback position (>3600s old)
+    # Record a link between LOCAL and RELAY (one-way first, then two-way) with older fallback position (>3600s old)  # noqa: E501
     store.record(
         SCOPE,
         {
@@ -205,7 +205,7 @@ def test_step5_frontier_confirmed_reach_and_lopsided_paths(tmp_path):
         },
     ]
 
-    # 1. Frontier: RELAY has 1 responded test so it leaves frontier; !00000077 is MQTT so excluded; FRONTIER_NODE is in frontier
+    # 1. Frontier: RELAY has 1 responded test so it leaves frontier; !00000077 is MQTT so excluded; FRONTIER_NODE is in frontier  # noqa: E501
     front = frontier_list(nodes, history, [], diag_obs, now=now)
     assert [f["node"] for f in front] == [FRONTIER_NODE]
     assert front[0]["hops_when_heard"] == 2 and front[0]["sector"] == "S"
@@ -217,7 +217,7 @@ def test_step5_frontier_confirmed_reach_and_lopsided_paths(tmp_path):
     n_sec = next(s for s in cr["sectors"] if s["sector"] == "N")
     assert n_sec["farthest"]["node"] == RELAY
 
-    # 3. Fewer than 3 tests yields no lopsided verdict; 3 tests with >=6 dB difference flags lopsided
+    # 3. Fewer than 3 tests yields no lopsided verdict; 3 tests with >=6 dB difference flags lopsided  # noqa: E501
     assert lopsided_paths(history) == []
     history_3 = [
         dict(

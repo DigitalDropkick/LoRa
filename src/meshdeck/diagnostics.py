@@ -353,7 +353,7 @@ class DiagnosticsStore:
                 ),
             )
         # Node observation metadata only; never persist chat or shell content.
-        # Do not let local/implicit routing ACKs (which lack hop_start/hop_limit) overwrite real RF hop observations.
+        # Do not let local/implicit routing ACKs (which lack hop_start/hop_limit) overwrite real RF hop observations.  # noqa: E501
         if (
             event.get("sender")
             and kind

@@ -1,4 +1,4 @@
-"""Step 4 & Step 9: Honest geographic evidence map and link_summary edges. No built-in station coordinates."""
+"""Step 4 & Step 9: Honest geographic evidence map and link_summary edges. No built-in station coordinates."""  # noqa: E501
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _resolve_base(nodes, explicit=None):
 
 
 def reach_by_distance(nodes, history, diag_observations, base_coords=None):
-    """Measured node counts by distance band and compass sector (no unmodeled expectation strings)."""
+    """Measured node counts by distance band and compass sector (no unmodeled expectation strings)."""  # noqa: E501
     resolved_base = _resolve_base(nodes, base_coords)
     rings = [
         {"band": "0-2 km", "min_km": 0.0, "max_km": 2.0},
@@ -325,6 +325,6 @@ def coverage_report(store, snapshot, now, label=None):
         omitted_segments=omitted,
         position_max_age_seconds=3600,
         limits=dict(tests=5000, observations=10000, fields=5000),
-        explanation="Solid lines: two-way observed radio links; dashed lines: one-way observed radio links; "
-        "thinner lines indicate fallback non-contemporaneous positions. Nodes heard without link evidence show a marker only.",
+        explanation="Solid lines: two-way observed radio links; dashed lines: one-way observed radio links; "  # noqa: E501
+        "thinner lines indicate fallback non-contemporaneous positions. Nodes heard without link evidence show a marker only.",  # noqa: E501
     )

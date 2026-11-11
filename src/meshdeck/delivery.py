@@ -62,7 +62,7 @@ def classify_probe_ack(target: str, ack_event: dict) -> tuple[str, str | None]:
 
 
 def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
-    """Summarize delivered fraction (with settled denominator), median RTT, by hop count and hour of day."""
+    """Summarize delivered fraction (with settled denominator), median RTT, by hop count and hour of day."""  # noqa: E501
     now = time.time() if now is None else now
     settled = [
         r
@@ -99,14 +99,14 @@ def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
             if r["state"] == "delivered":
                 hr_b["delivered"] += 1
 
-    for k, hb in by_hops.items():
+    for _k, hb in by_hops.items():
         rs = hb.pop("rtts")
         hb["delivered_fraction"] = (
             round(hb["delivered"] / hb["settled"], 4) if hb["settled"] else None
         )
         hb["median_ack_seconds"] = round(median(rs), 2) if rs else None
 
-    for k, hrb in by_hour.items():
+    for _k, hrb in by_hour.items():
         hrb["delivered_fraction"] = (
             round(hrb["delivered"] / hrb["settled"], 4) if hrb["settled"] else None
         )
@@ -120,7 +120,7 @@ def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
         "failed": len(failed),
         "timed_out": len(timed_out),
         "delivered_fraction": round(len(delivered) / len(settled), 4) if settled else None,
-        "denominator_note": f"{len(delivered)} delivered / {len(settled)} settled tests (relay-ack and timed-out are not delivered)",
+        "denominator_note": f"{len(delivered)} delivered / {len(settled)} settled tests (relay-ack and timed-out are not delivered)",  # noqa: E501
         "median_ack_seconds": round(median(rtts), 2) if rtts else None,
         "by_hop_limit": dict(sorted(by_hops.items())),
         "by_hour_utc": dict(sorted(by_hour.items())),
@@ -189,7 +189,7 @@ class DeliveryStore:
         deadline = now + float(timeout)
         with self.lock, self.db:
             self.db.execute(
-                "INSERT INTO delivery_tests VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,NULL)",
+                "INSERT INTO delivery_tests VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,NULL)",  # noqa: E501
                 (
                     ident,
                     scope,
@@ -213,7 +213,7 @@ class DeliveryStore:
         now = time.time() if now is None else float(now)
         with self.lock, self.db:
             self.db.execute(
-                "UPDATE delivery_tests SET packet_id=?, state=CASE WHEN state='reserved' THEN 'submitted' ELSE state END "
+                "UPDATE delivery_tests SET packet_id=?, state=CASE WHEN state='reserved' THEN 'submitted' ELSE state END "  # noqa: E501
                 "WHERE scope=? AND ident=?",
                 (int(packet_id), scope, ident),
             )
@@ -240,7 +240,7 @@ class DeliveryStore:
             open_rows = [
                 dict(r)
                 for r in self.db.execute(
-                    "SELECT * FROM delivery_tests WHERE scope=? AND state IN ('reserved','submitted','relay-ack')",
+                    "SELECT * FROM delivery_tests WHERE scope=? AND state IN ('reserved','submitted','relay-ack')",  # noqa: E501
                     (scope,),
                 ).fetchall()
             ]
@@ -260,7 +260,7 @@ class DeliveryStore:
             if pid is not None:
                 with self.lock:
                     ev_rows = self.db.execute(
-                        "SELECT event FROM diagnostic_events WHERE scope=? AND request_id=? ORDER BY observed ASC",
+                        "SELECT event FROM diagnostic_events WHERE scope=? AND request_id=? ORDER BY observed ASC",  # noqa: E501
                         (scope, pid),
                     ).fetchall()
                 candidate_acks.extend(json.loads(r[0]) for r in ev_rows)
@@ -288,8 +288,8 @@ class DeliveryStore:
                     rtt = max(0.0, ack_t - float(probe["requested"]))
                     relay_res = resolve_relay(best_ack.get("relay_node"), direct_set, direct_set)
                     self.db.execute(
-                        "UPDATE delivery_tests SET state=?, ack_time=?, rtt_seconds=?, ack_sender=?, "
-                        "ack_hop_start=?, ack_hop_limit=?, ack_snr=?, ack_rssi=?, relay_evidence=?, error=? "
+                        "UPDATE delivery_tests SET state=?, ack_time=?, rtt_seconds=?, ack_sender=?, "  # noqa: E501
+                        "ack_hop_start=?, ack_hop_limit=?, ack_snr=?, ack_rssi=?, relay_evidence=?, error=? "  # noqa: E501
                         "WHERE scope=? AND ident=?",
                         (
                             best_state,
@@ -324,7 +324,7 @@ class DeliveryStore:
             ).fetchone():
                 return []
             rows = self.db.execute(
-                "SELECT * FROM delivery_tests WHERE scope=? AND (? IS NULL OR ident=?) ORDER BY requested DESC LIMIT ?",
+                "SELECT * FROM delivery_tests WHERE scope=? AND (? IS NULL OR ident=?) ORDER BY requested DESC LIMIT ?",  # noqa: E501
                 (scope, ident, ident, max(1, min(int(limit), 5000))),
             ).fetchall()
         return [dict(r, relay_evidence=json.loads(r["relay_evidence"] or "{}")) for r in rows]

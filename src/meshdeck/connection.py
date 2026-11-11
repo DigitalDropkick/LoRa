@@ -211,7 +211,7 @@ class SocketClient:
         except OSError as exc:
             self.sock.close()
             raise MeshError(
-                f"Could not connect to MeshDeck daemon at {self.spec.target}. Is the service running?"
+                f"Could not connect to MeshDeck daemon at {self.spec.target}. Is the service running?"  # noqa: E501
             ) from exc
 
         self.reader = threading.Thread(target=self._read, name="meshdeck-socket", daemon=True)

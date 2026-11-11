@@ -37,7 +37,7 @@ def load_station_config(path: Path | None = None) -> dict:
 def base_coordinates(
     config: dict | None = None, path: Path | None = None
 ) -> tuple[float, float] | None:
-    """Return configured (latitude, longitude) or None if not configured. Never falls back to built-in coordinates."""
+    """Return configured (latitude, longitude) or None if not configured. Never falls back to built-in coordinates."""  # noqa: E501
     cfg = config if isinstance(config, dict) else load_station_config(path)
     station = cfg.get("station") if isinstance(cfg.get("station"), dict) else cfg
     lat = station.get("base_latitude")

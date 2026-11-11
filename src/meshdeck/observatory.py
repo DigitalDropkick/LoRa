@@ -192,7 +192,7 @@ def overview(nodes, history):
 
 
 def snr_rssi_history(observations, node=None, limit=500):
-    """Timestamp-validated SNR/RSSI series. Never mixes skewed device clocks with host observed_at."""
+    """Timestamp-validated SNR/RSSI series. Never mixes skewed device clocks with host observed_at."""  # noqa: E501
     series = []
     for row in observations:
         if node is not None and row.get("node") != node:
@@ -246,7 +246,7 @@ def snr_rssi_history(observations, node=None, limit=500):
 
 
 def per_radio_statistics(scope, nodes, observations, diag_observations):
-    """Per-radio reception statistics strictly separating Direct RF, Relayed RF, Unknown-Hop LoRa, and MQTT."""
+    """Per-radio reception statistics strictly separating Direct RF, Relayed RF, Unknown-Hop LoRa, and MQTT."""  # noqa: E501
     local_id = scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else scope
     radios = {}
 
@@ -324,7 +324,7 @@ def per_radio_statistics(scope, nodes, observations, diag_observations):
             primary["_mqtt_nodes"].add(nid)
 
     out = []
-    for rid, b in radios.items():
+    for _rid, b in radios.items():
         snrs = b.pop("_snrs")
         rssis = b.pop("_rssis")
         d_nodes = sorted(b.pop("_direct_nodes"))
@@ -347,7 +347,7 @@ def per_radio_statistics(scope, nodes, observations, diag_observations):
 
 
 def connection_topology_analysis(nodes, history, diag_observations):
-    """Categorize nodes and traceroutes into Direct 0-hop, 1-hop Relayed, Multi-hop Relayed, MQTT-only, and Unconfirmed."""
+    """Categorize nodes and traceroutes into Direct 0-hop, 1-hop Relayed, Multi-hop Relayed, MQTT-only, and Unconfirmed."""  # noqa: E501
     direct_nodes = []
     one_hop_nodes = []
     multihop_nodes = []

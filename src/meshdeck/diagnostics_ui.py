@@ -662,11 +662,11 @@ class DiagnosticsPane(VerticalScroll):
         lines.append(
             "CONFIRMED REACH & FRONTIER · farthest round trip: "
             + (
-                f"{names.get(far['node'], far['node'])} ({far['distance_km']} km {far['sector']}, {far['repeatability']})"
+                f"{names.get(far['node'], far['node'])} ({far['distance_km']} km {far['sector']}, {far['repeatability']})"  # noqa: E501
                 if far
                 else "none established"
             )
-            + f" · frontier untested/unreached: {len(rrep['frontier'])} · lopsided paths (≥6 dB policy): {len(rrep['lopsided_paths'])}"
+            + f" · frontier untested/unreached: {len(rrep['frontier'])} · lopsided paths (≥6 dB policy): {len(rrep['lopsided_paths'])}"  # noqa: E501
         )
         self.query_one("#diag-compare", Static).update(Text("\n".join(lines)))
         if not selected:
