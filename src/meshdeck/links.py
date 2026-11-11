@@ -735,16 +735,29 @@ class LinkStore:
             ).fetchone()[0]
         return after - before
 
-    def link_rows(self, scope: str, *, since: float = 0, limit: int = 20000) -> list[dict]:
+    def link_rows(
+        self,
+        scope: str,
+        *,
+        since: float = 0,
+        limit: int = 20000,
+        include_imported: bool = True,
+    ) -> list[dict]:
         with self.lock:
             if not self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mesh_links'"
             ).fetchone():
                 return []
-            rows = self.db.execute(
-                "SELECT * FROM mesh_links WHERE scope=? AND observed>=? ORDER BY observed DESC LIMIT ?",  # noqa: E501
-                (scope, since, max(1, min(int(limit), 50000))),
-            ).fetchall()
+            if include_imported:
+                rows = self.db.execute(
+                    "SELECT * FROM mesh_links WHERE (scope=? OR scope LIKE 'station:%') AND observed>=? ORDER BY observed DESC LIMIT ?",  # noqa: E501
+                    (scope, since, max(1, min(int(limit), 50000))),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT * FROM mesh_links WHERE scope=? AND observed>=? ORDER BY observed DESC LIMIT ?",  # noqa: E501
+                    (scope, since, max(1, min(int(limit), 50000))),
+                ).fetchall()
         return [dict(r) for r in rows]
 
     def links_report(

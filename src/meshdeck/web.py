@@ -130,6 +130,20 @@ def create_app(data, access, maps_dir: Path | None = None):
     ):
         return data.survey(node=node, label=label, precise=precise)
 
+    @app.get("/api/site-search")
+    def site_search_route(
+        south: float = Query(..., ge=-90, le=90),
+        west: float = Query(..., ge=-180, le=180),
+        north: float = Query(..., ge=-90, le=90),
+        east: float = Query(..., ge=-180, le=180),
+        height: float = Query(10.0, ge=0, le=500),
+        step: float = Query(500.0, ge=30, le=10000),
+    ):
+        try:
+            return data.site_search(south, west, north, east, height=height, step=step)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/api/site")
     def site(
         lat: float = Query(..., ge=-90.0, le=90.0),

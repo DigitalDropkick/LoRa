@@ -95,6 +95,14 @@ class RadioDaemon:
         self._own_sent_packet_ids: set[int] = set()
         self._followup_cooldowns: dict[str, float] = {}
         self._roundtrip_reply_cooldowns: dict[str, float] = {}
+        self._site_search_lock = threading.Lock()
+        self._site_search_cancel = threading.Event()
+        self._site_search_state: dict = {
+            "state": "idle",
+            "evaluated_points": 0,
+            "total_points": 0,
+            "result": None,
+        }
         self._last_opp_probe = 0.0
         self._last_nodeinfo_req = 0.0
         self._nodeinfo_cooldowns: dict[str, float] = {}
@@ -654,6 +662,98 @@ class RadioDaemon:
         except Exception as exc:
             logger.warning("Responder round-trip reply error (%s)", type(exc).__name__)
 
+    def _handle_site_search_rpc(self, args: dict) -> dict:
+        from meshdeck.reach import frontier_list
+        from meshdeck.terrain import height_values_map, resolve_antenna_heights, search_sites
+
+        action = args.get("action", "status")
+        if action == "status":
+            with self._site_search_lock:
+                return dict(self._site_search_state)
+        if action == "cancel":
+            self._site_search_cancel.set()
+            with self._site_search_lock:
+                if self._site_search_state.get("state") == "running":
+                    self._site_search_state["state"] = "cancelled"
+                return dict(self._site_search_state)
+        if action != "start":
+            raise MeshError("Unsupported site_search action.")
+
+        bbox = tuple(float(x) for x in (args.get("bbox") or ()))
+        if len(bbox) != 4:
+            raise MeshError("Provide bbox as [south, west, north, east].")
+        height_m = float(args.get("height_m", 10.0))
+        step_m = float(args.get("step_m", 250.0))
+        tdir = Path(args["terrain_dir"]) if args.get("terrain_dir") else None
+        wait_done = bool(args.get("wait", False))
+
+        with self._site_search_lock:
+            if self._site_search_state.get("state") == "running":
+                raise MeshError("A site search job is already running. Cancel or wait for it.")
+            self._site_search_cancel.clear()
+            self._site_search_state = {
+                "state": "running",
+                "bbox": list(bbox),
+                "height_m": height_m,
+                "step_m": step_m,
+                "evaluated_points": 0,
+                "total_points": 0,
+                "result": None,
+            }
+
+        snap = self.session.snapshot or {}
+        scope = snap.get("scope") or "radio:local"
+        merged = self.store.sync_node_archive(snap)
+        nodes = merged.get("nodes", [])
+        hist = self.store.diagnostic_history(scope, limit=5000)
+        obs = self.store.observation_history(scope, limit=5000)
+        diag_obs = self.store.diagnostic_observations(scope)
+        lrep = self.store.links_report(scope)
+        front = frontier_list(nodes, hist, obs, diag_obs)
+        heights = height_values_map(
+            resolve_antenna_heights(
+                nodes, [r for r in obs if r.get("kind") == "position"], terrain_dir=tdir
+            )
+        )
+        link_ver = f"{len(lrep['links'])}:{lrep['links'][0]['last_seen'] if lrep['links'] else 0}"
+
+        def _prog(done_pts: int, total_pts: int):
+            with self._site_search_lock:
+                self._site_search_state["evaluated_points"] = done_pts
+                self._site_search_state["total_points"] = total_pts
+
+        def _worker():
+            try:
+                res = search_sites(
+                    bbox,
+                    height_m,
+                    nodes,
+                    lrep["links"],
+                    lrep["backbone"],
+                    lrep["critical_nodes"],
+                    front,
+                    terrain_dir=tdir,
+                    step_m=step_m,
+                    heights=heights,
+                    link_version=link_ver,
+                    cancel_event=self._site_search_cancel,
+                    progress_cb=_prog,
+                )
+                with self._site_search_lock:
+                    self._site_search_state["state"] = res.get("state", "completed")
+                    self._site_search_state["result"] = res
+            except Exception as exc:
+                with self._site_search_lock:
+                    self._site_search_state["state"] = "failed"
+                    self._site_search_state["error"] = str(exc)
+
+        t = threading.Thread(target=_worker, daemon=True, name="daemon-site-search")
+        t.start()
+        if wait_done:
+            t.join(timeout=60.0)
+        with self._site_search_lock:
+            return dict(self._site_search_state)
+
     def _handle_shell_survey(self, action: str, label: str, sender: str) -> dict:
         snap = self.session.snapshot or {}
         local_id = snap.get("local_id")
@@ -902,6 +1002,8 @@ class RadioDaemon:
                             result = self.shell_bridge.test_script(
                                 args.get("name"), args.get("args", [])
                             )
+                        elif op == "site_search":
+                            result = self._handle_site_search_rpc(args)
                         elif op == "queue_send":
                             scope = (self.session.snapshot or {}).get("scope") or "radio:local"
                             result = self.store.enqueue_when_heard(

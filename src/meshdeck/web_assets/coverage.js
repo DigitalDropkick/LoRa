@@ -4,7 +4,7 @@
  map.attributionControl.setPrefix('<a href="/assets/vendor/leaflet/LICENSE">Leaflet 1.9.4</a> · private coordinate grid');
  const Grid=L.GridLayer.extend({createTile(coords){const tile=document.createElement('canvas');tile.width=tile.height=256;const c=tile.getContext('2d');c.fillStyle='#0e1924';c.fillRect(0,0,256,256);c.strokeStyle='#243344';c.strokeRect(0,0,256,256);const p=map.unproject(L.point(coords.x*256,coords.y*256),coords.z);c.fillStyle='#70879b';c.font='11px system-ui';c.fillText(`${p.lat.toFixed(3)}°, ${p.lng.toFixed(3)}°`,10,20);return tile;}});
  new Grid().addTo(map);
- const hullLayer=L.layerGroup().addTo(map),surveyLayer=L.layerGroup().addTo(map),testersLayer=L.layerGroup().addTo(map),siteLayer=L.layerGroup().addTo(map),links=L.layerGroup().addTo(map),fields=L.layerGroup().addTo(map),nodes=L.layerGroup().addTo(map);
+ const hullLayer=L.layerGroup().addTo(map),surveyLayer=L.layerGroup().addTo(map),testersLayer=L.layerGroup().addTo(map),siteSearchLayer=L.layerGroup().addTo(map),siteLayer=L.layerGroup().addTo(map),links=L.layerGroup().addTo(map),fields=L.layerGroup().addTo(map),nodes=L.layerGroup().addTo(map);
  let fitted=false,bounds=[],reachData=null,surveyData=null,testersData=null,nextData=null,siteMode=false;
  const point=p=>[$('map-precise').checked?p.latitude:Math.round(p.latitude*100)/100,$('map-precise').checked?p.longitude:Math.round(p.longitude*100)/100];
  const known=n=>finite(n.position?.latitude)&&finite(n.position?.longitude);
@@ -239,7 +239,8 @@
  function fit(){if(bounds.length)map.fitBounds(bounds,{padding:[36,36],maxZoom:$('map-precise').checked?17:13});}
  function includes(n){return !$('map-bound-filter').checked||known(n)&&map.getBounds().contains(point(n.position));}
  $('zoom-in').onclick=()=>map.zoomIn();$('zoom-out').onclick=()=>map.zoomOut();$('map-fit').onclick=fit;
- ['map-evidence','map-precise','map-link-layer','map-critical','map-relay-size','map-survey-layer','map-testers-layer'].forEach(id=>{if($(id))$(id).onchange=()=>{if(id==='map-precise'){loadSurvey();loadNextAndTesters();}render();renderNodes();};});
+ async function loadSiteSearch(){siteSearchLayer.clearLayers();if(!$('map-site-search-layer')?.checked)return;try{const b=map.getBounds();const h=parseFloat($('site-height')?.value||'10')||10;const res=await fetch(`/api/site-search?south=${b.getSouth().toFixed(4)}&west=${b.getWest().toFixed(4)}&north=${b.getNorth().toFixed(4)}&east=${b.getEast().toFixed(4)}&height=${h}&step=1000`,{cache:'no-store'});if(!res.ok)return;const d=await res.json();for(const s of (d.top_sites||[])){const m=L.circleMarker([s.latitude,s.longitude],{radius:8,color:'#ffcf69',fillColor:'#4ade80',fillOpacity:0.85,weight:2}).addTo(siteSearchLayer);m.bindTooltip(`#${s.rank} Candidate site (${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}) · Score ${s.score} · Clear backbone: ${s.clear_backbone_count} · Clear frontier: ${s.clear_frontier_count} · Bypass: ${s.critical_bypass_count}`);}}catch{}}
+ ['map-evidence','map-precise','map-link-layer','map-critical','map-relay-size','map-survey-layer','map-testers-layer','map-site-search-layer'].forEach(id=>{if($(id))$(id).onchange=()=>{if(id==='map-precise'){loadSurvey();loadNextAndTesters();}if(id==='map-site-search-layer'){loadSiteSearch();}render();renderNodes();};});
  $('map-bound-filter').onchange=renderNodes;
  map.on('moveend',()=>{if(state&&$('map-bound-filter').checked)renderNodes();});
  window.meshCoverage={render,includes,map};window.meshBasemap?.attach(map);render();

@@ -245,3 +245,189 @@ class ObservationStore:
         result = dict(snapshot)
         result["nodes"] = combined
         return result
+
+    def export_observations_jsonl(self, scope: str, *, since: float = 0.0) -> str:
+        """C6: Export allowlisted JSONL observations and links (no message text/shell data, coordinates only for already-positioned nodes)."""  # noqa: E501
+        since = float(since) if finite(since) else 0.0
+        merged = self.sync_node_archive({"scope": scope, "nodes": []})
+        positioned_ids = {
+            n["id"]
+            for n in merged.get("nodes", [])
+            if isinstance(n, dict) and n.get("id") and _coordinates(n.get("position"))
+        }
+        with self.lock:
+            obs_rows = self.db.execute(
+                "SELECT ident, node, kind, observed, measurement_time, measurements, evidence "
+                "FROM network_observations WHERE scope=? AND observed>=? ORDER BY observed ASC",
+                (scope, since),
+            ).fetchall()
+            lk_rows = self.db.execute(
+                "SELECT event_id, from_node, to_node, source_kind, snr, rssi, observed "
+                "FROM mesh_links WHERE scope=? AND observed>=? ORDER BY observed ASC",
+                (scope, since),
+            ).fetchall()
+
+        lines = []
+        for r in obs_rows:
+            if r["kind"] not in {
+                "traceroute",
+                "ack",
+                "telemetry",
+                "position",
+                "user",
+                "neighborinfo",
+                "packet",
+                "message",
+            }:
+                continue
+            meas = json.loads(r["measurements"] or "{}")
+            if "position" in meas and r["node"] not in positioned_ids:
+                meas = dict(meas)
+                meas.pop("position", None)
+            ev = safe_event(json.loads(r["evidence"] or "{}"))
+            ev.pop("data", None)
+            ev.pop("text", None)
+            record = {
+                "record_type": "observation",
+                "ident": r["ident"],
+                "node": r["node"],
+                "kind": r["kind"],
+                "observed": r["observed"],
+                "measurement_time": r["measurement_time"],
+                "measurements": meas,
+                "evidence": ev,
+            }
+            lines.append(json.dumps(record, separators=(",", ":"), sort_keys=True))
+
+        for lk in lk_rows:
+            record = {
+                "record_type": "link",
+                "event_id": lk["event_id"],
+                "from_node": lk["from_node"],
+                "to_node": lk["to_node"],
+                "source_kind": lk["source_kind"],
+                "snr": lk["snr"],
+                "rssi": lk["rssi"],
+                "observed": lk["observed"],
+            }
+            lines.append(json.dumps(record, separators=(",", ":"), sort_keys=True))
+
+        return ("\n".join(lines) + "\n") if lines else ""
+
+    def import_observations_jsonl(self, content: str, *, station_label: str) -> dict:
+        """C6: Idempotently import allowlisted JSONL records under scope station:<LABEL>."""
+        import re
+
+        from meshdeck.model import MeshError
+
+        clean_lbl = re.sub(r"[^A-Za-z0-9_.-]", "", (station_label or "").strip())[:32]
+        if not clean_lbl:
+            raise MeshError("Provide a valid --station label (letters, digits, _, ., -).")
+        station_scope = f"station:{clean_lbl}"
+        now = time.time()
+        imported_obs = 0
+        imported_links = 0
+        with self.lock, self.db:
+            before_obs = self.db.execute(
+                "SELECT count(*) FROM network_observations WHERE scope=?", (station_scope,)
+            ).fetchone()[0]
+            before_lks = self.db.execute(
+                "SELECT count(*) FROM mesh_links WHERE scope=?", (station_scope,)
+            ).fetchone()[0]
+
+            for raw_line in (content or "").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError as exc:
+                    raise MeshError("Invalid JSONL line in import file.") from exc
+                if not isinstance(rec, dict):
+                    continue
+                rtype = rec.get("record_type")
+                if rtype == "observation":
+                    ident = str(rec.get("ident") or "").strip()
+                    node = str(rec.get("node") or "").strip()
+                    kind = str(rec.get("kind") or "").strip()
+                    obs_t = rec.get("observed")
+                    if (
+                        not ident
+                        or not node.startswith("!")
+                        or kind not in KINDS
+                        or not finite(obs_t)
+                    ):
+                        continue
+                    meas = (
+                        rec.get("measurements") if isinstance(rec.get("measurements"), dict) else {}
+                    )
+                    meas.pop("text", None)
+                    ev = safe_event(
+                        rec.get("evidence") if isinstance(rec.get("evidence"), dict) else {}
+                    )
+                    ev.pop("data", None)
+                    ev.pop("text", None)
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO network_observations VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            station_scope,
+                            ident,
+                            node,
+                            kind,
+                            float(obs_t),
+                            now,
+                            rec.get("measurement_time")
+                            if finite(rec.get("measurement_time"))
+                            else None,
+                            json.dumps(meas),
+                            json.dumps(ev),
+                        ),
+                    )
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO station_receipts VALUES (?,?,?,NULL,?)",
+                        (station_scope, ident, station_scope, float(obs_t)),
+                    )
+                elif rtype == "link":
+                    ev_id = str(rec.get("event_id") or "").strip()
+                    u = str(rec.get("from_node") or "").strip()
+                    v = str(rec.get("to_node") or "").strip()
+                    sk = str(rec.get("source_kind") or "imported").strip()
+                    obs_t = rec.get("observed")
+                    if (
+                        not ev_id
+                        or not u.startswith("!")
+                        or not v.startswith("!")
+                        or u == v
+                        or not finite(obs_t)
+                    ):
+                        continue
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO mesh_links VALUES (?,?,?,?,?,?,?,?)",
+                        (
+                            station_scope,
+                            ev_id,
+                            u,
+                            v,
+                            sk,
+                            float(rec["snr"]) if finite(rec.get("snr")) else None,
+                            float(rec["rssi"]) if finite(rec.get("rssi")) else None,
+                            float(obs_t),
+                        ),
+                    )
+
+            after_obs = self.db.execute(
+                "SELECT count(*) FROM network_observations WHERE scope=?", (station_scope,)
+            ).fetchone()[0]
+            after_lks = self.db.execute(
+                "SELECT count(*) FROM mesh_links WHERE scope=?", (station_scope,)
+            ).fetchone()[0]
+            imported_obs = after_obs - before_obs
+            imported_links = after_lks - before_lks
+
+        return {
+            "station_scope": station_scope,
+            "imported_observations": imported_obs,
+            "imported_links": imported_links,
+            "total_observations": after_obs,
+            "total_links": after_lks,
+        }

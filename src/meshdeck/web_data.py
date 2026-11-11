@@ -47,6 +47,7 @@ from meshdeck.terrain import (
     evaluate_site,
     height_values_map,
     resolve_antenna_heights,
+    search_sites,
 )
 
 
@@ -371,6 +372,48 @@ class ObservatoryData:
             return {"scope": None, "enrolled_nodes": [], "windows": [], "surveys": []}
         priv = "precise" if precise else "generalized"
         return self.history.survey_report(scope, node=node, label=label, privacy=priv)
+
+    def site_search(
+        self,
+        south: float,
+        west: float,
+        north: float,
+        east: float,
+        height: float = 10.0,
+        step: float = 250.0,
+    ) -> dict:
+        state = self.state()
+        scope = state.get("scope")
+        nodes = state.get("nodes", [])
+        obs = self.history.observation_history(scope, limit=5000) if scope else []
+        diag_obs = self.history.diagnostic_observations(scope) if scope else {}
+        lrep = (
+            self.history.links_report(scope, now=state.get("generated_at"))
+            if scope
+            else {"links": [], "backbone": [], "critical_nodes": []}
+        )
+        front = frontier_list(nodes, state.get("history", []), obs, diag_obs)
+        db_root = self.history.path.parent if getattr(self.history, "path", None) else None
+        tdir = default_terrain_dir(db_root)
+        heights = height_values_map(
+            resolve_antenna_heights(
+                nodes, [r for r in obs if r.get("kind") == "position"], terrain_dir=tdir
+            )
+        )
+        link_ver = f"{len(lrep['links'])}:{lrep['links'][0]['last_seen'] if lrep['links'] else 0}"
+        return search_sites(
+            (south, west, north, east),
+            height,
+            nodes,
+            lrep["links"],
+            lrep["backbone"],
+            lrep["critical_nodes"],
+            front,
+            terrain_dir=tdir,
+            step_m=step,
+            heights=heights,
+            link_version=link_ver,
+        )
 
     def site(self, lat: float, lon: float, height_m: float = 2.0):
         state = self.state()
