@@ -100,6 +100,7 @@ def run_sweep(argv=None):
     parser.add_argument("--label", default="Sweep (closest-out)")
     parser.add_argument("--max-age-minutes", type=float)
     parser.add_argument("--limit", type=int, default=250)
+    parser.add_argument("--frontier", type=int, default=None)
     parser.add_argument("--target", action="append")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -118,6 +119,7 @@ def run_sweep(argv=None):
                 label=args.label,
                 max_age_minutes=args.max_age_minutes,
                 limit=args.limit,
+                frontier=args.frontier,
                 targets=args.target,
             )
             print(json.dumps(result, indent=2, ensure_ascii=False))

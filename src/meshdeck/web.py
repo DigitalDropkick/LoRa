@@ -104,6 +104,10 @@ def create_app(data, access, maps_dir: Path | None = None):
     def links(days: int = Query(7, ge=1, le=90), destination: str | None = Query(None, max_length=32)):
         return data.links(days, destination=destination)
 
+    @app.get("/api/reach")
+    def reach():
+        return data.reach()
+
     @app.get("/api/intelligence/export.{format}")
     def intelligence_export(
         format: Literal["json", "csv"],

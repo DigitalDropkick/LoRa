@@ -12,6 +12,8 @@ from pathlib import Path
 from platformdirs import user_data_path
 
 from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
+from meshdeck.delivery import SCHEMA as DELIVERY_SCHEMA
+from meshdeck.delivery import DeliveryStore
 from meshdeck.links import SCHEMA as LINKS_SCHEMA
 from meshdeck.links import LinkStore
 from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
@@ -38,7 +40,7 @@ def private_create(path: Path, content: str) -> None:
         stream.write(content)
 
 
-class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore):
+class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore, DeliveryStore):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
         path = self.root / "history.sqlite3"
@@ -79,6 +81,7 @@ class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore
         self.db.executescript(MONITOR_SCHEMA)
         self.db.executescript(COLLECTION_SCHEMA)
         self.db.executescript(LINKS_SCHEMA)
+        self.db.executescript(DELIVERY_SCHEMA)
         self.db.execute(
             "INSERT OR IGNORE INTO station_receipts "
             "SELECT scope,ident,scope,NULL,observed FROM network_observations"
@@ -90,6 +93,8 @@ class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore
             self.record_diagnostic(scope, event)
             self.record_observation(scope, event)
             self.station_receipt(scope, event)
+            if event.get("kind") == "ack":
+                self.record_delivery_ack(scope, event)
             if event["kind"] == "ack":
                 status = (
                     "acknowledged"

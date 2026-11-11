@@ -15,8 +15,10 @@ from pathlib import Path
 from meshdeck.coverage import coverage_report
 from meshdeck.diagnostics import DiagnosticsStore
 from meshdeck.intelligence import intelligence_report
+from meshdeck.delivery import DeliveryStore, delivery_summary
 from meshdeck.links import LinkStore, best_paths
 from meshdeck.monitoring_storage import MonitoringStore
+from meshdeck.reach import reach_report
 from meshdeck.observations import ObservationStore
 from meshdeck.diagnostics import classify_rf_evidence
 from meshdeck.observatory import (
@@ -33,7 +35,7 @@ from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
 
 
-class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore):
+class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore, DeliveryStore):
     def __init__(self, path):
         self.lock = threading.RLock()
         self.db = sqlite3.connect(
@@ -261,6 +263,15 @@ class ObservatoryData:
                 self.analysis_cache.clear()
             self.analysis_cache[key] = value
             return value
+
+    def reach(self):
+        state = self.state()
+        scope = state.get("scope")
+        obs = self.history.observation_history(scope, limit=5000) if scope else []
+        diag_obs = self.history.diagnostic_observations(scope) if scope else {}
+        rep = reach_report(state.get("nodes", []), state.get("history", []), obs, diag_obs, now=state.get("generated_at"))
+        rep["delivery_summary"] = delivery_summary(self.history.delivery_tests(scope, limit=1000) if scope else [])
+        return rep
 
     def links(self, days=7, destination=None):
         state = self.state()

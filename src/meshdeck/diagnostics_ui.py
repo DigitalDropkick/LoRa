@@ -650,6 +650,20 @@ class DiagnosticsPane(VerticalScroll):
                     f"  {na} ↔ {nb} · {lk['directionality']} · {lk['occasion_count']} occ · "
                     f"median {number(lk['median_snr_db'], 'dB')} · {','.join(lk['sources'])}"
                 )
+        from meshdeck.reach import reach_report
+
+        rrep = reach_report(nodes, history, store.observation_history(session.scope, limit=1000), observations)
+        far = (rrep["confirmed_reach"] or {}).get("overall_farthest")
+        lines.append("")
+        lines.append(
+            f"CONFIRMED REACH & FRONTIER · farthest round trip: "
+            + (
+                f"{names.get(far['node'], far['node'])} ({far['distance_km']} km {far['sector']}, {far['repeatability']})"
+                if far
+                else "none established"
+            )
+            + f" · frontier untested/unreached: {len(rrep['frontier'])} · lopsided paths (≥6 dB policy): {len(rrep['lopsided_paths'])}"
+        )
         self.query_one("#diag-compare", Static).update(Text("\n".join(lines)))
         if not selected:
             self.query_one("#diag-detail", Static).update("No recorded tests for this selection.")
