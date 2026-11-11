@@ -89,6 +89,19 @@ def parser() -> argparse.ArgumentParser:
     path_p.add_argument("to")
     path_p.add_argument("--scope", required=True)
     path_p.add_argument("--days", type=float, default=7.0)
+    reach_p = sub.add_parser("reach", help="Read confirmed round-trip reach by sector, hops, and lopsided paths")
+    reach_p.add_argument("--scope", required=True)
+    frontier_p = sub.add_parser("frontier", help="Read frontier nodes heard over LoRa with no responded test")
+    frontier_p.add_argument("--scope", required=True)
+    probe_p = sub.add_parser("probe", help="Enroll or send a measured DM delivery test to an enrolled node")
+    probe_p.add_argument("to", nargs="?")
+    probe_p.add_argument("--enroll", metavar="NODE", help="Enroll a node for delivery probes")
+    probe_p.add_argument("--summary", action="store_true", help="Read local delivery test summary without transmitting")
+    probe_p.add_argument("--scope", help="Radio scope for local-only --enroll / --summary")
+    probe_p.add_argument("--label", default="")
+    probe_p.add_argument("--hops", type=int, default=3)
+    probe_p.add_argument("--channel", type=int, default=0)
+    probe_p.add_argument("--wait", type=float, default=60.0)
     sweep = sub.add_parser("sweep", help="Traceroute all discovered nodes from closest to farthest")
     sweep.add_argument(
         "--interval", type=float, default=60.0, help="Seconds between sends (minimum 60)"
@@ -108,6 +121,7 @@ def parser() -> argparse.ArgumentParser:
         "--max-age-minutes", type=float, default=None, help="Only nodes heard within N minutes"
     )
     sweep.add_argument("--limit", type=int, default=None, help="Max number of nodes to trace")
+    sweep.add_argument("--frontier", type=int, default=None, help="Preview top N frontier nodes not tested in 24h")
     sweep.add_argument(
         "--dry-run", action="store_true", help="Preview ordered node list without transmitting"
     )
@@ -274,6 +288,8 @@ def execute(args, store, output=emit) -> int:
             sweep_argv.extend(["--max-age-minutes", str(args.max_age_minutes)])
         if args.limit is not None:
             sweep_argv.extend(["--limit", str(args.limit)])
+        if getattr(args, "frontier", None) is not None:
+            sweep_argv.extend(["--frontier", str(args.frontier)])
         for target in args.target or []:
             sweep_argv.extend(["--target", target])
         if args.dry_run:
@@ -298,6 +314,31 @@ def execute(args, store, output=emit) -> int:
         dest = node_id(args.to, broadcast=False)
         hist = store.diagnostic_history(args.scope, limit=5000)
         out(best_paths(hist, dest, window_days=args.days))
+        return 0
+    if command in {"reach", "frontier"}:
+        from meshdeck.reach import frontier_list, reach_report
+
+        st_rows = [s for s in store.stations() if s["scope"] == args.scope]
+        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
+        merged_snap = store.sync_node_archive({"scope": args.scope, "nodes": snap_nodes})
+        hist = store.diagnostic_history(args.scope, limit=5000)
+        obs = store.observation_history(args.scope, limit=5000)
+        diag_obs = store.diagnostic_observations(args.scope)
+        if command == "frontier":
+            out(frontier_list(merged_snap.get("nodes", []), hist, obs, diag_obs))
+        else:
+            out(reach_report(merged_snap.get("nodes", []), hist, obs, diag_obs))
+        return 0
+    if command == "probe" and (args.enroll or args.summary):
+        from meshdeck.delivery import delivery_summary
+
+        scope = args.scope or "radio:!cba00f77"
+        if args.enroll:
+            out(store.enroll_probe_target(scope, args.enroll, label=args.label))
+        else:
+            store.reconcile_delivery_probes(scope)
+            rows = store.delivery_tests(scope, limit=1000)
+            out({"summary": delivery_summary(rows), "tests": rows[:50], "targets": store.probe_targets(scope)})
         return 0
     if command == "traceroute":
         from meshdeck.diagnostics import timeout_value
@@ -415,6 +456,43 @@ def execute(args, store, output=emit) -> int:
                 }
             )
             return 3 if status == "unconfirmed" else 4 if status.startswith("failed") else 0
+        elif command == "probe":
+            import datetime
+            from meshdeck.delivery import delivery_summary
+
+            if not args.to:
+                raise MeshError("Specify a target node ID or use --enroll / --summary.")
+            dest = node_id(args.to, broadcast=False)
+            now = time.time()
+            probe_row = store.create_delivery_probe(
+                session.scope,
+                dest,
+                label=args.label,
+                hop_limit=args.hops,
+                now=now,
+                timeout=args.wait,
+                reserve_cooldown=True,
+            )
+            hhmm = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%H:%M")
+            msg_text = f"MeshDeck delivery test {hhmm}"
+            sent_res = session.call("send", text=msg_text, to=dest, channel=args.channel)
+            pkt_id = sent_res.get("packet_id")
+            if isinstance(pkt_id, int):
+                store.bind_delivery_probe_packet(session.scope, probe_row["ident"], pkt_id, now=time.time())
+            deadline = time.monotonic() + args.wait
+            while time.monotonic() < deadline and session.connected:
+                store.reconcile_delivery_probes(session.scope, now=time.time())
+                cur = store.delivery_tests(session.scope, ident=probe_row["ident"])[0]
+                if cur["state"] in {"delivered", "failed"}:
+                    break
+                time.sleep(0.2)
+            store.reconcile_delivery_probes(session.scope, now=time.time() if args.wait > 0 else now)
+            final_row = store.delivery_tests(session.scope, ident=probe_row["ident"])[0]
+            if final_row["state"] in {"reserved", "submitted"} and args.wait > 0:
+                store.reconcile_delivery_probes(session.scope, now=final_row["deadline"] + 1)
+                final_row = store.delivery_tests(session.scope, ident=probe_row["ident"])[0]
+            out({"probe": final_row, "summary": delivery_summary(store.delivery_tests(session.scope, limit=500))})
+            return 0
         elif command in {"telemetry", "traceroute", "position-request"}:
             result = session.call(
                 command.replace("-", "_"),

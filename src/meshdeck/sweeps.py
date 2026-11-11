@@ -46,7 +46,8 @@ def load_sweep(store, scope):
     return job
 
 
-def preview_targets(snapshot, observations, options, now):
+def preview_targets(snapshot, observations, options, now, *, history=None, raw_observations=None):
+    from meshdeck.reach import frontier_list
     from meshdeck.trace_sweep import sort_nodes_closest_out
 
     label = session_label(options.get("label", "Sweep (closest-out)"))
@@ -70,14 +71,31 @@ def preview_targets(snapshot, observations, options, now):
         if not isinstance(requested, list) or len(requested) > 250:
             raise MeshError("Supply a bounded list of node IDs.")
         requested = {node_id(n, broadcast=False) for n in requested}
-    nodes = sort_nodes_closest_out(snapshot.get("nodes", []), observations)
-    targets = [
-        n
-        for n in nodes
-        if not n.get("ignored")
-        and (requested is None or n["id"] in requested)
-        and (age is None or 0 <= now - n["_last_heard"] <= age * 60)
-    ][:limit]
+    frontier_n = options.get("frontier")
+    if frontier_n is not None:
+        if type(frontier_n) is not int or not 1 <= frontier_n <= 250:
+            raise MeshError("Frontier count must be 1–250.")
+        f_rows = frontier_list(
+            snapshot.get("nodes", []),
+            history or [],
+            raw_observations or [],
+            observations or {},
+            now=now,
+        )
+        eligible_frontier = [
+            f for f in f_rows if f.get("last_tested") is None or (now - f["last_tested"]) >= 86400
+        ][:frontier_n]
+        node_map = {n["id"]: n for n in snapshot.get("nodes", []) if isinstance(n, dict) and n.get("id")}
+        targets = [node_map.get(f["node"], {"id": f["node"], "name": f["name"]}) for f in eligible_frontier][:limit]
+    else:
+        nodes = sort_nodes_closest_out(snapshot.get("nodes", []), observations)
+        targets = [
+            n
+            for n in nodes
+            if not n.get("ignored")
+            and (requested is None or n["id"] in requested)
+            and (age is None or 0 <= now - n["_last_heard"] <= age * 60)
+        ][:limit]
     clean = dict(
         label=label,
         interval=max(MIN_INTERVAL, interval),
@@ -138,6 +156,8 @@ class SweepController:
                     self.store.diagnostic_observations(session.scope),
                     options,
                     self.clock(),
+                    history=self.store.diagnostic_history(session.scope, limit=5000),
+                    raw_observations=self.store.observation_history(session.scope, limit=5000),
                 )
                 if action == "preview":
                     return dict(state="preview", options=clean, targets=targets, total=len(targets))
