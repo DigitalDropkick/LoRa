@@ -13,14 +13,12 @@ import time
 from pathlib import Path
 
 from meshdeck.coverage import coverage_report
-from meshdeck.diagnostics import DiagnosticsStore
-from meshdeck.intelligence import intelligence_report
 from meshdeck.delivery import DeliveryStore, delivery_summary
-from meshdeck.links import LinkStore, best_paths
+from meshdeck.diagnostics import DiagnosticsStore, classify_rf_evidence
+from meshdeck.intelligence import intelligence_report
+from meshdeck.links import LinkStore, backbone, best_paths, critical_nodes, link_summary
 from meshdeck.monitoring_storage import MonitoringStore
-from meshdeck.reach import reach_report
 from meshdeck.observations import ObservationStore
-from meshdeck.diagnostics import classify_rf_evidence
 from meshdeck.observatory import (
     antenna_configuration_comparisons,
     connection_topology_analysis,
@@ -31,11 +29,23 @@ from meshdeck.observatory import (
     session_comparisons,
     snr_rssi_history,
 )
+from meshdeck.reach import frontier_list, reach_report
+from meshdeck.station_config import antenna_heights, hub_node_id
+from meshdeck.survey import SurveyStore
 from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
+from meshdeck.terrain import default_terrain_dir, evaluate_site
 
 
-class ReadOnlyHistory(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore, DeliveryStore):
+class ReadOnlyHistory(
+    DiagnosticsStore,
+    ObservationStore,
+    MonitoringStore,
+    CollectionStore,
+    LinkStore,
+    DeliveryStore,
+    SurveyStore,
+):
     def __init__(self, path):
         self.lock = threading.RLock()
         self.db = sqlite3.connect(
@@ -192,6 +202,7 @@ class ObservatoryData:
                 connected=self.daemon_available and self.snapshot.get("connected", False),
                 snapshot_at=self.snapshot.get("snapshot_at"),
                 local_id=self.snapshot.get("local_id"),
+                hub_id=hub_node_id() or self.snapshot.get("local_id"),
                 demo=self.snapshot.get("demo", False),
                 mqtt_proxy=self.snapshot.get("mqtt_proxy", "Unknown"),
                 monitoring_status=self.snapshot.get("monitoring_status", "Unknown"),
@@ -269,18 +280,70 @@ class ObservatoryData:
         scope = state.get("scope")
         obs = self.history.observation_history(scope, limit=5000) if scope else []
         diag_obs = self.history.diagnostic_observations(scope) if scope else {}
-        rep = reach_report(state.get("nodes", []), state.get("history", []), obs, diag_obs, now=state.get("generated_at"))
-        rep["delivery_summary"] = delivery_summary(self.history.delivery_tests(scope, limit=1000) if scope else [])
+        rep = reach_report(
+            state.get("nodes", []),
+            state.get("history", []),
+            obs,
+            diag_obs,
+            now=state.get("generated_at"),
+        )
+        rep["delivery_summary"] = delivery_summary(
+            self.history.delivery_tests(scope, limit=1000) if scope else []
+        )
         return rep
+
+    def survey(self, *, node=None, label=None, precise=False):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {"scope": None, "enrolled_nodes": [], "windows": [], "surveys": []}
+        priv = "precise" if precise else "generalized"
+        return self.history.survey_report(scope, node=node, label=label, privacy=priv)
+
+    def site(self, lat: float, lon: float, height_m: float = 2.0):
+        state = self.state()
+        scope = state.get("scope")
+        nodes = state.get("nodes", [])
+        raw_links = self.history.link_rows(scope) if scope else []
+        sum_links = link_summary(raw_links)
+        bb_links = backbone(raw_links)
+        local_id = state.get("local_id") or (
+            scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else ""
+        )
+        crit = critical_nodes(raw_links, local_id) if local_id else []
+        obs = self.history.observation_history(scope, limit=5000) if scope else []
+        diag_obs = self.history.diagnostic_observations(scope) if scope else {}
+        front = frontier_list(nodes, state.get("history", []), obs, diag_obs)
+        db_root = Path(self.history.db.execute("PRAGMA database_list").fetchone()[2]).parent
+        return evaluate_site(
+            lat,
+            lon,
+            height_m,
+            nodes,
+            sum_links,
+            bb_links,
+            crit,
+            front,
+            terrain_dir=default_terrain_dir(db_root),
+            heights=antenna_heights(),
+        )
 
     def links(self, days=7, destination=None):
         state = self.state()
         scope = state.get("scope")
         if not scope:
-            return {"scope": None, "links": [], "backbone": [], "critical_nodes": [], "inbound_relays": []}
+            return {
+                "scope": None,
+                "links": [],
+                "backbone": [],
+                "critical_nodes": [],
+                "inbound_relays": [],
+            }
         report = self.history.links_report(scope, window_days=days)
         if destination:
-            report["best_paths"] = best_paths(state.get("history", []), destination, window_days=days)
+            report["best_paths"] = best_paths(
+                state.get("history", []), destination, window_days=days
+            )
         return report
 
     def close(self):
@@ -362,7 +425,11 @@ def export_report(state, *, identities=False, coordinates="omit", session=None):
         rf_ev = classify_rf_evidence(ev)
         obs_at = observation.get("observed")
         src_at = observation.get("measurement_time")
-        skew = (obs_at - src_at) if (type(obs_at) in (int, float) and type(src_at) in (int, float) and src_at > 0) else None
+        skew = (
+            (obs_at - src_at)
+            if (type(obs_at) in (int, float) and type(src_at) in (int, float) and src_at > 0)
+            else None
+        )
         measurements.append(
             dict(
                 node=alias(observation["node"]),

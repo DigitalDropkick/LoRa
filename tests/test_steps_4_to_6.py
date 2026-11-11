@@ -1,8 +1,7 @@
-import time
 import pytest
 
 from meshdeck.coverage import coverage_report
-from meshdeck.delivery import classify_probe_ack, delivery_summary
+from meshdeck.delivery import delivery_summary
 from meshdeck.model import MeshError
 from meshdeck.reach import confirmed_reach, frontier_list, lopsided_paths
 from meshdeck.storage import Store
@@ -62,15 +61,38 @@ def test_step4_honest_map_no_edge_without_link_evidence_and_fallback_flag(tmp_pa
             "data": {"latitude": 38.2000, "longitude": -84.5400, "time": int(now - 7200)},
         },
     )
-    store.record_link(SCOPE, event_id="lk-1", from_node=RELAY, to_node=LOCAL, source_kind="direct", snr=6.5, observed=now - 60)
+    store.record_link(
+        SCOPE,
+        event_id="lk-1",
+        from_node=RELAY,
+        to_node=LOCAL,
+        source_kind="direct",
+        snr=6.5,
+        observed=now - 60,
+    )
 
     snapshot = {
         "scope": SCOPE,
         "local_id": LOCAL,
         "nodes": [
-            {"id": LOCAL, "name": "Base", "local": True, "position": {"latitude": 38.2133, "longitude": -84.5499}},
-            {"id": RELAY, "name": "Relay", "local": False, "position": {"latitude": 38.2000, "longitude": -84.5400}},
-            {"id": THREE_HOP, "name": "ThreeHop", "local": False, "position": {"latitude": 38.05, "longitude": -84.50}},
+            {
+                "id": LOCAL,
+                "name": "Base",
+                "local": True,
+                "position": {"latitude": 38.2133, "longitude": -84.5499},
+            },
+            {
+                "id": RELAY,
+                "name": "Relay",
+                "local": False,
+                "position": {"latitude": 38.2000, "longitude": -84.5400},
+            },
+            {
+                "id": THREE_HOP,
+                "name": "ThreeHop",
+                "local": False,
+                "position": {"latitude": 38.05, "longitude": -84.50},
+            },
         ],
     }
 
@@ -85,12 +107,22 @@ def test_step4_honest_map_no_edge_without_link_evidence_and_fallback_flag(tmp_pa
     assert edge_pairs[(LOCAL, RELAY)]["position_not_contemporaneous"] is True
 
     # Add reverse direction -> becomes two-way
-    store.record_link(SCOPE, event_id="lk-2", from_node=LOCAL, to_node=RELAY, source_kind="traceroute", snr=7.0, observed=now - 30)
+    store.record_link(
+        SCOPE,
+        event_id="lk-2",
+        from_node=LOCAL,
+        to_node=RELAY,
+        source_kind="traceroute",
+        snr=7.0,
+        observed=now - 30,
+    )
     cov2 = coverage_report(store, snapshot, now)
     edge2 = cov2["link_edges"][0]
     assert edge2["directionality"] == "two-way"
     # reach_by_distance has no predicted_expectation strings
-    assert all("predicted_expectation" not in r for r in cov2["reach_by_distance"]["distance_rings"])
+    assert all(
+        "predicted_expectation" not in r for r in cov2["reach_by_distance"]["distance_rings"]
+    )
     store.close()
 
 
@@ -99,14 +131,45 @@ def test_step5_frontier_confirmed_reach_and_lopsided_paths(tmp_path):
     base_pos = {"latitude": 38.2133, "longitude": -84.5499}
     nodes = [
         {"id": LOCAL, "name": "Base", "local": True, "position": base_pos},
-        {"id": RELAY, "name": "NorthNode", "local": False, "position": {"latitude": 38.3133, "longitude": -84.5499}},
-        {"id": FRONTIER_NODE, "name": "SouthFrontier", "local": False, "position": {"latitude": 38.0133, "longitude": -84.5499}},
-        {"id": "!00000077", "name": "MqttOnlyFar", "local": False, "position": {"latitude": 37.5000, "longitude": -84.5499}},
+        {
+            "id": RELAY,
+            "name": "NorthNode",
+            "local": False,
+            "position": {"latitude": 38.3133, "longitude": -84.5499},
+        },
+        {
+            "id": FRONTIER_NODE,
+            "name": "SouthFrontier",
+            "local": False,
+            "position": {"latitude": 38.0133, "longitude": -84.5499},
+        },
+        {
+            "id": "!00000077",
+            "name": "MqttOnlyFar",
+            "local": False,
+            "position": {"latitude": 37.5000, "longitude": -84.5499},
+        },
     ]
     diag_obs = {
-        RELAY: {"transport": "TRANSPORT_LORA", "hop_start": 3, "hop_limit": 3, "observed_at": now - 100},
-        FRONTIER_NODE: {"transport": "TRANSPORT_LORA", "hop_start": 5, "hop_limit": 3, "observed_at": now - 200},
-        "!00000077": {"transport": "TRANSPORT_MQTT", "via_mqtt": True, "hop_start": 3, "hop_limit": 3, "observed_at": now - 50},
+        RELAY: {
+            "transport": "TRANSPORT_LORA",
+            "hop_start": 3,
+            "hop_limit": 3,
+            "observed_at": now - 100,
+        },
+        FRONTIER_NODE: {
+            "transport": "TRANSPORT_LORA",
+            "hop_start": 5,
+            "hop_limit": 3,
+            "observed_at": now - 200,
+        },
+        "!00000077": {
+            "transport": "TRANSPORT_MQTT",
+            "via_mqtt": True,
+            "hop_start": 3,
+            "hop_limit": 3,
+            "observed_at": now - 50,
+        },
     }
     history = [
         # Responded LoRa test to RELAY -> leaves frontier, counts toward N sector reach
@@ -132,7 +195,12 @@ def test_step5_frontier_confirmed_reach_and_lopsided_paths(tmp_path):
             "state": "responded",
             "transport": "MQTT-assisted",
             "rf_evidence": {"mqtt_assisted": True, "rf_class": "mqtt_assisted"},
-            "forward": {"nodes": [LOCAL, "!00000077"], "snr_db": [8.0], "hops": 1, "complete": True},
+            "forward": {
+                "nodes": [LOCAL, "!00000077"],
+                "snr_db": [8.0],
+                "hops": 1,
+                "complete": True,
+            },
             "back": {"nodes": ["!00000077", LOCAL], "snr_db": [8.0], "hops": 1, "complete": True},
         },
     ]
@@ -152,7 +220,12 @@ def test_step5_frontier_confirmed_reach_and_lopsided_paths(tmp_path):
     # 3. Fewer than 3 tests yields no lopsided verdict; 3 tests with >=6 dB difference flags lopsided
     assert lopsided_paths(history) == []
     history_3 = [
-        dict(history[0], ident=f"h-{i}", requested=now - 100 * (i + 1), response_time=now - 100 * (i + 1) + 5)
+        dict(
+            history[0],
+            ident=f"h-{i}",
+            requested=now - 100 * (i + 1),
+            response_time=now - 100 * (i + 1) + 5,
+        )
         for i in range(3)
     ]
     lop = lopsided_paths(history_3)
@@ -161,7 +234,9 @@ def test_step5_frontier_confirmed_reach_and_lopsided_paths(tmp_path):
     assert lop[0]["weak_hop"] == f"{LOCAL}->{RELAY}"
 
     # 4. Sweep preview with --frontier N
-    _, targets = preview_targets({"nodes": nodes}, diag_obs, {"frontier": 5}, now=now, history=history, raw_observations=[])
+    _, targets = preview_targets(
+        {"nodes": nodes}, diag_obs, {"frontier": 5}, now=now, history=history, raw_observations=[]
+    )
     assert [t["node"] for t in targets] == [FRONTIER_NODE]
 
 
@@ -201,7 +276,9 @@ def test_step6_delivery_probes_destination_vs_relay_ack_race_and_cooldown(tmp_pa
     assert bound1["state"] == "delivered" and bound1["rtt_seconds"] == 2.5
 
     # 5. Relay ACK (sender != destination) is recorded as relay-ack and does NOT count as delivered
-    p2 = store.create_delivery_probe(SCOPE, THREE_HOP, label="Test2", hop_limit=3, packet_id=888, now=now + 40.0)
+    p2 = store.create_delivery_probe(
+        SCOPE, THREE_HOP, label="Test2", hop_limit=3, packet_id=888, now=now + 40.0
+    )
     store.record(
         SCOPE,
         {
@@ -218,7 +295,9 @@ def test_step6_delivery_probes_destination_vs_relay_ack_race_and_cooldown(tmp_pa
     assert row2["state"] == "relay-ack"
 
     # 6. Timeout stays timed-out (unconfirmed)
-    p3 = store.create_delivery_probe(SCOPE, THREE_HOP, label="Test3", hop_limit=3, packet_id=999, now=now + 80.0, timeout=30.0)
+    p3 = store.create_delivery_probe(
+        SCOPE, THREE_HOP, label="Test3", hop_limit=3, packet_id=999, now=now + 80.0, timeout=30.0
+    )
     store.reconcile_delivery_probes(SCOPE, now=now + 120.0)
     row3 = store.delivery_tests(SCOPE, ident=p3["ident"])[0]
     assert row3["state"] == "timed-out"

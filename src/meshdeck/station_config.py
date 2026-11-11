@@ -1,0 +1,74 @@
+"""Step 9: Local station configuration loaded from ~/.config/meshdeck/station.toml (0600)."""
+
+from __future__ import annotations
+
+import os
+import stat
+import tomllib
+from pathlib import Path
+
+from meshdeck.model import MeshError
+
+
+def station_config_path(config_dir: Path | None = None) -> Path:
+    base = Path(config_dir) if config_dir else (Path.home() / ".config/meshdeck")
+    return base / "station.toml"
+
+
+def load_station_config(path: Path | None = None) -> dict:
+    """Read station.toml with strict owner-only permission checks. Returns empty dict if absent."""
+    target = path or station_config_path()
+    if not target.exists():
+        return {}
+    if target.is_symlink():
+        raise MeshError("station.toml must not be a symlink.")
+    st = target.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise MeshError("station.toml must be a regular file.")
+    if st.st_uid != os.getuid():
+        raise MeshError("station.toml must be owned by the current user.")
+    if st.st_mode & 0o077:
+        raise MeshError("station.toml must not be accessible by group or others (chmod 600).")
+    with target.open("rb") as f:
+        data = tomllib.load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def base_coordinates(
+    config: dict | None = None, path: Path | None = None
+) -> tuple[float, float] | None:
+    """Return configured (latitude, longitude) or None if not configured. Never falls back to built-in coordinates."""
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    station = cfg.get("station") if isinstance(cfg.get("station"), dict) else cfg
+    lat = station.get("base_latitude")
+    lon = station.get("base_longitude")
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+        if -90.0 <= float(lat) <= 90.0 and -180.0 <= float(lon) <= 180.0:
+            return float(lat), float(lon)
+    return None
+
+
+def hub_node_id(config: dict | None = None, path: Path | None = None) -> str | None:
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    station = cfg.get("station") if isinstance(cfg.get("station"), dict) else cfg
+    hub = station.get("hub_node_id")
+    return str(hub) if isinstance(hub, str) and hub.startswith("!") else None
+
+
+def local_station_id(config: dict | None = None, path: Path | None = None) -> str | None:
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    station = cfg.get("station") if isinstance(cfg.get("station"), dict) else cfg
+    loc = station.get("local_node_id")
+    return str(loc) if isinstance(loc, str) and loc.startswith("!") else None
+
+
+def antenna_heights(config: dict | None = None, path: Path | None = None) -> dict[str, float]:
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    raw = cfg.get("antenna_heights")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): float(v)
+        for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, (int, float)) and 0.0 <= float(v) <= 500.0
+    }

@@ -1,9 +1,6 @@
 import json
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-
-import pytest
 
 from meshdeck.daemon import RadioDaemon
 from meshdeck.diagnostics import safe_event
@@ -11,7 +8,6 @@ from meshdeck.links import (
     backbone,
     best_paths,
     critical_nodes,
-    direct_neighbors_7d,
     extract_traceroute_links,
     inbound_relays,
     link_summary,
@@ -22,7 +18,7 @@ from meshdeck.storage import Store
 
 SCOPE = "radio:!00000001"
 LOCAL = "!00000001"
-RELAY = "!00000130"      # low byte 0x30 (48)
+RELAY = "!00000130"  # low byte 0x30 (48)
 RELAY_COLLIDE = "!00000230"  # also low byte 0x30 (48)
 REMOTE = "!00000099"
 
@@ -129,8 +125,12 @@ def test_step1_unknown_hops_mqtt_wording_cooldown_loop_guard_and_report(tmp_path
 
     # 3. Public-channel floor (10s across all senders)
     other_sender = "!00000088"
-    ev_pub1 = dict(ev_unknown, event_id="pub1", sender=other_sender, target="^all", observed_at=1100.0)
-    ev_pub2 = dict(ev_unknown, event_id="pub2", sender="!00000077", target="^all", observed_at=1105.0)
+    ev_pub1 = dict(
+        ev_unknown, event_id="pub1", sender=other_sender, target="^all", observed_at=1100.0
+    )
+    ev_pub2 = dict(
+        ev_unknown, event_id="pub2", sender="!00000077", target="^all", observed_at=1105.0
+    )
     daemon._handle_ping(ev_pub1)
     daemon._handle_ping(ev_pub2)
     assert len(sent) == 2  # pub1 sent, pub2 held by 10s public floor
@@ -151,14 +151,22 @@ def test_step1_unknown_hops_mqtt_wording_cooldown_loop_guard_and_report(tmp_path
     daemon._handle_ping(ev_mqtt)
     assert "MQTT only, not heard over radio" in sent[-1]["text"]
     assert "direct" not in sent[-1]["text"].lower()
-    assert len(traces) == 2 and all(t["to"] != "!00000066" for t in traces)  # No new trace for MQTT sender
+    assert len(traces) == 2 and all(
+        t["to"] != "!00000066" for t in traces
+    )  # No new trace for MQTT sender
 
     # 5. Loop guard: never reply to PONG, Copy , local node, or reply_id pointing to own sent packet
     before_cnt = len(sent)
     daemon._handle_ping(dict(ev_unknown, event_id="lg1", sender=LOCAL, observed_at=2000.0))
-    daemon._handle_ping(dict(ev_unknown, event_id="lg2", text="PONG! something", observed_at=2000.0))
-    daemon._handle_ping(dict(ev_unknown, event_id="lg3", text="Copy Tester! ...", observed_at=2000.0))
-    daemon._handle_ping(dict(ev_unknown, event_id="lg4", reply_id=sent[0]["packet_id"], observed_at=2000.0))
+    daemon._handle_ping(
+        dict(ev_unknown, event_id="lg2", text="PONG! something", observed_at=2000.0)
+    )
+    daemon._handle_ping(
+        dict(ev_unknown, event_id="lg3", text="Copy Tester! ...", observed_at=2000.0)
+    )
+    daemon._handle_ping(
+        dict(ev_unknown, event_id="lg4", reply_id=sent[0]["packet_id"], observed_at=2000.0)
+    )
     assert len(sent) == before_cnt
 
     # 6. Airtime hold (>=25% ch_util or >=5% tx_util)
@@ -171,11 +179,23 @@ def test_step1_unknown_hops_mqtt_wording_cooldown_loop_guard_and_report(tmp_path
 
 def test_step2_relay_capture_and_resolution(tmp_path):
     # 1. packet_event & safe_event extract relayNode and nextHop (0 or missing -> None)
-    pkt_zero = {"from": 2, "to": 1, "relayNode": 0, "nextHop": 0, "decoded": {"portnum": "POSITION_APP"}}
+    pkt_zero = {
+        "from": 2,
+        "to": 1,
+        "relayNode": 0,
+        "nextHop": 0,
+        "decoded": {"portnum": "POSITION_APP"},
+    }
     ev0 = packet_event(pkt_zero)
     assert ev0["relay_node"] is None and ev0["next_hop"] is None
 
-    pkt_valid = {"from": 0x99, "to": 1, "relayNode": 0x30, "nextHop": 0x12, "decoded": {"portnum": "POSITION_APP"}}
+    pkt_valid = {
+        "from": 0x99,
+        "to": 1,
+        "relayNode": 0x30,
+        "nextHop": 0x12,
+        "decoded": {"portnum": "POSITION_APP"},
+    }
     ev1 = safe_event(packet_event(pkt_valid))
     assert ev1["relay_node"] == 0x30 and ev1["next_hop"] == 0x12
 
@@ -198,7 +218,13 @@ def test_step3_link_table_read_models_and_idempotent_backfill(tmp_path):
     now = 10000.0
 
     # 1. SNR array length mismatch yields no links; MQTT traces excluded
-    req = {"ident": "t1", "packet_id": 10, "source": LOCAL, "destination": REMOTE, "requested": now - 100}
+    req = {
+        "ident": "t1",
+        "packet_id": 10,
+        "source": LOCAL,
+        "destination": REMOTE,
+        "requested": now - 100,
+    }
     bad_snr_resp = {
         "kind": "traceroute",
         "event_id": "e-bad",
@@ -207,7 +233,12 @@ def test_step3_link_table_read_models_and_idempotent_backfill(tmp_path):
         "target": LOCAL,
         "observed_at": now - 90,
         "transport": "TRANSPORT_LORA",
-        "data": {"route": [int(RELAY[1:], 16)], "snrTowards": [24], "routeBack": [], "snrBack": [20]},
+        "data": {
+            "route": [int(RELAY[1:], 16)],
+            "snrTowards": [24],
+            "routeBack": [],
+            "snrBack": [20],
+        },
     }
     assert extract_traceroute_links(req, bad_snr_resp) == []
 

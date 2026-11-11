@@ -28,8 +28,8 @@ from pathlib import Path
 
 DEFAULTS = {
     "enabled": False,
-    "node_id": "!bd63d91c",
-    "local_id": "!cba00f77",
+    "node_id": "",
+    "local_id": "",
     "public_key": "",
     "timeout": 15,
     "capture_limit": 1024,

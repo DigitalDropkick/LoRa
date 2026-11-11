@@ -46,7 +46,16 @@ def load_sweep(store, scope):
     return job
 
 
-def preview_targets(snapshot, observations, options, now, *, history=None, raw_observations=None):
+def preview_targets(
+    snapshot,
+    observations,
+    options,
+    now,
+    *,
+    history=None,
+    raw_observations=None,
+    previous_job=None,
+):
     from meshdeck.reach import frontier_list
     from meshdeck.trace_sweep import sort_nodes_closest_out
 
@@ -54,7 +63,12 @@ def preview_targets(snapshot, observations, options, now, *, history=None, raw_o
     interval = options.get("interval", MIN_INTERVAL)
     if not finite(interval) or not 1 <= interval <= 86400:
         raise MeshError("Sweep interval must be 1–86400 seconds (minimum effective interval 60s).")
-    hops, channel = options.get("hops", 7), options.get("channel", 0)
+    escalate = bool(options.get("escalate"))
+    default_hops = 5 if escalate else 3
+    hops = options.get("hops")
+    if hops is None:
+        hops = default_hops
+    channel = options.get("channel", 0)
     if type(hops) is not int or not 0 <= hops <= 7:
         raise MeshError("Hop limit must be 0–7.")
     channel = channel_index(channel)
@@ -72,7 +86,24 @@ def preview_targets(snapshot, observations, options, now, *, history=None, raw_o
             raise MeshError("Supply a bounded list of node IDs.")
         requested = {node_id(n, broadcast=False) for n in requested}
     frontier_n = options.get("frontier")
-    if frontier_n is not None:
+    if escalate:
+        prev_targets = (previous_job or {}).get("targets", [])
+        non_resp_ids = [
+            t["node"] for t in prev_targets if t.get("result") not in SUCCESS and t.get("node")
+        ]
+        if not non_resp_ids and history:
+            responded_set = {r["destination"] for r in history if r.get("state") in SUCCESS}
+            tested_set = [r["destination"] for r in history if r.get("destination")]
+            seen_d = set()
+            for d in tested_set:
+                if d not in responded_set and d not in seen_d:
+                    seen_d.add(d)
+                    non_resp_ids.append(d)
+        node_map = {
+            n["id"]: n for n in snapshot.get("nodes", []) if isinstance(n, dict) and n.get("id")
+        }
+        targets = [node_map.get(nid, {"id": nid, "name": nid}) for nid in non_resp_ids][:limit]
+    elif frontier_n is not None:
         if type(frontier_n) is not int or not 1 <= frontier_n <= 250:
             raise MeshError("Frontier count must be 1–250.")
         f_rows = frontier_list(
@@ -85,8 +116,12 @@ def preview_targets(snapshot, observations, options, now, *, history=None, raw_o
         eligible_frontier = [
             f for f in f_rows if f.get("last_tested") is None or (now - f["last_tested"]) >= 86400
         ][:frontier_n]
-        node_map = {n["id"]: n for n in snapshot.get("nodes", []) if isinstance(n, dict) and n.get("id")}
-        targets = [node_map.get(f["node"], {"id": f["node"], "name": f["name"]}) for f in eligible_frontier][:limit]
+        node_map = {
+            n["id"]: n for n in snapshot.get("nodes", []) if isinstance(n, dict) and n.get("id")
+        }
+        targets = [
+            node_map.get(f["node"], {"id": f["node"], "name": f["name"]}) for f in eligible_frontier
+        ][:limit]
     else:
         nodes = sort_nodes_closest_out(snapshot.get("nodes", []), observations)
         targets = [
@@ -158,6 +193,7 @@ class SweepController:
                     self.clock(),
                     history=self.store.diagnostic_history(session.scope, limit=5000),
                     raw_observations=self.store.observation_history(session.scope, limit=5000),
+                    previous_job=job,
                 )
                 if action == "preview":
                     return dict(state="preview", options=clean, targets=targets, total=len(targets))

@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 MAX_BYTES = 8191
-PINNED_NODE = "!bd63d91c"
+PINNED_NODE = ""
 UNITS = ("meshdeck", "mosquitto", "tailscaled", "ssh", "openclaw")
 UNIT_STATES = {
     "active",

@@ -1,11 +1,12 @@
-"""Step 4: Honest geographic evidence map and link_summary edges. No external tiles or geolocation services."""
+"""Step 4 & Step 9: Honest geographic evidence map and link_summary edges. No built-in station coordinates."""
 
 from __future__ import annotations
 
 import math
 
-from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, finite, transport
+from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, finite
 from meshdeck.links import critical_nodes, inbound_relays, link_summary
+from meshdeck.station_config import base_coordinates, hub_node_id, local_station_id
 
 
 def _convex_hull(points: list[tuple[float, float]]) -> list[dict]:
@@ -30,8 +31,20 @@ def _convex_hull(points: list[tuple[float, float]]) -> list[dict]:
     return [{"latitude": lat, "longitude": lon} for lat, lon in hull]
 
 
-def reach_by_distance(nodes, history, diag_observations, base_coords=(38.2133028, -84.549913)):
+def _resolve_base(nodes, explicit=None):
+    if explicit is not None:
+        return explicit
+    for n in nodes or []:
+        if n.get("local"):
+            pos = n.get("position") or {}
+            if finite(pos.get("latitude")) and finite(pos.get("longitude")):
+                return float(pos["latitude"]), float(pos["longitude"])
+    return base_coordinates()
+
+
+def reach_by_distance(nodes, history, diag_observations, base_coords=None):
     """Measured node counts by distance band and compass sector (no unmodeled expectation strings)."""
+    resolved_base = _resolve_base(nodes, base_coords)
     rings = [
         {"band": "0-2 km", "min_km": 0.0, "max_km": 2.0},
         {"band": "2-5 km", "min_km": 2.0, "max_km": 5.0},
@@ -41,14 +54,35 @@ def reach_by_distance(nodes, history, diag_observations, base_coords=(38.2133028
         {"band": "60+ km", "min_km": 60.0, "max_km": 9999.0},
     ]
     for r in rings:
-        r.update(direct_rf=0, relayed_rf=0, lora_unknown_hops=0, tested_unconfirmed=0, mqtt_only=0, total_nodes=0)
+        r.update(
+            direct_rf=0,
+            relayed_rf=0,
+            lora_unknown_hops=0,
+            tested_unconfirmed=0,
+            mqtt_only=0,
+            total_nodes=0,
+        )
 
     sectors = {
-        d: {"sector": d, "direct_rf": 0, "relayed_rf": 0, "tested_unconfirmed": 0, "mqtt_only": 0, "max_rf_km": 0.0}
+        d: {
+            "sector": d,
+            "direct_rf": 0,
+            "relayed_rf": 0,
+            "tested_unconfirmed": 0,
+            "mqtt_only": 0,
+            "max_rf_km": 0.0,
+        }
         for d in ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
     }
+    if resolved_base is None:
+        return {
+            "status": "base position not configured",
+            "distance_rings": rings,
+            "compass_sectors": list(sectors.values()),
+        }
+
     dirs = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
-    lat1, lon1 = map(math.radians, base_coords)
+    lat1, lon1 = map(math.radians, resolved_base)
 
     tested_dests = {h.get("destination") for h in (history or []) if h.get("destination")}
     responded_dests = {
@@ -99,12 +133,12 @@ def reach_by_distance(nodes, history, diag_observations, base_coords=(38.2133028
             sec["tested_unconfirmed"] += 1
 
     return {
+        "status": "ok",
         "distance_rings": rings,
         "compass_sectors": list(sectors.values()),
     }
 
 
-# Keep alias for backward compatibility with existing tests
 actual_vs_predicted_coverage = reach_by_distance
 
 
@@ -138,11 +172,22 @@ def coverage_report(store, snapshot, now, label=None):
             row = max(eligible, key=lambda r: r["observed"])
             stamp = row.get("measurement_time") or row["observed"]
             if 0 <= at - stamp <= 3600:
-                return dict(row["measurements"]["position"], observed=row["observed"], source_time=stamp), False
-        # Fallback for fixed/stationary nodes: mark position_not_contemporaneous=True
+                return (
+                    dict(
+                        row["measurements"]["position"], observed=row["observed"], source_time=stamp
+                    ),
+                    False,
+                )
         if positions.get(node):
             row = max(positions[node], key=lambda r: r["observed"])
-            return dict(row["measurements"]["position"], observed=row["observed"], source_time=row["observed"]), True
+            return (
+                dict(
+                    row["measurements"]["position"],
+                    observed=row["observed"],
+                    source_time=row["observed"],
+                ),
+                True,
+            )
         if node in snap_positions:
             return dict(snap_positions[node]), True
         return None, False
@@ -181,11 +226,18 @@ def coverage_report(store, snapshot, now, label=None):
                     )
                 )
 
-    # Step 4 Honest Map: Build link_edges strictly from mesh_links (link_summary)
-    raw_links = store.link_rows(scope, since=now - 7 * 86400) if (scope and hasattr(store, "link_rows")) else []
+    raw_links = (
+        store.link_rows(scope, since=now - 7 * 86400)
+        if (scope and hasattr(store, "link_rows"))
+        else []
+    )
     summarized_links = link_summary(raw_links, now=now, window_days=7)
-    local_id = snapshot.get("local_id") or (scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else "!cba00f77")
-    crit_list = critical_nodes(raw_links, local_id, now=now, window_days=7)
+    local_id = (
+        snapshot.get("local_id")
+        or (scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else None)
+        or local_station_id()
+    )
+    crit_list = critical_nodes(raw_links, local_id, now=now, window_days=7) if local_id else []
     in_relays = inbound_relays(observations, now=now, window_days=7)
 
     link_edges = []
@@ -215,7 +267,6 @@ def coverage_report(store, snapshot, now, label=None):
             )
         )
 
-    # Outline of nodes heard over radio (LoRa reception evidence only, never MQTT)
     rf_hull_points = []
     for nid, pos in snap_positions.items():
         if nid == local_id:
@@ -259,6 +310,7 @@ def coverage_report(store, snapshot, now, label=None):
             )
     rbd = reach_by_distance(snapshot.get("nodes", []), history, diag_obs)
     return dict(
+        hub_id=hub_node_id() or local_id,
         links=links,
         link_edges=link_edges,
         linked_nodes=sorted(linked_node_ids),

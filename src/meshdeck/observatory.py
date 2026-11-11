@@ -207,10 +207,17 @@ def snr_rssi_history(observations, node=None, limit=500):
             continue
         obs_at = row.get("observed")
         ing_at = row.get("ingested")
-        src_at = row.get("measurement_time") if finite(row.get("measurement_time")) else ev.get("time")
+        src_at = (
+            row.get("measurement_time") if finite(row.get("measurement_time")) else ev.get("time")
+        )
         skew = (obs_at - src_at) if (finite(obs_at) and finite(src_at) and src_at > 0) else None
         clock_uncertain = bool(
-            src_at is not None and (not finite(src_at) or src_at <= 0 or (skew is not None and (skew < -60 or skew > 300)))
+            src_at is not None
+            and (
+                not finite(src_at)
+                or src_at <= 0
+                or (skew is not None and (skew < -60 or skew > 300))
+            )
         )
         rf_ev = classify_rf_evidence(ev)
         series.append(
@@ -263,7 +270,9 @@ def per_radio_statistics(scope, nodes, observations, diag_observations):
             }
         return radios[rid]
 
-    name_by_id = {n["id"]: n.get("name", n["id"]) for n in nodes if isinstance(n, dict) and n.get("id")}
+    name_by_id = {
+        n["id"]: n.get("name", n["id"]) for n in nodes if isinstance(n, dict) and n.get("id")
+    }
     primary = bucket(local_id or "local", name_by_id.get(local_id, local_id or "Observer"))
 
     for row in observations:
@@ -274,9 +283,7 @@ def per_radio_statistics(scope, nodes, observations, diag_observations):
         meas = row.get("measurements") or {}
         via_router = meas.get("reported_by") or ev.get("via_router")
         target_bucket = (
-            bucket(via_router, name_by_id.get(via_router, via_router))
-            if via_router
-            else primary
+            bucket(via_router, name_by_id.get(via_router, via_router)) if via_router else primary
         )
         rf = classify_rf_evidence(ev)
         target_bucket["total_observations"] += 1
@@ -457,9 +464,7 @@ def antenna_configuration_comparisons(history, observations=None):
             and r.get("transport") != "MQTT-assisted"
         ]
         direct_resp = [
-            r
-            for r in rf_successes
-            if (r.get("forward") or {}).get("intermediates") == 0
+            r for r in rf_successes if (r.get("forward") or {}).get("intermediates") == 0
         ]
         multihop_resp = [
             r
@@ -514,7 +519,9 @@ def antenna_configuration_comparisons(history, observations=None):
                 "unique_responders": len({r["destination"] for r in rf_successes}),
                 "direct_responders": len({r["destination"] for r in direct_resp}),
                 "multihop_responders": len({r["destination"] for r in multihop_resp}),
-                "response_fraction": round(len(rf_successes) / len(settled), 4) if settled else None,
+                "response_fraction": round(len(rf_successes) / len(settled), 4)
+                if settled
+                else None,
                 "median_rtt_seconds": round(median(rtts), 2) if rtts else None,
                 "median_forward_snr_db": round(median(fwd_snrs), 2) if fwd_snrs else None,
                 "median_return_snr_db": round(median(bck_snrs), 2) if bck_snrs else None,

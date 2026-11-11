@@ -64,7 +64,11 @@ def classify_probe_ack(target: str, ack_event: dict) -> tuple[str, str | None]:
 def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
     """Summarize delivered fraction (with settled denominator), median RTT, by hop count and hour of day."""
     now = time.time() if now is None else now
-    settled = [r for r in (rows or []) if r.get("state") in {"delivered", "relay-ack", "failed", "timed-out"}]
+    settled = [
+        r
+        for r in (rows or [])
+        if r.get("state") in {"delivered", "relay-ack", "failed", "timed-out"}
+    ]
     pending = [r for r in (rows or []) if r.get("state") in {"submitted", "reserved"}]
     delivered = [r for r in settled if r.get("state") == "delivered"]
     relay_acks = [r for r in settled if r.get("state") == "relay-ack"]
@@ -77,7 +81,9 @@ def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
     for r in settled:
         h = r.get("hop_limit")
         if type(h) is int:
-            hb = by_hops.setdefault(str(h), {"settled": 0, "delivered": 0, "relay_ack": 0, "rtts": []})
+            hb = by_hops.setdefault(
+                str(h), {"settled": 0, "delivered": 0, "relay_ack": 0, "rtts": []}
+            )
             hb["settled"] += 1
             if r["state"] == "delivered":
                 hb["delivered"] += 1
@@ -87,7 +93,7 @@ def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
                 hb["relay_ack"] += 1
         req_t = r.get("requested")
         if finite(req_t):
-            hr = datetime.datetime.fromtimestamp(req_t, datetime.timezone.utc).hour
+            hr = datetime.datetime.fromtimestamp(req_t, datetime.UTC).hour
             hr_b = by_hour.setdefault(f"{hr:02d}:00", {"settled": 0, "delivered": 0})
             hr_b["settled"] += 1
             if r["state"] == "delivered":
@@ -95,11 +101,15 @@ def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
 
     for k, hb in by_hops.items():
         rs = hb.pop("rtts")
-        hb["delivered_fraction"] = round(hb["delivered"] / hb["settled"], 4) if hb["settled"] else None
+        hb["delivered_fraction"] = (
+            round(hb["delivered"] / hb["settled"], 4) if hb["settled"] else None
+        )
         hb["median_ack_seconds"] = round(median(rs), 2) if rs else None
 
     for k, hrb in by_hour.items():
-        hrb["delivered_fraction"] = round(hrb["delivered"] / hrb["settled"], 4) if hrb["settled"] else None
+        hrb["delivered_fraction"] = (
+            round(hrb["delivered"] / hrb["settled"], 4) if hrb["settled"] else None
+        )
 
     return {
         "total_tests": len(rows or []),
@@ -120,7 +130,9 @@ def delivery_summary(rows: list[dict], *, now: float | None = None) -> dict:
 class DeliveryStore:
     """Mixin for Store managing probe_targets and delivery_tests."""
 
-    def enroll_probe_target(self, scope: str, node: str, label: str = "", now: float | None = None) -> dict:
+    def enroll_probe_target(
+        self, scope: str, node: str, label: str = "", now: float | None = None
+    ) -> dict:
         target = node_id(node, broadcast=False)
         now = time.time() if now is None else float(now)
         with self.lock, self.db:
@@ -167,7 +179,9 @@ class DeliveryStore:
     ) -> dict:
         target = node_id(target, broadcast=False)
         if not self.is_probe_enrolled(scope, target):
-            raise MeshError(f"Target {target} is not enrolled in probe_targets. Enroll with --enroll first.")
+            raise MeshError(
+                f"Target {target} is not enrolled in probe_targets. Enroll with --enroll first."
+            )
         now = time.time() if now is None else float(now)
         if reserve_cooldown and hasattr(self, "reserve_trace"):
             self.reserve_trace(scope, now=now)
@@ -193,7 +207,9 @@ class DeliveryStore:
             self.reconcile_delivery_probes(scope, now=now)
         return self.delivery_tests(scope, ident=ident)[0]
 
-    def bind_delivery_probe_packet(self, scope: str, ident: str, packet_id: int, now: float | None = None) -> dict:
+    def bind_delivery_probe_packet(
+        self, scope: str, ident: str, packet_id: int, now: float | None = None
+    ) -> dict:
         now = time.time() if now is None else float(now)
         with self.lock, self.db:
             self.db.execute(
@@ -208,9 +224,13 @@ class DeliveryStore:
     def record_delivery_ack(self, scope: str, event: dict) -> None:
         if event.get("kind") != "ack" or not event.get("request_id"):
             return
-        self.reconcile_delivery_probes(scope, now=event.get("observed_at") or time.time(), incoming_ack=event)
+        self.reconcile_delivery_probes(
+            scope, now=event.get("observed_at") or time.time(), incoming_ack=event
+        )
 
-    def reconcile_delivery_probes(self, scope: str, *, now: float | None = None, incoming_ack: dict | None = None) -> None:
+    def reconcile_delivery_probes(
+        self, scope: str, *, now: float | None = None, incoming_ack: dict | None = None
+    ) -> None:
         now = time.time() if now is None else float(now)
         with self.lock:
             if not self.db.execute(
@@ -227,7 +247,11 @@ class DeliveryStore:
         if not open_rows:
             return
 
-        recent_obs = self.observation_history(scope, limit=1000) if hasattr(self, "observation_history") else []
+        recent_obs = (
+            self.observation_history(scope, limit=1000)
+            if hasattr(self, "observation_history")
+            else []
+        )
         direct_set = direct_neighbors_7d(recent_obs, now=now)
 
         for probe in open_rows:
@@ -282,13 +306,18 @@ class DeliveryStore:
                             probe["ident"],
                         ),
                     )
-                elif now >= float(probe["deadline"]) and probe["state"] in {"reserved", "submitted"}:
+                elif now >= float(probe["deadline"]) and probe["state"] in {
+                    "reserved",
+                    "submitted",
+                }:
                     self.db.execute(
                         "UPDATE delivery_tests SET state='timed-out' WHERE scope=? AND ident=?",
                         (scope, probe["ident"]),
                     )
 
-    def delivery_tests(self, scope: str, *, ident: str | None = None, limit: int = 500) -> list[dict]:
+    def delivery_tests(
+        self, scope: str, *, ident: str | None = None, limit: int = 500
+    ) -> list[dict]:
         with self.lock:
             if not self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_tests'"

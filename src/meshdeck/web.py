@@ -101,12 +101,30 @@ def create_app(data, access, maps_dir: Path | None = None):
         return data.analysis(days)
 
     @app.get("/api/links")
-    def links(days: int = Query(7, ge=1, le=90), destination: str | None = Query(None, max_length=32)):
+    def links(
+        days: int = Query(7, ge=1, le=90), destination: str | None = Query(None, max_length=32)
+    ):
         return data.links(days, destination=destination)
 
     @app.get("/api/reach")
     def reach():
         return data.reach()
+
+    @app.get("/api/survey")
+    def survey(
+        node: str | None = Query(None, max_length=32),
+        label: str | None = Query(None, max_length=80),
+        precise: bool = False,
+    ):
+        return data.survey(node=node, label=label, precise=precise)
+
+    @app.get("/api/site")
+    def site(
+        lat: float = Query(..., ge=-90.0, le=90.0),
+        lon: float = Query(..., ge=-180.0, le=180.0),
+        height_m: float = Query(2.0, ge=0.0, le=500.0),
+    ):
+        return data.site(lat, lon, height_m)
 
     @app.get("/api/intelligence/export.{format}")
     def intelligence_export(

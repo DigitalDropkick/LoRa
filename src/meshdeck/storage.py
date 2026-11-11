@@ -11,9 +11,9 @@ from pathlib import Path
 
 from platformdirs import user_data_path
 
-from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
 from meshdeck.delivery import SCHEMA as DELIVERY_SCHEMA
 from meshdeck.delivery import DeliveryStore
+from meshdeck.diagnostics import SCHEMA, DiagnosticsStore
 from meshdeck.links import SCHEMA as LINKS_SCHEMA
 from meshdeck.links import LinkStore
 from meshdeck.model import BROADCAST, ConnectionSpec, MeshError
@@ -21,6 +21,8 @@ from meshdeck.monitoring_storage import SCHEMA as MONITOR_SCHEMA
 from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import SCHEMA as OBSERVATION_SCHEMA
 from meshdeck.observations import ObservationStore
+from meshdeck.survey import SCHEMA as SURVEY_SCHEMA
+from meshdeck.survey import SurveyStore
 from meshdeck.telemetry_collection import SCHEMA as COLLECTION_SCHEMA
 from meshdeck.telemetry_collection import CollectionStore
 
@@ -40,7 +42,15 @@ def private_create(path: Path, content: str) -> None:
         stream.write(content)
 
 
-class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore, LinkStore, DeliveryStore):
+class Store(
+    DiagnosticsStore,
+    ObservationStore,
+    MonitoringStore,
+    CollectionStore,
+    LinkStore,
+    DeliveryStore,
+    SurveyStore,
+):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
         path = self.root / "history.sqlite3"
@@ -82,6 +92,7 @@ class Store(DiagnosticsStore, ObservationStore, MonitoringStore, CollectionStore
         self.db.executescript(COLLECTION_SCHEMA)
         self.db.executescript(LINKS_SCHEMA)
         self.db.executescript(DELIVERY_SCHEMA)
+        self.db.executescript(SURVEY_SCHEMA)
         self.db.execute(
             "INSERT OR IGNORE INTO station_receipts "
             "SELECT scope,ident,scope,NULL,observed FROM network_observations"

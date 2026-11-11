@@ -5,9 +5,9 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
+import logging
 import math
 import os
-import logging
 import socket
 import subprocess
 import threading
@@ -18,6 +18,7 @@ RESPONDER_SENDER_COOLDOWN = 60.0
 RESPONDER_PUBLIC_FLOOR = 10.0
 FOLLOWUP_COOLDOWN = 6 * 3600.0
 from pathlib import Path
+
 from platformdirs import user_state_path
 
 from meshdeck.connection import Session
@@ -36,8 +37,12 @@ def _extract_lat_lon(pos: dict | str | None) -> tuple[float, float] | None:
     if not pos:
         return None
     if isinstance(pos, dict):
-        lat = pos.get("latitude") or (pos.get("latitudeI", 0) / 1e7 if pos.get("latitudeI") else None)
-        lon = pos.get("longitude") or (pos.get("longitudeI", 0) / 1e7 if pos.get("longitudeI") else None)
+        lat = pos.get("latitude") or (
+            pos.get("latitudeI", 0) / 1e7 if pos.get("latitudeI") else None
+        )
+        lon = pos.get("longitude") or (
+            pos.get("longitudeI", 0) / 1e7 if pos.get("longitudeI") else None
+        )
         if lat and lon:
             return float(lat), float(lon)
     return None
@@ -89,21 +94,43 @@ class RadioDaemon:
         self._last_public_reply: float = 0.0
         self._own_sent_packet_ids: set[int] = set()
         self._followup_cooldowns: dict[str, float] = {}
+        self._last_opp_probe = 0.0
+        self._last_nodeinfo_req = 0.0
+        self._nodeinfo_cooldowns: dict[str, float] = {}
+        self._opp_probe_lock = threading.Lock()
         self.shell_bridge = create_bridge(
-            self._send_shell_reply, on_event=self.fanout.broadcast,
+            self._send_shell_reply,
+            on_event=self.fanout.broadcast,
             snapshot_provider=self._shell_snapshot,
         )
+
+    def _hub_id(self) -> str | None:
+        from meshdeck.station_config import hub_node_id
+
+        return hub_node_id()
+
+    def _own_fleet_ids(self, local_id: str | None) -> set[str]:
+        from meshdeck.station_config import load_station_config
+
+        cfg = load_station_config()
+        st = cfg.get("station") if isinstance(cfg.get("station"), dict) else {}
+        ids = {local_id} if local_id else set()
+        for k in ("local_node_id", "hub_node_id", "mobile_node_id"):
+            v = st.get(k)
+            if isinstance(v, str) and v.startswith("!"):
+                ids.add(v)
+        return ids
 
     def _send_shell_reply(self, text, to, key, reply_id):
         return self.session.call("shell_send", text=text, to=to, key=key, reply_id=reply_id)
 
     def _on_session_event(self, event: dict):
-        if self.shell_bridge.consume(event, (self.session.snapshot or {}).get('local_id')):
+        if self.shell_bridge.consume(event, (self.session.snapshot or {}).get("local_id")):
             return
         if event.get("kind") == "connection":
             state = event.get("state")
             if self.session.snapshot:
-                self.session.snapshot["connected"] = (state == "connected")
+                self.session.snapshot["connected"] = state == "connected"
         elif event.get("kind") == "message" and event.get("direction") == "in":
             text = (event.get("text") or "").strip()
             target = event.get("target", "^all")
@@ -111,13 +138,26 @@ class RadioDaemon:
             clean = text.lower().strip(" .?!,;")
             if (
                 clean.startswith("ping")
-                or clean in {
-                    "test", "testing", "test 1 2", "test 123", "check",
-                    "radio check", "copy", "copy check", "mic check",
-                    "signal check", "anyone on", "anyone copy",
-                    "can anyone hear me", "anyone hear me",
+                or clean
+                in {
+                    "test",
+                    "testing",
+                    "test 1 2",
+                    "test 123",
+                    "check",
+                    "radio check",
+                    "copy",
+                    "copy check",
+                    "mic check",
+                    "signal check",
+                    "anyone on",
+                    "anyone copy",
+                    "can anyone hear me",
+                    "anyone hear me",
                 }
-                or clean.startswith(("test ", "testing ", "radio check", "copy check", "signal check"))
+                or clean.startswith(
+                    ("test ", "testing ", "radio check", "copy check", "signal check")
+                )
             ):
                 threading.Thread(
                     target=self._handle_ping,
@@ -126,14 +166,32 @@ class RadioDaemon:
                     name="daemon-ping-reply",
                 ).start()
             elif (
-                target in {local_id, "!b4cb0e30"}
+                target in {local_id, self._hub_id()}
                 or "rook" in clean.split()
-                or clean.startswith(("@rook", "rook,", "rook:", "rook ", "room,", "room ", "dd rook", "@solar", "solar:", "solar "))
+                or clean.startswith(
+                    (
+                        "@rook",
+                        "rook,",
+                        "rook:",
+                        "rook ",
+                        "room,",
+                        "room ",
+                        "dd rook",
+                        "@solar",
+                        "solar:",
+                        "solar ",
+                    )
+                )
                 or any(
                     phrase in clean
                     for phrase in (
-                        "who are you", "who is this", "who is rook", "whos rook",
-                        "who's rook", "what is rook", "who is dd rook",
+                        "who are you",
+                        "who is this",
+                        "who is rook",
+                        "whos rook",
+                        "who's rook",
+                        "what is rook",
+                        "who is dd rook",
                     )
                 )
             ):
@@ -143,7 +201,87 @@ class RadioDaemon:
                     daemon=True,
                     name="daemon-ai-reply",
                 ).start()
+        self._maybe_opportunistic_probe(event)
         self._broadcast(event)
+
+    def _maybe_opportunistic_probe(self, event: dict):
+        try:
+            if event.get("direction") == "out" or event.get("transport") != "TRANSPORT_LORA":
+                return
+            sender = event.get("sender")
+            if not isinstance(sender, str) or not sender.startswith("!"):
+                return
+            snap = self.session.snapshot or {}
+            local_id = snap.get("local_id")
+            if sender in self._own_fleet_ids(local_id):
+                return
+            if not isinstance(event.get("hop_start"), int):
+                return
+            now = time.time()
+            with self._opp_probe_lock:
+                if now - self._last_opp_probe < 180.0:
+                    return
+                if self.sweeps.command("status").get("state") in {"running", "paused"}:
+                    return
+                scope = snap.get("scope")
+                if not scope:
+                    return
+                hist = self.store.diagnostic_history(scope, destination=sender, limit=5)
+                if hist and (now - hist[0].get("requested", 0)) < 6 * 3600:
+                    return
+                self._last_opp_probe = now
+
+            def _fire():
+                time.sleep(4.0)
+                with contextlib.suppress(Exception):
+                    if self.sweeps.command("status").get("state") in {"running", "paused"}:
+                        return
+                    from meshdeck.telemetry_collection import collection_hold
+
+                    if collection_hold(self.store, scope, self.session.snapshot or {}, time.time()):
+                        return
+                    self.session.call(
+                        "traceroute",
+                        to=sender,
+                        channel=0,
+                        hops=7,
+                        trace_timeout=120.0,
+                        label="Opportunistic Awake Probe",
+                    )
+
+            threading.Thread(target=_fire, daemon=True, name="opp-awake-probe").start()
+        except Exception:
+            pass
+        try:
+            sender = event.get("sender")
+            snap = self.session.snapshot or {}
+            nodes_by_id = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
+            node_rec = nodes_by_id.get(sender) or {}
+            if (
+                isinstance(sender, str)
+                and sender.startswith("!")
+                and (not node_rec.get("name") or node_rec.get("name") == sender)
+                and event.get("transport") == "TRANSPORT_LORA"
+            ):
+                now = time.time()
+                with self._opp_probe_lock:
+                    if (
+                        now - self._last_nodeinfo_req >= 300.0
+                        and now - self._nodeinfo_cooldowns.get(sender, 0.0) >= 12 * 3600
+                        and self.sweeps.command("status").get("state") not in {"running", "paused"}
+                    ):
+                        self._last_nodeinfo_req = now
+                        self._nodeinfo_cooldowns[sender] = now
+                        threading.Thread(
+                            target=lambda: (
+                                time.sleep(6.0),
+                                self.session.call("request_nodeinfo", to=sender, hops=7),
+                            ),
+                            daemon=True,
+                            name="nodeinfo-resolver",
+                        ).start()
+        except Exception:
+            pass
 
     def _handle_ping(self, event: dict):
         try:
@@ -182,8 +320,16 @@ class RadioDaemon:
             sender_node = nodes.get(sender, {})
 
             # Resolve relay_node byte against 7-day 0-hop direct neighbors
-            recent_obs = self.store.observation_history(scope, limit=1000) if hasattr(self.store, "observation_history") else []
-            diag_obs = self.store.diagnostic_observations(scope) if hasattr(self.store, "diagnostic_observations") else {}
+            recent_obs = (
+                self.store.observation_history(scope, limit=1000)
+                if hasattr(self.store, "observation_history")
+                else []
+            )
+            diag_obs = (
+                self.store.diagnostic_observations(scope)
+                if hasattr(self.store, "diagnostic_observations")
+                else {}
+            )
             direct_set = direct_neighbors_7d(recent_obs, diag_obs, now=now)
             relay_res = resolve_relay(event.get("relay_node"), list(nodes.values()), direct_set)
 
@@ -201,7 +347,11 @@ class RadioDaemon:
                 via_str = ""
                 if relay_res.get("status") == "resolved" and relay_res.get("node"):
                     r_id = relay_res["node"]
-                    r_name = (nodes.get(r_id) or {}).get("short_name") or (nodes.get(r_id) or {}).get("name") or r_id
+                    r_name = (
+                        (nodes.get(r_id) or {}).get("short_name")
+                        or (nodes.get(r_id) or {}).get("name")
+                        or r_id
+                    )
                     via_str = f" (via {r_name})"
                 arr_str = f"RF, {hops} hop{'s' if hops != 1 else ''}{via_str}"
             else:
@@ -216,18 +366,26 @@ class RadioDaemon:
 
             dist_str = "GPS pending"
             base_coords = _extract_lat_lon(base_node.get("position"))
-            sender_pos = sender_node.get("position") if isinstance(sender_node.get("position"), dict) else {}
+            sender_pos = (
+                sender_node.get("position") if isinstance(sender_node.get("position"), dict) else {}
+            )
             sender_coords = _extract_lat_lon(sender_pos)
             pos_time = sender_pos.get("time") or sender_pos.get("timestamp")
-            pos_age = (now - float(pos_time)) if (finite(pos_time) and float(pos_time) > 0) else None
+            pos_age = (
+                (now - float(pos_time)) if (finite(pos_time) and float(pos_time) > 0) else None
+            )
             if base_coords and sender_coords:
-                dist_str = _distance_and_bearing(base_coords[0], base_coords[1], sender_coords[0], sender_coords[1])
+                dist_str = _distance_and_bearing(
+                    base_coords[0], base_coords[1], sender_coords[0], sender_coords[1]
+                )
 
             # Check pacing & airtime holds
-            local_metrics = (base_node.get("metrics") or {})
+            local_metrics = base_node.get("metrics") or {}
             ch_util = local_metrics.get("channelUtilization")
             tx_util = local_metrics.get("airUtilTx")
-            airtime_busy = (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (finite(tx_util) and tx_util >= TX_HOLD)
+            airtime_busy = (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (
+                finite(tx_util) and tx_util >= TX_HOLD
+            )
 
             outcome = "replied"
             with self._responder_lock:
@@ -244,7 +402,11 @@ class RadioDaemon:
                         self._last_public_reply = now
 
             # Record tester report (never stores message text)
-            pos_record = {"latitude": sender_coords[0], "longitude": sender_coords[1]} if sender_coords else {}
+            pos_record = (
+                {"latitude": sender_coords[0], "longitude": sender_coords[1]}
+                if sender_coords
+                else {}
+            )
             if hasattr(self.store, "record_tester_report"):
                 self.store.record_tester_report(
                     scope,
@@ -295,7 +457,8 @@ class RadioDaemon:
             if rf["rf_reception"] and not rf["mqtt_assisted"]:
                 hist = self.store.diagnostic_history(scope, now=now, limit=200)
                 recent_trace = any(
-                    r.get("destination") == sender and (now - (r.get("requested") or 0)) < FOLLOWUP_COOLDOWN
+                    r.get("destination") == sender
+                    and (now - (r.get("requested") or 0)) < FOLLOWUP_COOLDOWN
                     for r in hist
                 )
                 with self._responder_lock:
@@ -313,7 +476,9 @@ class RadioDaemon:
                                     label="Tester follow-up",
                                 )
                         except Exception as tr_exc:
-                            logger.warning("Responder follow-up trace deferred (%s)", type(tr_exc).__name__)
+                            logger.warning(
+                                "Responder follow-up trace deferred (%s)", type(tr_exc).__name__
+                            )
         except Exception as exc:
             logger.warning("Responder handling error (%s)", type(exc).__name__)
 
@@ -334,7 +499,9 @@ class RadioDaemon:
             sender_name = nodes.get(sender, {}).get("name") or sender
 
             env = os.environ.copy()
-            env["PATH"] = f"/home/ddropkick/.nvm/versions/node/v24.18.0/bin:/home/ddropkick/.local/bin:{env.get('PATH', '')}"
+            env["PATH"] = (
+                f"/home/ddropkick/.nvm/versions/node/v24.18.0/bin:/home/ddropkick/.local/bin:{env.get('PATH', '')}"
+            )
             prompt = (
                 f"[Incoming LoRa radio message from {sender_name} ({sender}) to DD Rook Radio (!cba00f77)]: {text}\n"
                 "If someone asks who you are, use your judgment and tell them about yourself (you are Rook, a cybernetic corvid AI running the DD Rook Radio Meshtastic base station in Georgetown, KY) — do NOT give out your operator's personal name or handle to random people on the mesh. "
@@ -371,7 +538,9 @@ class RadioDaemon:
             if not reply_text or "needs a short break" in str(reply_text):
                 reply_text = self._query_flux_local_ollama(sender_name, sender, text)
             if not reply_text:
-                reply_text = f"Rook copy ({datetime.datetime.now().strftime('%H:%M:%S')}): msg received."
+                reply_text = (
+                    f"Rook copy ({datetime.datetime.now().strftime('%H:%M:%S')}): msg received."
+                )
 
             reply_to = sender if target != "^all" else "^all"
             with self.session_lock:
@@ -388,12 +557,20 @@ class RadioDaemon:
 
     def _query_flux_local_ollama(self, sender_name: str, sender: str, text: str) -> str:
         import urllib.request
+
         sys_prompt = (
             "You are Rook, a cybernetic corvid AI running the DD Rook Radio (!cba00f77) Meshtastic base station in Georgetown, KY. "
             "If asked who you are, introduce yourself as Rook without giving out your operator's personal name or ID. "
             "Reply concisely in plain text under 180 characters for a single LoRa radio packet."
         )
-        for model in ("nemotron-3.5-bolt:e4b-q4_K_M", "nemotron-bolt-fixed"):
+        endpoints = (
+            ("http://10.0.0.139:11434/api/chat", "qwen3.5:9b"),
+            ("http://100.68.0.0:11434/api/chat", "qwen3.5:9b"),
+            ("http://10.0.0.139:11434/api/chat", "gemma4:26b"),
+            ("http://100.68.0.0:11434/api/chat", "gemma4:26b"),
+            ("http://100.85.171.52:11434/api/chat", "nemotron-3.5-bolt:e4b-q4_K_M"),
+        )
+        for url, model in endpoints:
             try:
                 payload = {
                     "model": model,
@@ -406,7 +583,7 @@ class RadioDaemon:
                     ],
                 }
                 req = urllib.request.Request(
-                    "http://100.85.171.52:11434/api/chat",
+                    url,
                     data=json.dumps(payload).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                 )
@@ -421,7 +598,12 @@ class RadioDaemon:
 
     def _ensure_connected(self):
         with self.session_lock:
-            if self.session and self.session.connected and self.session.client and not self.session.client.closed:
+            if (
+                self.session
+                and self.session.connected
+                and self.session.client
+                and not self.session.client.closed
+            ):
                 return
             with contextlib.suppress(Exception):
                 if self.session:
@@ -459,11 +641,15 @@ class RadioDaemon:
         self.session.start()
         self.sweeps.start_thread()
 
-        accept_thread = threading.Thread(target=self._accept_loop, daemon=True, name="daemon-accept")
+        accept_thread = threading.Thread(
+            target=self._accept_loop, daemon=True, name="daemon-accept"
+        )
         accept_thread.start()
         threading.Thread(target=self._refresh_loop, daemon=True, name="meshdeck-snapshot").start()
 
-        watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True, name="daemon-watchdog")
+        watchdog_thread = threading.Thread(
+            target=self._watchdog_loop, daemon=True, name="daemon-watchdog"
+        )
         watchdog_thread.start()
 
     def _broadcast(self, event: dict):
@@ -512,7 +698,8 @@ class RadioDaemon:
                         if op == "observatory_snapshot":
                             from meshdeck.observatory import safe_snapshot
 
-                            result = safe_snapshot(self.session.snapshot, self.session.connected)
+                            merged_snap = self.store.sync_node_archive(self.session.snapshot)
+                            result = safe_snapshot(merged_snap, self.session.connected)
                             result["observatory_version"] = 1
                             result["monitoring_status"] = (
                                 "unavailable" if self.monitor_error else "enabled"
@@ -536,8 +723,10 @@ class RadioDaemon:
                         else:
                             if hasattr(self, "_ensure_connected"):
                                 self._ensure_connected()
-                            if (op == "traceroute"
-                                    and self.sweeps.command("status")["state"] == "running"):
+                            if (
+                                op == "traceroute"
+                                and self.sweeps.command("status")["state"] == "running"
+                            ):
                                 raise MeshError(
                                     "Pause the active sweep before a manual traceroute."
                                 )
@@ -571,23 +760,36 @@ class RadioDaemon:
                     self.session.call("snapshot")
                     self.fanout.broadcast({"kind": "snapshot", **self._ui_snapshot()})
 
+            with contextlib.suppress(Exception):
+                scope = (self.session.snapshot or {}).get("scope")
+                if scope and self.sweeps.command("status").get("state") not in {
+                    "running",
+                    "paused",
+                }:
+                    from meshdeck.telemetry_collection import collect_once
+
+                    collect_once(self.store, scope, self.socket_path, allow_transmit=True)
+
             try:
                 self.monitor.tick(self.session.snapshot, self.session.connected)
                 self.monitor_error = False
             except Exception:
                 if not self.monitor_error:
-                    self.fanout.broadcast({
-                        "kind": "notice",
-                        "text": "Passive monitoring evaluation unavailable; "
-                        "radio operation continues.",
-                    })
+                    self.fanout.broadcast(
+                        {
+                            "kind": "notice",
+                            "text": "Passive monitoring evaluation unavailable; "
+                            "radio operation continues.",
+                        }
+                    )
                 self.monitor_error = True
 
     def _shell_snapshot(self):
         return dict(self.session.snapshot or {}, connected=bool(self.session.connected))
 
     def _ui_snapshot(self):
-        result = enrich_snapshot(self.session.snapshot, self.shell_bridge, self.session.connected)
+        merged = self.store.sync_node_archive(self.session.snapshot)
+        result = enrich_snapshot(merged, self.shell_bridge, self.session.connected)
         result["diagnostics_version"] = 1
         result["observatory_version"] = 1
         result["monitoring_status"] = "unavailable" if self.monitor_error else "enabled"

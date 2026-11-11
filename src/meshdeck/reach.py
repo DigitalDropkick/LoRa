@@ -1,4 +1,4 @@
-"""Step 5: Frontier list, confirmed round-trip reach by sector/hops, and lopsided paths."""
+"""Step 5 & Step 9: Frontier list, confirmed reach, lopsided paths, and hop-limit advisor."""
 
 from __future__ import annotations
 
@@ -8,13 +8,16 @@ from statistics import median
 
 from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, finite
 from meshdeck.presentation import _coordinates
+from meshdeck.station_config import base_coordinates
 
 # Application policy constant: minimum median weakest-hop SNR difference (dB) to flag a path as lopsided.
 LOPSIDED_THRESHOLD_DB = 6.0
 SECTORS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 
-def _dist_and_bearing_km(base_coords: tuple[float, float], node_coords: tuple[float, float]) -> tuple[float, float, str]:
+def _dist_and_bearing_km(
+    base_coords: tuple[float, float], node_coords: tuple[float, float]
+) -> tuple[float, float, str]:
     lat1, lon1 = map(math.radians, base_coords)
     lat2, lon2 = map(math.radians, node_coords)
     dlat, dlon = lat2 - lat1, lon2 - lon1
@@ -27,13 +30,17 @@ def _dist_and_bearing_km(base_coords: tuple[float, float], node_coords: tuple[fl
     return round(dist_km, 2), round(brng, 1), sector
 
 
-def _resolve_base_coords(nodes: list[dict], fallback: tuple[float, float] | None = (38.2133028, -84.549913)) -> tuple[float, float] | None:
+def _resolve_base_coords(
+    nodes: list[dict], explicit: tuple[float, float] | None = None
+) -> tuple[float, float] | None:
+    if explicit is not None:
+        return explicit
     local = next((n for n in (nodes or []) if n.get("local")), None)
     if local:
         c = _coordinates(local.get("position"))
         if c:
             return c
-    return fallback
+    return base_coordinates()
 
 
 def is_responded_non_mqtt(test_row: dict) -> bool:
@@ -42,9 +49,7 @@ def is_responded_non_mqtt(test_row: dict) -> bool:
     if test_row.get("transport") == "MQTT-assisted":
         return False
     rf_ev = test_row.get("rf_evidence") or {}
-    if rf_ev.get("mqtt_assisted"):
-        return False
-    return True
+    return not rf_ev.get("mqtt_assisted")
 
 
 def frontier_list(
@@ -60,7 +65,7 @@ def frontier_list(
     """Nodes with LoRa reception evidence in the last 30 days, known position, and no responded non-MQTT test."""
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400.0
-    base = base_coords or _resolve_base_coords(nodes)
+    base = _resolve_base_coords(nodes, base_coords)
 
     responded_nodes = {
         r.get("destination")
@@ -77,7 +82,6 @@ def frontier_list(
             if finite(req_t):
                 last_tested_by_dest[dest] = max(last_tested_by_dest.get(dest, 0.0), float(req_t))
 
-    # Gather latest LoRa reception evidence per node within 30d
     lora_evidence = {}
     for row in observations or []:
         obs_t = row.get("observed")
@@ -157,10 +161,16 @@ def confirmed_reach(
     """Farthest responded non-MQTT round trip per compass sector, overall, and per hop count."""
     now = time.time() if now is None else now
     cutoff_7d = now - window_days * 86400.0
-    base = base_coords or _resolve_base_coords(nodes)
+    base = _resolve_base_coords(nodes, base_coords)
+    if base is None:
+        return {
+            "status": "base position not configured",
+            "sectors": [{"sector": s, "farthest": None} for s in SECTORS],
+            "overall_farthest": None,
+            "farthest_by_hops": {},
+        }
     node_map = {n["id"]: n for n in (nodes or []) if isinstance(n, dict) and n.get("id")}
 
-    # Group non-MQTT responded tests by destination
     by_dest = {}
     for r in history or []:
         if not is_responded_non_mqtt(r):
@@ -176,11 +186,13 @@ def confirmed_reach(
     for dest, rows in by_dest.items():
         n = node_map.get(dest, {})
         coords = _coordinates(n.get("position"))
-        if not coords or not base:
+        if not coords:
             continue
         dist_km, brng, sector = _dist_and_bearing_km(base, coords)
         latest = max(rows, key=lambda r: r.get("response_time") or r.get("requested") or 0.0)
-        count_7d = sum(1 for r in rows if (r.get("response_time") or r.get("requested") or 0.0) >= cutoff_7d)
+        count_7d = sum(
+            1 for r in rows if (r.get("response_time") or r.get("requested") or 0.0) >= cutoff_7d
+        )
         fwd_hops = (latest.get("forward") or {}).get("hops")
         bck_hops = (latest.get("back") or {}).get("hops")
         record = {
@@ -207,10 +219,7 @@ def confirmed_reach(
                 by_hops[fwd_hops] = record
 
     return {
-        "sectors": [
-            {"sector": s, "farthest": sector_best[s]}
-            for s in SECTORS
-        ],
+        "sectors": [{"sector": s, "farthest": sector_best[s]} for s in SECTORS],
         "overall_farthest": overall_best,
         "farthest_by_hops": {str(k): by_hops[k] for k in sorted(by_hops)},
     }
@@ -249,8 +258,11 @@ def lopsided_paths(
             b_min = min(b_snrs)
             fwd_weakest.append(f_min)
             bck_weakest.append(b_min)
-            # Identify the weakest hop link segment
-            if f_min <= b_min and fwd.get("nodes") and len(fwd["nodes"]) - 1 == len(fwd.get("snr_db") or []):
+            if (
+                f_min <= b_min
+                and fwd.get("nodes")
+                and len(fwd["nodes"]) - 1 == len(fwd.get("snr_db") or [])
+            ):
                 idx = fwd["snr_db"].index(f_min)
                 hop_pair = f"{fwd['nodes'][idx]}->{fwd['nodes'][idx + 1]}"
                 weak_hop_counts[hop_pair] = weak_hop_counts.get(hop_pair, 0) + 1
@@ -284,6 +296,71 @@ def lopsided_paths(
     return out
 
 
+def advise_hops(
+    history: list[dict],
+    *,
+    now: float | None = None,
+    window_days: float = 30.0,
+) -> dict:
+    """Step 9 Hop-limit advisor: smallest hop limit reaching >=95% of responded destinations in 30d. Display only."""
+    now = time.time() if now is None else now
+    cutoff = now - window_days * 86400.0
+    min_hops_by_dest: dict[str, int] = {}
+    for r in history or []:
+        if not is_responded_non_mqtt(r):
+            continue
+        req_t = r.get("requested") or 0.0
+        if req_t < cutoff:
+            continue
+        dest = r.get("destination")
+        fwd_hops = (r.get("forward") or {}).get("hops")
+        if dest and dest != r.get("source") and type(fwd_hops) is int and 1 <= fwd_hops <= 7:
+            prev = min_hops_by_dest.get(dest)
+            if prev is None or fwd_hops < prev:
+                min_hops_by_dest[dest] = fwd_hops
+
+    total_dests = len(min_hops_by_dest)
+    if total_dests == 0:
+        return {
+            "window_days": window_days,
+            "total_responded_destinations": 0,
+            "recommended_hop_limit": 3,
+            "target_coverage_fraction": 0.95,
+            "by_hop_limit": {},
+            "note": "No responded non-MQTT traces with forward hop counts in window; default recommendation is 3.",
+        }
+
+    by_limit = {}
+    recommended = 7
+    for limit in range(1, 8):
+        reached = sorted(d for d, h in min_hops_by_dest.items() if h <= limit)
+        lost = sorted(d for d, h in min_hops_by_dest.items() if h > limit)
+        frac = len(reached) / total_dests
+        by_limit[str(limit)] = {
+            "hop_limit": limit,
+            "reached_count": len(reached),
+            "reached_fraction": round(frac, 4),
+            "destinations_lost": lost,
+        }
+        if frac >= 0.95 and recommended == 7 and limit < 7:
+            recommended = limit
+
+    return {
+        "window_days": window_days,
+        "total_responded_destinations": total_dests,
+        "recommended_hop_limit": recommended,
+        "target_coverage_fraction": 0.95,
+        "destinations_lost_at_recommended": by_limit[str(recommended)]["destinations_lost"],
+        "destinations_lost_one_below": (
+            by_limit[str(recommended - 1)]["destinations_lost"]
+            if recommended > 1
+            else sorted(min_hops_by_dest)
+        ),
+        "by_hop_limit": by_limit,
+        "note": "Display only; never writes lora.hop_limit automatically.",
+    }
+
+
 def reach_report(
     nodes: list[dict],
     history: list[dict],
@@ -293,10 +370,16 @@ def reach_report(
     now: float | None = None,
 ) -> dict:
     now = time.time() if now is None else now
+    base = _resolve_base_coords(nodes)
     return {
         "generated_at": now,
+        "base_position_configured": base is not None,
+        "status": "ok" if base is not None else "base position not configured",
         "policy_lopsided_threshold_db": LOPSIDED_THRESHOLD_DB,
-        "frontier": frontier_list(nodes, history, observations, diag_observations, now=now),
-        "confirmed_reach": confirmed_reach(nodes, history, now=now),
+        "frontier": frontier_list(
+            nodes, history, observations, diag_observations, now=now, base_coords=base
+        ),
+        "confirmed_reach": confirmed_reach(nodes, history, now=now, base_coords=base),
         "lopsided_paths": lopsided_paths(history),
+        "hop_advisor": advise_hops(history, now=now),
     }

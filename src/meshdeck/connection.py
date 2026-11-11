@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import multiprocessing as mp
-import socket
-import json
 import os
+import socket
 import threading
 import time
 import uuid
@@ -205,11 +205,14 @@ class SocketClient:
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             from meshdeck.daemon import default_socket_path
+
             target_path = self.spec.target.strip() or str(default_socket_path())
             self.sock.connect(target_path)
         except OSError as exc:
             self.sock.close()
-            raise MeshError(f"Could not connect to MeshDeck daemon at {self.spec.target}. Is the service running?") from exc
+            raise MeshError(
+                f"Could not connect to MeshDeck daemon at {self.spec.target}. Is the service running?"
+            ) from exc
 
         self.reader = threading.Thread(target=self._read, name="meshdeck-socket", daemon=True)
         self.reader.start()
@@ -274,7 +277,10 @@ class SocketClient:
             ident = self.counter
             self.pending[ident] = Future()
         try:
-            data = (json.dumps({"id": ident, "operation": operation, "args": args}, ensure_ascii=False) + "\n").encode("utf-8")
+            data = (
+                json.dumps({"id": ident, "operation": operation, "args": args}, ensure_ascii=False)
+                + "\n"
+            ).encode("utf-8")
             with self.send_lock:
                 self.sock.sendall(data)
         except OSError as exc:
@@ -360,8 +366,16 @@ class Session:
             return
         event = dict(event)
         if event.get("kind") in {
-            "trace_submission", "trace_request", "traceroute", "ack", "packet",
-            "message", "telemetry", "position", "user", "neighborinfo",
+            "trace_submission",
+            "trace_request",
+            "traceroute",
+            "ack",
+            "packet",
+            "message",
+            "telemetry",
+            "position",
+            "user",
+            "neighborinfo",
         }:
             event.setdefault("event_id", uuid.uuid4().hex)
             event.setdefault("observed_at", time.time())
@@ -402,19 +416,23 @@ class Session:
                     self.store.reserve_trace(self.scope)
                     args["diagnostic_id"] = uuid.uuid4().hex
                     args["requested_at"] = time.time()
-                    self._event({
-                        "kind": "trace_submission", "diagnostic_id": args["diagnostic_id"],
-                        "sender": self.snapshot["local_id"], "target": args["to"],
-                        "time": args["requested_at"], "timeout": args["trace_timeout"],
-                        "label": args["label"],
-                    })
+                    self._event(
+                        {
+                            "kind": "trace_submission",
+                            "diagnostic_id": args["diagnostic_id"],
+                            "sender": self.snapshot["local_id"],
+                            "target": args["to"],
+                            "time": args["requested_at"],
+                            "timeout": args["trace_timeout"],
+                            "label": args["label"],
+                        }
+                    )
         if not self.client or (
             not self.connected
             and not (
                 self.spec.kind in {"socket", "daemon"}
-                and operation in {
-                    "shell_status", "shell_test_script", "sweep", "observatory_snapshot"
-                }
+                and operation
+                in {"shell_status", "shell_test_script", "sweep", "observatory_snapshot"}
             )
         ):
             raise MeshError("Connect to a radio first.")
@@ -443,12 +461,15 @@ class Session:
                     if (
                         row["packet_id"] == result["packet_id"]
                         and row["destination"] == result["to"]
-                        and (not result.get("diagnostic_id")
-                             or row["ident"] == result["diagnostic_id"])
+                        and (
+                            not result.get("diagnostic_id")
+                            or row["ident"] == result["diagnostic_id"]
+                        )
                     ):
                         if row["state"] in {"responded", "late-response"}:
                             return next(
-                                e for e in row["events"]
+                                e
+                                for e in row["events"]
                                 if e["kind"] == "traceroute" and e["sender"] == result["to"]
                             )
                         if row["state"] == "failed":

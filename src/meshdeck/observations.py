@@ -143,7 +143,9 @@ class ObservationStore:
         with self.lock, self.db:
             archived_rows = {
                 r["node"]: json.loads(r["record"])
-                for r in self.db.execute("SELECT node, record FROM node_archive WHERE scope=?", (scope,))
+                for r in self.db.execute(
+                    "SELECT node, record FROM node_archive WHERE scope=?", (scope,)
+                )
             }
             for nid, live in live_by_id.items():
                 prev = archived_rows.get(nid, {})
@@ -161,13 +163,19 @@ class ObservationStore:
                 )
             # Backfill any historical nodes from observations/diagnostics not yet in node_archive
             extra_ids = set()
-            for (nid,) in self.db.execute("SELECT DISTINCT node FROM network_observations WHERE scope=?", (scope,)):
+            for (nid,) in self.db.execute(
+                "SELECT DISTINCT node FROM network_observations WHERE scope=?", (scope,)
+            ):
                 if isinstance(nid, str) and nid.startswith("!"):
                     extra_ids.add(nid)
-            for (nid,) in self.db.execute("SELECT DISTINCT node FROM diagnostic_observations WHERE scope=?", (scope,)):
+            for (nid,) in self.db.execute(
+                "SELECT DISTINCT node FROM diagnostic_observations WHERE scope=?", (scope,)
+            ):
                 if isinstance(nid, str) and nid.startswith("!"):
                     extra_ids.add(nid)
-            for (nid,) in self.db.execute("SELECT DISTINCT destination FROM diagnostic_requests WHERE scope=?", (scope,)):
+            for (nid,) in self.db.execute(
+                "SELECT DISTINCT destination FROM diagnostic_requests WHERE scope=?", (scope,)
+            ):
                 if isinstance(nid, str) and nid.startswith("!"):
                     extra_ids.add(nid)
             for nid in extra_ids - set(archived_rows):
@@ -192,7 +200,9 @@ class ObservationStore:
                     (scope, nid, json.dumps(stub, default=str), now),
                 )
             # Also enrich from monitor_stations snapshot if present
-            for (st_snap,) in self.db.execute("SELECT snapshot FROM monitor_stations WHERE scope=?", (scope,)):
+            for (st_snap,) in self.db.execute(
+                "SELECT snapshot FROM monitor_stations WHERE scope=?", (scope,)
+            ):
                 try:
                     st_nodes = json.loads(st_snap).get("nodes", [])
                 except Exception:
@@ -202,7 +212,11 @@ class ObservationStore:
                     if not nid or nid not in archived_rows:
                         continue
                     cur = archived_rows[nid]
-                    if (not cur.get("name") or cur.get("name") == nid) and sn.get("name") and sn.get("name") != nid:
+                    if (
+                        (not cur.get("name") or cur.get("name") == nid)
+                        and sn.get("name")
+                        and sn.get("name") != nid
+                    ):
                         cur["name"] = sn["name"]
                     if not cur.get("short_name") and sn.get("short_name"):
                         cur["short_name"] = sn["short_name"]
