@@ -107,7 +107,7 @@
    const cols=hrs.map(h=>{
     const rate=h.status==='insufficient'?'insufficient':Math.round((h.delivered_fraction||0)*100)+'%';
     const cu=h.channel_utilization&&finite(h.channel_utilization.median)?h.channel_utilization.median+'%':'—';
-    return `<div style="display:inline-block;min-width:58px;padding:4px;margin:2px;border:1px solid #244a54;border-radius:4px;font-size:11px;text-align:center;"><strong>${esc(h.label)}</strong><br>Ch:${esc(cu)}<br>Probe:${esc(rate)}</div>`;
+    return `<div class="hour-cell ${h.status==='insufficient'?'insufficient':''}" style="display:inline-block;min-width:62px;padding:6px;margin:2px;border:1px solid #244a54;border-radius:6px;font-size:11px;text-align:center;"><strong>${esc(h.label)}</strong><br>Ch: ${esc(cu)}<br>Probe: ${esc(rate)}</div>`;
    }).join('');
    hHost.innerHTML=qLine+(cols?`<div><p class="caption">24-hour local-time utilization & probe delivery strip (&lt;5 settled tests = insufficient):</p>${cols}</div>`:'');
   }
@@ -174,7 +174,7 @@
   const critMap=new Map((coverage?.critical_nodes||[]).map(c=>[c.node,c]));
   const relayShare=new Map((coverage?.inbound_relays||[]).map(r=>[r.relay_node,r.share]));
 
-  if(coverage?.rf_hull?.length>=3&&filter!=='mqtt'&&filter!=='field'){
+  if($('map-outline-toggle')?.checked&&coverage?.rf_hull?.length>=3&&filter!=='mqtt'&&filter!=='field'){
    const hullPts=coverage.rf_hull.map(point);
    const poly=L.polygon(hullPts,{color:'#3b82f6',weight:1.8,dashArray:'6 4',fillColor:'#3b82f6',fillOpacity:0.06}).addTo(hullLayer);
    poly.bindTooltip(coverage.rf_hull_label||'outline of nodes heard over radio');
@@ -252,3 +252,53 @@ window.MESHDECK_GATEWAY_EVIDENCE_LABEL = 'gateway-reported, unverified';
 
 // F1, F2, F3: Sites layer, gap shading ('seen once, unconfirmed'), and Census card
 window.MESHDECK_GAP_UNCONFIRMED_LABEL = 'seen once, unconfirmed';
+
+
+// Release 4 & 5: Floating map popovers, in-bounds node list, and 8-sector compass grid
+(() => {
+  const $ = id => document.getElementById(id);
+  if($('map-layers-btn')) $('map-layers-btn').onclick = () => {
+    const p = $('map-layers-panel');
+    const open = !p.classList.toggle('hidden');
+    $('map-layers-btn').setAttribute('aria-expanded', String(open));
+    $('map-tools-panel')?.classList.add('hidden');
+  };
+  if($('map-tools-btn')) $('map-tools-btn').onclick = () => {
+    const p = $('map-tools-panel');
+    const open = !p.classList.toggle('hidden');
+    $('map-tools-btn').setAttribute('aria-expanded', String(open));
+    $('map-layers-panel')?.classList.add('hidden');
+  };
+  if($('map-bounds-toggle')) $('map-bounds-toggle').onclick = () => {
+    $('map-bounds-panel')?.classList.toggle('open');
+  };
+  if($('map-tool-done')) $('map-tool-done').onclick = () => {
+    $('map-tool-banner')?.classList.add('hidden');
+    if($('map-site-mode')?.getAttribute('aria-pressed') === 'true') $('map-site-mode').click();
+    if($('map-measure')?.getAttribute('aria-pressed') === 'true') $('map-measure').click();
+  };
+  ['map-measure','map-site-mode'].forEach(id => {
+    if($(id)) $(id).addEventListener('click', () => {
+      setTimeout(() => {
+        const active = $('map-measure')?.getAttribute('aria-pressed')==='true' || $('map-site-mode')?.getAttribute('aria-pressed')==='true';
+        $('map-tool-banner')?.classList.toggle('hidden', !active);
+      }, 20);
+    });
+  });
+  function updateBoundsList(){
+    const map = window.meshCoverage?.map;
+    const list = $('map-bounds-list'), cnt = $('map-bounds-count');
+    if(!map || !list || typeof state === 'undefined' || !state) return;
+    const b = map.getBounds();
+    const inView = (state.nodes || []).filter(n => n.position && typeof n.position.latitude === 'number' && b.contains([n.position.latitude, n.position.longitude]));
+    if(cnt) cnt.textContent = String(inView.length);
+    list.innerHTML = inView.length ? inView.map(n => `<button type="button" class="bounds-item" data-bnode="${n.id}"><span><strong>${n.display_name||n.name}</strong></span><span class="caption">${n.reception_display||''} · ${n.distance_display||''}</span></button>`).join('') : '<p class="caption" style="padding:8px">No positioned nodes in current map view.</p>';
+    list.querySelectorAll('[data-bnode]').forEach(btn => {
+      btn.onclick = () => { window.location.hash = `#/nodes/${btn.dataset.bnode}`; };
+    });
+  }
+  if(window.meshCoverage?.map){
+    window.meshCoverage.map.on('moveend', updateBoundsList);
+    setTimeout(updateBoundsList, 500);
+  }
+})();

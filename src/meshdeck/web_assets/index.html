@@ -68,20 +68,105 @@
 
 <!-- VIEW 2: MAP -->
 <section id="geography" data-view="map" class="view hidden" aria-label="Map">
-  <div class="section-head"><h2 id="map-title" class="sr-only">Map</h2><div class="map-controls"><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="map-fit">Fit</button></div></div>
-  <div class="toolbar"><label class="inline-label">Evidence<select id="map-evidence"><option value="all">All evidence</option><option value="rf">Radio-only round trips</option><option value="mqtt">Heard over internet</option><option value="unknown">Transport unknown</option><option value="field">Field tests only</option></select></label><label class="inline-label">Links<select id="map-link-layer"><option value="all">All observed links</option><option value="backbone">Backbone only (≥3)</option><option value="none">Hide links</option></select></label><label class="check"><input type="checkbox" id="map-critical" checked> Critical nodes</label><label class="check"><input type="checkbox" id="map-relay-size"> Relay share as marker size</label><label class="check"><input type="checkbox" id="map-precise"> Show precise locations on this private screen</label><label class="check"><input type="checkbox" id="map-bound-filter"> Filter node table to map bounds</label></div>
-  <div id="map-workspace" class="card map-workspace"><div class="toolbar map-tools"><label class="inline-label">Local map<select id="map-base"><option value="dark">Streets · dark</option><option value="light">Streets · light</option><option value="terrain">Terrain & streets</option><option value="aerial">Aerial & labels</option><option value="grid">Coordinate grid</option></select></label><button id="map-ky">Kentucky</button><button id="map-bluegrass">Georgetown–Lexington</button><button id="map-maximize">Fullscreen</button><button id="map-measure" aria-pressed="false">Distance & terrain</button><button id="map-site-mode" aria-pressed="false">Site check</button><label class="check"><input type="checkbox" id="map-survey-layer" checked> Survey breadcrumbs</label><label class="check"><input type="checkbox" id="map-testers-layer" checked> Tester positions</label><label class="check"><input type="checkbox" id="map-site-search-layer"> Site search</label><button id="map-clear">Clear</button></div><p id="map-data-status" class="caption" role="status">Checking locally stored maps…</p><div class="card map-card"><div id="map" role="region" aria-label="Private geographic evidence map" tabindex="0"></div><div class="map-overlay"><span class="dot cyan"></span> Observing station <span class="dot green"></span> Heard direct <span class="dot amber"></span> Heard relayed / tester <span class="dot purple"></span> Heard over internet <span class="dot gray"></span> Not heard / stale</div><div id="map-empty" class="empty hidden">No valid coordinates are available. No positions are inferred.</div></div><p id="map-evidence-key" class="caption">Solid lines = two-way link · Dashed = one-way link · Violet = internet-assisted.</p><p id="map-measure-note" class="caption" role="status">Ruler is off.</p><div id="terrain-profile"></div></div>
-  <div class="card"><div class="card-head"><h3>Terrain candidate site evaluation</h3></div><div id="site-evaluation"><p class="caption">Toggle "Site check" above and tap any point on the map to evaluate terrain line-of-sight.</p></div></div>
-  <details class="card"><summary>Downloaded maps · detail, dates & coverage</summary><div id="map-catalog" class="caption"></div></details>
-  <p class="caption hidden" id="map-caption"></p>
+  <h2 id="map-title" class="sr-only">Map</h2>
+  <div class="map-shell" id="map-workspace">
+    <div class=" card map-card map-full">
+      <div id="map" role="region" aria-label="Private geographic evidence map" tabindex="0"></div>
+      <div id="map-tool-banner" class="map-tool-banner hidden" role="status"><span id="map-measure-note">Click points on the map to measure distance and terrain.</span><button type="button" id="map-tool-done">Done</button></div>
+      <!-- Floating Top-Left: Zoom, Fit, Fullscreen -->
+      <div class="map-float map-float-tl map-controls">
+        <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+        <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+        <button type="button" id="map-fit" title="Fit to 7-day radio nodes">Fit</button>
+        <button type="button" id="map-maximize" title="Fullscreen">Fullscreen</button>
+      </div>
+      <!-- Floating Top-Right: Layers Button & Panel -->
+      <div class="map-float map-float-tr">
+        <button type="button" id="map-layers-btn" aria-expanded="false">Layers ▾</button>
+        <div id="map-layers-panel" class="map-Popover hidden" role="region" aria-label="Map layers">
+          <div class="popover-group"><strong>Base map</strong>
+            <select id="map-base"><option value="dark">Streets · dark</option><option value="light">Streets · light</option><option value="terrain">Terrain & streets</option><option value="aerial">Aerial & labels</option><option value="grid">Coordinate grid</option></select>
+            <div class="button-row" style="margin-top:6px"><button type="button" id="map-ky">Kentucky</button><button type="button" id="map-bluegrass">Georgetown–Lexington</button></div>
+          </div>
+          <div class="popover-group"><strong>Overlays</strong>
+            <label class="inline-label">Evidence<select id="map-evidence"><option value="all">All evidence</option><option value="rf">Radio-only round trips</option><option value="mqtt">Heard over internet</option><option value="unknown">Transport unknown</option><option value="field">Field tests only</option></select></label>
+            <label class="inline-label">Links<select id="map-link-layer"><option value="all">All observed links</option><option value="backbone">Backbone only (≥3)</option><option value="gw">Include gateway-reported</option><option value="none">Hide links</option></select></label>
+            <label class="check"><input type="checkbox" id="map-critical" checked> Critical nodes</label>
+            <label class="check"><input type="checkbox" id="map-outline-toggle"> Outline of nodes heard</label>
+            <label class="check"><input type="checkbox" id="map-relay-size"> Relay share as marker size</label>
+            <label class="check"><input type="checkbox" id="map-survey-layer" checked> Survey breadcrumbs</label>
+            <label class="check"><input type="checkbox" id="map-gaps-layer" checked> Coverage gaps</label>
+            <label class="check"><input type="checkbox" id="map-testers-layer" checked> Tester positions</label>
+            <label class="check"><input type="checkbox" id="map-sites-layer" checked> Candidate sites</label>
+            <label class="check"><input type="checkbox" id="map-site-search-layer"> Site search results</label>
+          </div>
+          <div class="popover-group popover-foot">
+            <label class="check"><input type="checkbox" id="map-precise"> Show precise locations on this private screen</label>
+            <label class="check hidden"><input type="checkbox" id="map-bound-filter"> Filter node table to map bounds</label>
+          </div>
+        </div>
+      </div>
+      <!-- Floating Bottom-Left: Tools Button & Panel -->
+      <div class="map-float map-float-bl">
+        <button type="button" id="map-tools-btn" aria-expanded="false">Tools ▴</button>
+        <div id="map-tools-panel" class="map-Popover hidden" role="region" aria-label="Map tools">
+          <button type="button" id="map-measure" aria-pressed="false">Measure distance and terrain</button>
+          <button type="button" id="map-site-mode" aria-pressed="false">Site check</button>
+          <button type="button" id="map-clear">Clear</button>
+        </div>
+      </div>
+      <!-- Dynamic Legend -->
+      <div class="map-overlay" id="map-legend"><span class="dot cyan"></span> This station <span class="dot green"></span> Heard direct <span class="dot amber"></span> Heard relayed <span class="dot purple"></span> Heard over internet <span class="dot gray"></span> Not heard / stale</div>
+      <div id="map-empty" class="empty hidden">No valid coordinates are available. No positions are inferred.</div>
+    </div>
+    <!-- In-Bounds Node List (Right dock on desktop, bottom sheet on tablet/phone) -->
+    <aside class="map-bounds-panel" id="map-bounds-panel" aria-label="Nodes in current map bounds">
+      <button type="button" id="map-bounds-toggle" class="bounds-handle">Nodes in view (<span id="map-bounds-count">0</span>) ▴</button>
+      <div id="map-bounds-list" class="bounds-list"></div>
+    </aside>
+  </div>
+  <div id="terrain-profile"></div>
+  <div id="site-evaluation" class="card hidden" style="margin-top:10px"></div>
+  <p id="map-data-status" class="caption sr-only" role="status">Checking locally stored maps…</p>
+  <p id="map-evidence-key" class="caption sr-only"></p>
+  <p id="map-caption" class="caption sr-only"></p>
+  <div id="map-catalog" class="hidden"></div>
 </section>
 
 <!-- VIEW 3: NODES -->
 <section id="explorer" data-view="nodes" class="view hidden" aria-label="Nodes">
-  <div class="section-head"><span id="node-count" class="caption"></span><button type="button" id="toggle-reliability-btn">Show reliability table</button></div>
-  <div class="toolbar"><label class="search"><span class="sr-only">Search nodes</span><input id="search" type="search" placeholder="Search node name or ID…"></label><label><span class="sr-only">Response status</span><select id="status"><option value="all">All states</option><option value="responded">answered</option><option value="late-response">late answer</option><option value="submitted">waiting</option><option value="acknowledged">acknowledged</option><option value="timed-out">no answer</option><option value="failed">failed</option><option value="Known">not tested</option></select></label><label><span class="sr-only">Sort nodes</span><select id="sort"><option value="state">Answered & last heard</option><option value="age">Last heard</option><option value="distance">Distance</option><option value="hops">Hops</option><option value="name">Name A–Z</option></select></label><label class="check"><input id="recent-only" type="checkbox"> Recent only</label><label class="numeric-filter">Max hops<input id="max-hops" type="number" min="0" max="7" placeholder="Any"></label><label class="numeric-filter">Max mi<input id="max-distance" type="number" min="0" step="0.1" placeholder="Any"></label></div>
-  <div class="explorer-grid"><div class="card table-card"><div class="table-scroll" tabindex="0"><table id="nodes"><thead><tr><th>Node</th><th>Last heard</th><th>How heard</th><th>Last test</th><th>Signal</th><th>Distance / hops</th></tr></thead><tbody></tbody></table></div></div><article class="card node-detail" id="node-detail"><h3>Node detail</h3><p class="caption">Tap a node to inspect its signal, route history, and telemetry.</p></article></div>
-  <div id="reliability" style="margin-top:18px"><div class="section-head"><h3>Reliability over time</h3><button data-expand="reliability-table-card">Expand table</button></div><div class="card table-card" id="reliability-table-card"><div class="table-scroll"><table id="reliability-table"><thead><tr><th>Node / state</th><th>Last heard</th><th>Last answered</th><th>Answered (7d)</th><th>Median RTT</th><th>Route changes</th><th>Power</th></tr></thead><tbody></tbody></table></div></div></div>
+  <div class="toolbar nodes-toolbar">
+    <label class="search"><span class="sr-only">Search nodes</span><input id="search" type="search" placeholder="Search node name or ID…"></label>
+    <div class="chip-group" role="group" aria-label="Node filters">
+      <button type="button" id="nodes-chip-7d" class="chip active" aria-pressed="true">Last 7 days · <span id="node-count">0</span></button>
+      <button type="button" id="nodes-chip-all" class="chip" aria-pressed="false">All</button>
+      <button type="button" id="nodes-chip-reliability" class="chip" aria-pressed="false">Reliability</button>
+    </div>
+    <button type="button" id="nodes-filters-btn" aria-expanded="false">Filters ▾</button>
+  </div>
+  <div id="nodes-filters-drawer" class="toolbar card hidden" style="padding:12px 16px;margin-bottom:14px">
+    <label>Test status <select id="status"><option value="all">All states</option><option value="responded">answered</option><option value="late-response">late answer</option><option value="submitted">waiting</option><option value="acknowledged">acknowledged</option><option value="timed-out">no answer</option><option value="failed">failed</option><option value="Known">not tested</option></select></label>
+    <label>How heard <select id="how-heard-filter"><option value="all">Any</option><option value="heard direct">heard direct</option><option value="heard relayed">heard relayed</option><option value="heard over internet">heard over internet</option><option value="not heard">not heard</option></select></label>
+    <label>Sort <select id="sort"><option value="answered_recent" selected>Answered & last heard</option><option value="age">Last heard</option><option value="distance">Distance</option><option value="hops">Hops</option><option value="name">Name A–Z</option><option value="state">Test status</option></select></label>
+    <label class="check"><input id="recent-only" type="checkbox"> Heard this hour only</label>
+    <label class="numeric-filter">Max hops<input id="max-hops" type="number" min="0" max="7" placeholder="Any"></label>
+    <label class="numeric-filter">Max mi<input id="max-distance" type="number" min="0" step="0.1" placeholder="Any"></label>
+  </div>
+  <div class="explorer-grid" id="nodes-master-detail">
+    <div class="card table-card"><div class="table-scroll" tabindex="0"><table id="nodes"><thead><tr>
+      <th data-sort="name">Node</th>
+      <th data-sort="age">Last heard</th>
+      <th class="col-tablet col-desktop" data-sort="reception">How heard</th>
+      <th class="col-tablet col-desktop" data-sort="distance">Distance</th>
+      <th class="col-tablet col-desktop" data-sort="state">Last test</th>
+      <th class="col-desktop" data-sort="hops">Hops</th>
+      <th class="col-desktop">Signal</th>
+      <th class="col-desktop">Power</th>
+      <th class="col-reliability hidden">Reliability (7d)</th>
+    </tr></thead><tbody></tbody></table></div></div>
+    <article class="card node-detail" id="node-detail"><div id="node-detail-body"><p class="caption">Loading mesh summary…</p></div></article>
+  </div>
+  <div id="reliability" class="hidden"><div id="reliability-table-card"><div class="table-scroll"><table id="reliability-table"><thead><tr><th>Node</th><th>Last heard</th><th>Last answered</th><th>Answered (7d)</th><th>Median RTT</th><th>Route changes</th><th>Power</th></tr></thead><tbody></tbody></table></div></div></div>
 </section>
 
 <!-- VIEW 4: NETWORK -->

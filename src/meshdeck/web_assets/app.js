@@ -274,3 +274,184 @@ setInterval(() => {
   }
 }, 10000);
 applyRouteFromHash();
+
+
+// Releases 4, 5 & 6: Nodes 7d/All/Reliability chips, column sorting, Census default detail, session-grouped tests, and Planning what-if/bars
+let nodes7dOnly = true, showReliabilityCol = false, sortAsc = true, cachedCensus = null;
+
+function renderDefaultNodeDetailCensus(){
+  const box = $('node-detail');
+  if(!box || selectedNode) return;
+  if(!cachedCensus){
+    fetch('/api/census?days=30',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(d=>{if(d){cachedCensus=d;if(!selectedNode)renderDefaultNodeDetailCensus();}}).catch(()=>{});
+    box.innerHTML = '<h3>Mesh summary (30 days)</h3><p class="caption">Loading census summary…</p>';
+    return;
+  }
+  const roles = Object.entries(cachedCensus.by_role||{}).map(([k,v])=>`<div><dt>${esc(k)}</dt><dd><strong>${v}</strong></dd></div>`).join('');
+  const srcs = Object.entries(cachedCensus.by_evidence_source||{}).map(([k,v])=>`<div><dt>${esc(k.replaceAll('_',' '))}</dt><dd><strong>${v}</strong></dd></div>`).join('');
+  const wpc = (cachedCensus.well_placed_clients||[]).slice(0,5).map(w=>`<li><button type="button" data-node="${esc(w.node)}"><strong>${esc(w.name)}</strong></button> · ${w.measured_link_count} links (${w.median_snr_db!=null?w.median_snr_db.toFixed(1)+' dB':'—'})</li>`).join('');
+  box.classList.remove('slide-open');
+  box.innerHTML = `<span class="eyebrow">MESH CENSUS · ${cachedCensus.active_node_count||0} ACTIVE NODES (30D)</span><h3>Select any node to inspect</h3><h4>By role</h4><dl class="readiness-grid">${roles}</dl><h4>By how known</h4><dl class="readiness-grid">${srcs}</dl><h4>Well-placed client nodes</h4>${wpc?`<ul>${wpc}</ul>`:'<p class="caption">None recorded yet.</p>'}`;
+  box.querySelectorAll('[data-node]').forEach(b=>{b.onclick=()=>selectNode(b.dataset.node);});
+}
+
+// Override filteredNodes and renderNodes for Release 5 rules
+filteredNodes = function(){
+  if(!state) return [];
+  const needle = ($('search')?.value||'').trim().toLowerCase();
+  const status = $('status')?.value || 'all';
+  const howHeard = $('how-heard-filter')?.value || 'all';
+  const key = $('sort')?.value || 'answered_recent';
+  const maxH = $('max-hops')?.value ? Number($('max-hops').value) : null;
+  const maxMi = $('max-distance')?.value ? Number($('max-distance').value) : null;
+  const cutoff7d = 7 * 86400;
+  const rows = state.nodes.filter(n => {
+    if(nodes7dOnly && !n.local){
+      const heard7d = finite(n.age) && n.age <= cutoff7d;
+      const tested = n.state && n.state !== 'Known';
+      if(!heard7d && !tested) return false;
+    }
+    if((n.name + (n.display_name||'') + n.id).toLowerCase().indexOf(needle) === -1) return false;
+    if(status !== 'all' && n.state !== status) return false;
+    if(howHeard !== 'all' && (n.reception_display||'') !== howHeard) return false;
+    if($('recent-only')?.checked && !n.recent && !n.local) return false;
+    if(maxH !== null && (!finite(n.hops) || n.hops > maxH)) return false;
+    if(maxMi !== null && (!finite(n.distance) || (n.distance * 0.621371) > maxMi)) return false;
+    return true;
+  });
+  rows.sort((a,b) => {
+    if(key === 'answered_recent'){
+      const aAns = ['responded','late-response'].includes(a.state) ? 0 : (a.local ? -1 : 1);
+      const bAns = ['responded','late-response'].includes(b.state) ? 0 : (b.local ? -1 : 1);
+      if(aAns !== bAns) return aAns - bAns;
+      return (a.age ?? Infinity) - (b.age ?? Infinity);
+    }
+    if(['name','state','reception'].includes(key)){
+      const av = String(a[key === 'name' ? 'display_name' : (key === 'reception' ? 'reception_display' : 'state_display')] || a[key] || '');
+      const bv = String(b[key === 'name' ? 'display_name' : (key === 'reception' ? 'reception_display' : 'state_display')] || b[key] || '');
+      return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+    }
+    const av = a[key] ?? Infinity, bv = b[key] ?? Infinity;
+    return sortAsc ? (av - bv) : (bv - av);
+  });
+  return rows;
+};
+
+renderNodes = function(){
+  if(!state) return;
+  const rows = filteredNodes();
+  if($('node-count')) $('node-count').textContent = `${rows.length} of ${state.nodes.length}`;
+  const healthMap = new Map(((window.meshIntelligence?.report?.health)||[]).map(h=>[h.node,h]));
+  document.querySelectorAll('#nodes .col-reliability').forEach(el=>el.classList.toggle('hidden',!showReliabilityCol));
+  const body = $('nodes').tBodies[0];
+  body.innerHTML = rows.length ? rows.map(n => {
+    const h = healthMap.get(n.id);
+    const relCell = showReliabilityCol ? `<td class="col-reliability">${h ? `${esc(h.state_display||h.state)} (${esc(h.responses_of_settled_display||'')})` : '—'}</td>` : '<td class="col-reliability hidden"></td>';
+    const arrTone = n.arrival?.tone || 'dim';
+    const arrSym = n.arrival?.symbol || '?';
+    return `<tr class="${n.id===selectedNode?'selected':''}"><td><button type="button" data-node="${esc(n.id)}"><strong>${esc(n.display_name||n.name)}${n.local?' ●':''}</strong>${(!n.name||n.name===n.id)?`<small>${esc(n.id)}</small>`:''}</button></td><td>${esc(n.age_display||age(n.age))}</td><td class="col-tablet col-desktop"><span class="state ${esc(arrTone)}">${esc(arrSym)} ${esc(n.reception_display||n.reception)}</span></td><td class="col-tablet col-desktop">${esc(n.distance_display||'—')}</td><td class="col-tablet col-desktop">${badge(n.state_display||n.state)}</td><td class="col-desktop">${n.hops??'—'}</td><td class="col-desktop">${esc(n.snr_display||'—')}</td><td class="col-desktop">${esc(n.power_display||'—')}</td>${relCell}</tr>`;
+  }).join('') : '<tr><td colspan="9" class="empty">No nodes match these filters.</td></tr>';
+  if(selectedNode) renderNodeDetail(); else renderDefaultNodeDetailCensus();
+};
+
+const _origRenderNodeDetail = renderNodeDetail;
+renderNodeDetail = function(){
+  const n = state?.nodes?.find(x => x.id === selectedNode);
+  if(!n){ renderDefaultNodeDetailCensus(); return; }
+  _origRenderNodeDetail();
+  const box = $('node-detail');
+  if(!box) return;
+  if(!document.body.classList.contains('desktop')) box.classList.add('slide-open');
+  const backBtn = document.createElement('button');
+  backBtn.type = 'button';
+  backBtn.textContent = '← Back to nodes';
+  backBtn.style.marginBottom = '12px';
+  backBtn.onclick = () => { selectedNode = null; box.classList.remove('slide-open'); renderNodes(); };
+  box.prepend(backBtn);
+  const tests = state.history.filter(r => r.destination === n.id).slice(0, 5);
+  if(tests.length){
+    const tList = document.createElement('div');
+    tList.innerHTML = `<h4>Last ${tests.length} route test${tests.length===1?'':'s'}</h4><ul>${tests.map(t => `<li><a href="#/tests" data-jump-test="${esc(t.ident)}">${esc(t.requested_display||stamp(t.requested))} · ${esc(t.state_display||t.state)} (${t.forward?.hops??'?'}→/${t.back?.hops??'?'}← hops)</a></li>`).join('')}</ul>`;
+    tList.querySelectorAll('[data-jump-test]').forEach(a => { a.onclick = () => { selectedTest = a.dataset.jumpTest; }; });
+    box.append(tList);
+  }
+};
+
+// Release 6: Conditional signal chart & session-grouped route tests
+const _origDrawSignal = drawSignal;
+drawSignal = function(rows){
+  const chart = $('signal-chart');
+  if(!selectedNode){
+    if(chart) chart.classList.add('hidden');
+    if($('signal-caption')) $('signal-caption').textContent = 'Pick a destination below to plot its forward signal trend over time.';
+    return;
+  }
+  if(chart) chart.classList.remove('hidden');
+  _origDrawSignal(rows);
+};
+
+const _origRenderHistory = renderHistory;
+renderHistory = function(){
+  _origRenderHistory();
+  if(!state) return;
+  const s = state.summary || {};
+  if($('response-count-tag')) $('response-count-tag').textContent = s.responses_of_tests_display || `${s.responses||0} of ${s.tests||0} answered`;
+  // Group route tests under session headers so session name prints once
+  const rows = testRows();
+  const body = $('tests')?.tBodies?.[0];
+  if(body && rows.length){
+    let lastSession = null, html = '';
+    for(const r of rows){
+      const sess = r.label || 'Unlabeled session';
+      if(sess !== lastSession){
+        lastSession = sess;
+        html += `<tr class="session-group-row"><td colspan="6">Session: ${esc(sess)}</td></tr>`;
+      }
+      const sym = r.test?.symbol || '?';
+      html += `<tr class="${r.ident===selectedTest?'selected':''}"><td><button type="button" data-test="${esc(r.ident)}">${esc(r.requested_display||stamp(r.requested))}</button></td><td><strong>${esc(nodeName(r.destination))}</strong></td><td><span class="state ${esc(r.test?.tone||stateClass(r.state))}">${esc(sym)} ${esc(r.state_display||r.state)}</span></td><td>${num(r.elapsed,' s')}</td><td>${r.forward?.hops??'—'} / ${r.back?.hops??'—'}</td><td>${esc(r.route_summary_display||r.transport)}</td></tr>`;
+    }
+    body.innerHTML = html;
+  }
+  // Add progress bar to comparisons
+  const compBody = $('comparisons')?.tBodies?.[0];
+  const comparisons = state.comparisons.filter(c=>(!selectedNode||c.destination===selectedNode)&&($('session').value==='all'||c.label===$('session').value));
+  if(compBody && comparisons.length){
+    compBody.innerHTML = comparisons.map(c => {
+      const pct = Math.round((c.response_fraction||0)*100);
+      return `<tr><td><strong>${esc(c.label||'Unlabeled')}</strong><small>${esc(nodeName(c.destination))}</small></td><td><span class="frac-bar"><span style="width:${pct}%"></span></span>${esc(c.responses_of_settled_display||(c.responses+' of '+c.settled))} (${esc(c.response_pct_display)})</td><td class="col-desktop">${c.pending}</td><td class="col-desktop">${num(c.median_seconds,' s')}</td><td>${esc(c.median_min_forward_snr_display||num(c.median_min_forward_snr,' dB'))}</td><td class="col-desktop">${num(c.median_forward_links)} / ${num(c.median_return_links)}</td></tr>`;
+    }).join('');
+  }
+};
+
+// Wire Nodes chips, Filters drawer, and column sorting
+if($('nodes-chip-7d')) $('nodes-chip-7d').onclick = () => {
+  nodes7dOnly = true;
+  $('nodes-chip-7d').classList.add('active'); $('nodes-chip-7d').setAttribute('aria-pressed','true');
+  $('nodes-chip-all')?.classList.remove('active'); $('nodes-chip-all')?.setAttribute('aria-pressed','false');
+  renderNodes();
+};
+if($('nodes-chip-all')) $('nodes-chip-all').onclick = () => {
+  nodes7dOnly = false;
+  $('nodes-chip-all').classList.add('active'); $('nodes-chip-all').setAttribute('aria-pressed','true');
+  $('nodes-chip-7d')?.classList.remove('active'); $('nodes-chip-7d')?.setAttribute('aria-pressed','false');
+  renderNodes();
+};
+if($('nodes-chip-reliability')) $('nodes-chip-reliability').onclick = () => {
+  showReliabilityCol = !showReliabilityCol;
+  $('nodes-chip-reliability').classList.toggle('active', showReliabilityCol);
+  $('nodes-chip-reliability').setAttribute('aria-pressed', String(showReliabilityCol));
+  renderNodes();
+};
+if($('nodes-filters-btn')) $('nodes-filters-btn').onclick = () => {
+  const dr = $('nodes-filters-drawer');
+  const open = !dr.classList.toggle('hidden');
+  $('nodes-filters-btn').setAttribute('aria-expanded', String(open));
+};
+if($('how-heard-filter')) $('how-heard-filter').onchange = () => state && renderNodes();
+document.querySelectorAll('#nodes th[data-sort]').forEach(th => {
+  th.onclick = () => {
+    const k = th.dataset.sort;
+    if($('sort').value === k) sortAsc = !sortAsc; else { $('sort').value = k; sortAsc = true; }
+    renderNodes();
+  };
+});

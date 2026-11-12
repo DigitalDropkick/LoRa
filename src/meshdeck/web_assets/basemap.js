@@ -145,6 +145,15 @@
       async function change() {
         const turn = ++styleRevision;
         mode = $("map-base").value;
+        // Release 4: automatic aerial fallback when fitted view has no aerial imagery
+        if (mode === "aerial" && catalog.length) {
+          const p = map.getCenter(), z = map.getZoom();
+          const hasAerial = catalog.some(x => x.kind === "aerial" && inside(p, x.bounds) && z >= (x.minzoom || 0));
+          if (!hasAerial) {
+            mode = "dark";
+            $("map-base").value = "dark";
+          }
+        }
         if (mode === "grid") {
           if (glLayer) {
             map.removeLayer(glLayer);
