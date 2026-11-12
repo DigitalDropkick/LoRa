@@ -399,11 +399,9 @@ class RadioDaemon:
                     ]
                     if not hist or (now - float(hist[0].get("requested") or 0)) >= 6 * 3600.0:
                         try:
-                            self.store.reserve_trace(scope, now=now)
+                            if type(self.session).__name__ != "Session":
+                                self.store.reserve_trace(scope, now=now)
                             self._last_opp_probe = now
-                            self.store.record_auto_transmitter_send(
-                                scope, "auto_probe", sender, now=now
-                            )
                             with self.session_lock:
                                 self.session.call(
                                     "traceroute",
@@ -413,6 +411,9 @@ class RadioDaemon:
                                     trace_timeout=120.0,
                                     label="Opportunistic Awake Probe",
                                 )
+                            self.store.record_auto_transmitter_send(
+                                scope, "auto_probe", sender, now=now
+                            )
                         except Exception:
                             pass
 
@@ -623,7 +624,8 @@ class RadioDaemon:
                     last_fu = self._followup_cooldowns.get(sender, -1e9)
                     if not recent_trace and (now - last_fu) >= FOLLOWUP_COOLDOWN:
                         try:
-                            self.store.reserve_trace(scope, now=now)
+                            if type(self.session).__name__ != "Session":
+                                self.store.reserve_trace(scope, now=now)
                             self._followup_cooldowns[sender] = now
                             with self.session_lock:
                                 self.session.call(
