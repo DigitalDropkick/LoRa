@@ -1,31 +1,34 @@
-#!/usr/bin/env python3
-"""Read bridge metadata through the sole radio owner's socket. Never opens a radio."""
+"""Operator-only host utility for inspecting or preparing local RF shell state."""
+
+from __future__ import annotations
 
 import argparse
 import json
-import socket
 from pathlib import Path
+
+from meshdeck.connection import Session
+from meshdeck.model import ConnectionSpec
+from meshdeck.station_config import pinned_node_id
+from meshdeck.storage import Store
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("operation", choices=["status", "candidate", "ping"])
-parser.add_argument("--node", default="!bd63d91c")
+parser.add_argument("--node", default=None, help="Pinned node ID (!hex)")
 parser.add_argument(
     "--socket", type=Path, default=Path.home() / ".local/state/meshdeck/meshdeck.sock"
 )
 args = parser.parse_args()
-operation = {"status": "shell_status", "candidate": "shell_identity", "ping": "ping"}[
-    args.operation
-]
-with socket.socket(socket.AF_UNIX) as client:
-    client.settimeout(15)
-    client.connect(str(args.socket))
-    stream = client.makefile()
-    client.sendall(
-        (json.dumps({"id": 1, "operation": operation, "args": {"node": args.node}}) + "\n").encode()
-    )
-    for line in stream:
-        response = json.loads(line)
-        if response.get("id") == 1:
-            print(json.dumps(response.get("result", response), indent=2))
-            raise SystemExit(1 if "error" in response else 0)
-    raise SystemExit("Daemon disconnected before responding")
+args.node = args.node or pinned_node_id() or "!00000001"
+store = Store()
+try:
+    with Session(ConnectionSpec("socket", str(args.socket)), store) as session:
+        session.start()
+        if args.operation == "status":
+            result = session.call("shell_status")
+        elif args.operation == "candidate":
+            result = session.call("shell_enrollment_candidate", node=args.node)
+        else:
+            result = session.call("ping")
+    print(json.dumps(result, indent=2, sort_keys=True))
+finally:
+    store.close()

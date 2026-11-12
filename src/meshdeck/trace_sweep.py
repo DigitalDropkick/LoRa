@@ -1,4 +1,4 @@
-#!/home/ddropkick/.local/share/pipx/venvs/ddk-meshdeck/bin/python
+#!/usr/bin/env python3
 """Traceroute sweep across all discovered MeshDeck nodes (closest -> outward).
 
 Connects to the running MeshDeck daemon socket so all trace requests, ACKs, and
@@ -103,6 +103,11 @@ def run_sweep(argv=None):
     parser.add_argument("--limit", type=int, default=250)
     parser.add_argument("--frontier", type=int, default=None)
     parser.add_argument("--target", action="append")
+    parser.add_argument(
+        "--include-mqtt-only",
+        action="store_true",
+        help="Include nodes without LoRa reception evidence in the last 30 days",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     store = Store(args.data_dir)
@@ -123,6 +128,7 @@ def run_sweep(argv=None):
                 frontier=args.frontier,
                 escalate=args.escalate,
                 targets=args.target,
+                include_mqtt_only=args.include_mqtt_only,
             )
             print(json.dumps(result, indent=2, ensure_ascii=False))
     finally:

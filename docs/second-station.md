@@ -4,14 +4,14 @@ MeshDeck can combine passive RF observations and measured links from a second li
 
 ## How It Works
 1. **Secondary station exports JSONL spool files (`scripts/sync-observations.sh`):**
-   - Runs `mesh export-observations --since <last_export_ts> --output ~/.local/state/meshdeck/sync/outbox/obs-<station>-<timestamp>.jsonl`.
+   - Runs `meshdeck export-observations --since <last_export_ts> --output ~/.local/state/meshdeck/sync/outbox/obs-<station>-<timestamp>.jsonl`.
    - Exports only allowlisted observation and link metadata (never message text, keys, or unpositioned node coordinates).
-   - If `MESHDECK_SYNC_DEST` is set (e.g. `ddropkick@100.107.203.116:~/.local/state/meshdeck/sync/inbox/`), copies the spool file over Tailscale SSH and moves it to `outbox/sent/`.
+   - If `MESHDECK_SYNC_DEST` is set (e.g. `<user>@<primary-host>:~/.local/state/meshdeck/sync/inbox/`), copies the spool file over Tailscale SSH and moves it to `outbox/sent/`.
 2. **Primary station imports inbox files (`scripts/import-observations.sh`):**
-   - Scans `~/.local/state/meshdeck/sync/inbox/*.jsonl`, runs `mesh import-observations <file> --station <LABEL>`, and moves imported files to `~/.local/state/meshdeck/sync/archive/`.
+   - Scans `~/.local/state/meshdeck/sync/inbox/*.jsonl`, runs `meshdeck import-observations <file> --station <LABEL>`, and moves imported files to `~/.local/state/meshdeck/sync/archive/`.
    - All imported rows are stored under scope `station:<LABEL>` so they are clearly labeled as `second_station` evidence.
-3. **Inspecting stations (`mesh stations`):**
-   - Run `mesh stations` (or `GET /api/stations`) to see the primary station and every imported secondary station with observation counts, link counts, and last import timestamps.
+3. **Inspecting stations (`meshdeck stations`):**
+   - Run `meshdeck stations` (or `GET /api/stations`) to see the primary station and every imported secondary station with observation counts, link counts, and last import timestamps.
 
 ## Systemd Timers (Disabled by Default)
 Unit files are provided in `packaging/systemd/`:

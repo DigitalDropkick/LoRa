@@ -18,8 +18,8 @@ OTHER = base64.b64encode(bytes(range(1, 33))).decode()
 def event(packet=1, text="!sh hostname", **changes):
     data = {
         "text": text,
-        "sender": "!bd63d91c",
-        "target": "!cba00f77",
+        "sender": "!1000001c",
+        "target": "!10000077",
         "packet_id": packet,
         "pki_encrypted": True,
         "public_key": KEY,
@@ -39,7 +39,7 @@ def bridge(tmp_path):
     station_toml = tmp_path / "config/station.toml"
     station_toml.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     station_toml.write_text(
-        '[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n'
+        '[station]\nlocal_node_id = "!10000077"\npinned_node_id = "!1000001c"\n'
     )
     station_toml.chmod(0o600)
     cfg = dict(DEFAULTS, public_key=KEY, enabled=True)
@@ -47,7 +47,7 @@ def bridge(tmp_path):
     runner = Mock()
     runner.probe.return_value = (True, "sandbox verified")
     runner.run.return_value = {
-        "output": "ser3d\n",
+        "output": "test-host\n",
         "status": "completed",
         "exit_code": 0,
         "truncated": False,
@@ -62,7 +62,7 @@ def bridge(tmp_path):
 
 
 def deliver(bridge, data):
-    assert bridge.consume(data, "!cba00f77")
+    assert bridge.consume(data, "!10000077")
     bridge.queue.join()
 
 
@@ -78,10 +78,10 @@ def test_authenticated_execution_and_reply_route(bridge):
         "hostname", timeout=15, capture_limit=1024, host_status={"mesh": {"connected": False}}
     )
     text, to, key, reply = bridge.send.call_args.args
-    assert "completed; exit=0" in text and "ser3d" in text
-    assert (to, key, reply) == ("!bd63d91c", KEY, 1)
-    assert not bridge.consume(event(text="ping"), "!cba00f77")
-    assert not bridge.consume(event(text="hello Rook"), "!cba00f77")
+    assert "completed; exit=0" in text and "test-host" in text
+    assert (to, key, reply) == ("!1000001c", KEY, 1)
+    assert not bridge.consume(event(text="ping"), "!10000077")
+    assert not bridge.consume(event(text="hello Rook"), "!10000077")
 
 
 @pytest.mark.parametrize(
@@ -208,11 +208,11 @@ def test_queue_is_bounded_while_execution_does_not_block_callback(bridge):
         return {"output": "", "status": "completed", "exit_code": 0}
 
     bridge.runner.run.side_effect = slow
-    bridge.consume(event(), "!cba00f77")
+    bridge.consume(event(), "!10000077")
     assert entered.wait(1)
     try:
         for i in range(2, 12):
-            bridge.consume(event(packet=i), "!cba00f77")
+            bridge.consume(event(packet=i), "!10000077")
         assert bridge.queue.qsize() == 4
         assert bridge.audit["queue_full"] == 6
     finally:
@@ -232,7 +232,7 @@ def test_utf8_chunks_and_truncation(bridge):
 
 def test_enrollment_requires_expected_ownership_and_stays_disabled(tmp_path, capsys):
     st_toml = tmp_path / "station.toml"
-    st_toml.write_text('[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n')
+    st_toml.write_text('[station]\nlocal_node_id = "!10000077"\npinned_node_id = "!1000001c"\n')
     st_toml.chmod(0o600)
     args = [
         "--config-dir",
@@ -303,9 +303,9 @@ def test_setup_failure_still_exclusively_consumes_prefix(monkeypatch):
         shell_bridge.ShellBridge, "__init__", Mock(side_effect=OSError("unavailable"))
     )
     disabled = shell_bridge.create_bridge(Mock())
-    assert disabled.consume(event(), "!cba00f77")
-    assert disabled.consume(event(text="!SH id"), "!cba00f77")
-    assert not disabled.consume(event(text="ping"), "!cba00f77")
+    assert disabled.consume(event(), "!10000077")
+    assert disabled.consume(event(text="!SH id"), "!10000077")
+    assert not disabled.consume(event(text="ping"), "!10000077")
     assert "disabled" in disabled.status()["error"]
 
 
@@ -441,7 +441,7 @@ def test_status_readonly_snapshot_is_bounded_and_probe_cached(bridge, monkeypatc
     first = bridge.status()
     second = bridge.status()
     assert first["execution_enabled"] is True and second["sandbox_ok"] is True
-    assert first["pinned_node"] == "!bd63d91c"
+    assert first["pinned_node"] == "!1000001c"
     assert first["fingerprint_prefix"] == fingerprint(KEY)[:12]
     assert first["ledger_count"] == 1 and first["scripts"][0]["name"] == "vitals"
     assert bridge.runner.probe.call_count == 1
@@ -489,7 +489,7 @@ def test_local_and_rf_commands_never_execute_concurrently(bridge, monkeypatch):
         order.append("local") or {"output": "", "exit_code": 0, "status": "completed"}
     )
     monkeypatch.setattr(shell_scripts, "load", lambda name, args: {"name": name})
-    bridge.consume(event(), "!cba00f77")
+    bridge.consume(event(), "!10000077")
     assert entered.wait(1)
     previews = []
     test = threading.Thread(target=lambda: previews.append(bridge.test_script("vitals")))
@@ -529,7 +529,7 @@ def test_timed_out_queued_local_test_never_runs_later(bridge, monkeypatch):
     loader = Mock(return_value={"name": "vitals"})
     monkeypatch.setattr(shell_scripts, "load", loader)
     monkeypatch.setattr(shell_bridge, "LOCAL_TEST_WAIT", 0.03)
-    bridge.consume(event(), "!cba00f77")
+    bridge.consume(event(), "!10000077")
     assert entered.wait(1)
     try:
         with pytest.raises(ValueError, match="cancelled before"):
@@ -547,7 +547,7 @@ def test_disabled_fallback_keeps_sanitized_audit(monkeypatch):
     monkeypatch.setattr(ShellBridge, "__init__", Mock(side_effect=ValueError("private config")))
     events = []
     fallback = shell_bridge.create_bridge(Mock(), on_event=events.append)
-    assert fallback.consume(event(text="!sh cat private-file"), "!cba00f77")
+    assert fallback.consume(event(text="!sh cat private-file"), "!10000077")
     assert events[0]["outcome"] == "rejected"
     assert "private" not in json.dumps(events)
     assert fallback.status()["audit"]["rejected"] == 1

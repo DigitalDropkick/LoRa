@@ -3,11 +3,11 @@
 ## Delivered code and separation
 
 - Terminal implementation: `01dbfba00fbad4b71df7ab27392514f905c77932`, on GitHub
-  `main` and `feat/observatory-terminal`; live checkout `/home/ddropkick/LoRa`.
+  `main` and `feat/observatory-terminal`; live checkout `~/LoRa`.
 - Owner's latest previously uncommitted sweep/terminal work was preserved first
   as `9ea712d0a3585ad680d87b48087b801fa262a962` before extending it.
 - Web implementation: `bd8a9651b753e4b6eb456f1a0364f71269596037`, only on
-  `feat/meshdeck-web-observatory`; independent `/home/ddropkick/LoRa-web` checkout,
+  `feat/meshdeck-web-observatory`; independent `~/LoRa-web` checkout,
   environment and `meshdeck-web.service`. Web source/dependencies were not merged
   into terminal main. Subsequent documentation commits do not change runtime code.
 - Both checkouts track their corresponding pushed branches and were clean at
@@ -19,7 +19,7 @@
 ## Deployment discovered and preserved
 
 The original daemon used an editable `ddk-meshdeck` 0.3.0 pipx environment, with
-source in `/home/ddropkick/LoRa`, rather than a separately installed old release.
+source in `~/LoRa`, rather than a separately installed old release.
 The original main commit was `9ed6e6f`; live `cli.py`, `diagnostics_ui.py` and
 untracked `trace_sweep.py` contained additional owner work. All were preserved.
 The existing Unix socket, `/dev/ttyACM0` radio ownership, MQTT private-file loader,
@@ -43,7 +43,7 @@ Live URL: **https://argon-box-1.tail384ba4.ts.net:8443/**
 ## Backups and migration
 
 Private recoverable backup directory on SER3D:
-`/home/ddropkick/mesh-bridge-backups/observatory-20261106-190250`.
+`~/mesh-bridge-backups/observatory-20261106-190250`.
 It contains the original source archive, consistent SQLite backup, pre-restart
 `history-at-deploy.sqlite3`, private source/config hash manifest and acceptance
 summary. No backup, live database, identity policy, credential or capture was

@@ -5,7 +5,7 @@ owner-approved deployment is recorded in [the combined release record](ser3d-rel
 
 ## Locations and safe preview
 
-- SER3D stage: `/home/ddropkick/LoRa-diagnostics-20261106`
+- SER3D stage: `~/LoRa-diagnostics-20261106`
 - Branch: `feat/network-diagnostics`, based on SER3D `main` at `213843d` plus
   the complete inspected, uncommitted shell/cockpit implementation.
 - Development mirror: `/home/astro/Projects/meshdeck-ser3d-diagnostics`
@@ -37,13 +37,13 @@ helper modules. All were preserved. Initial and final SHA-256 comparisons found
 no changes to the original inspected source/docs/scripts during this work.
 
 The installed package reports `0.3.0` but imports directly from
-`/home/ddropkick/LoRa/src/meshdeck`. Editing that source would affect subsequently
+`~/LoRa/src/meshdeck`. Editing that source would affect subsequently
 started clients/workers; staging was therefore placed in a separate checkout.
 
 System service `meshdeck.service` runs as `ddropkick`, working directory
-`/home/ddropkick/LoRa`, with `/home/ddropkick/.local/bin/mesh daemon`,
+`~/LoRa`, with `~/.local/bin/mesh daemon`,
 `Restart=always`, and a ten-second restart delay. The private Unix socket is
-`/home/ddropkick/.local/state/meshdeck/meshdeck.sock`, mode 0600.
+`~/.local/state/meshdeck/meshdeck.sock`, mode 0600.
 The daemon owns one Session/worker radio connection. Newline-delimited JSON RPCs
 and normalized events use that socket. The deployed shell work already provides
 bounded per-client fanout, snapshot updates, and the Shell tab; these improvements

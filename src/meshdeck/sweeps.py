@@ -46,6 +46,58 @@ def load_sweep(store, scope):
     return job
 
 
+def lora_heard_nodes_30d(
+    raw_observations: list[dict] | None,
+    diag_observations: dict | None,
+    history: list[dict] | None = None,
+    *,
+    now: float | None = None,
+    window_days: float = 30.0,
+) -> set[str]:
+    """Return node IDs with non-MQTT LoRa reception evidence within window_days."""
+    from meshdeck.diagnostics import classify_rf_evidence
+
+    now = time.time() if now is None else float(now)
+    cutoff = now - float(window_days) * 86400.0
+    heard: set[str] = set()
+    for r in raw_observations or []:
+        obs_t = r.get("observed")
+        nid = r.get("node")
+        if (
+            isinstance(nid, str)
+            and nid.startswith("!")
+            and finite(obs_t)
+            and float(obs_t) >= cutoff
+        ):
+            rf = classify_rf_evidence(r.get("evidence") or {})
+            if rf["rf_reception"] and not rf["mqtt_assisted"]:
+                heard.add(nid)
+    for nid, ev in (diag_observations or {}).items():
+        obs_t = (ev.get("observed_at") or ev.get("time") or 0) if isinstance(ev, dict) else 0
+        if (
+            isinstance(nid, str)
+            and nid.startswith("!")
+            and finite(obs_t)
+            and float(obs_t) >= cutoff
+        ):
+            rf = classify_rf_evidence(ev)
+            if rf["rf_reception"] and not rf["mqtt_assisted"]:
+                heard.add(nid)
+    for h in history or []:
+        dest = h.get("destination")
+        req_t = h.get("response_time") or h.get("requested") or 0
+        if (
+            isinstance(dest, str)
+            and dest.startswith("!")
+            and h.get("state") in SUCCESS
+            and finite(req_t)
+            and float(req_t) >= cutoff
+            and h.get("transport") != "MQTT-assisted"
+        ):
+            heard.add(dest)
+    return heard
+
+
 def preview_targets(
     snapshot,
     observations,
@@ -122,15 +174,62 @@ def preview_targets(
         targets = [
             node_map.get(f["node"], {"id": f["node"], "name": f["name"]}) for f in eligible_frontier
         ][:limit]
+    include_mqtt_only = bool(options.get("include_mqtt_only", False))
+    excluded_count = 0
+    exclusion_reason = ""
+    if escalate or frontier_n is not None:
+        pass
     else:
         nodes = sort_nodes_closest_out(snapshot.get("nodes", []), observations)
-        targets = [
+        lora_30d = lora_heard_nodes_30d(
+            raw_observations, observations, history, now=now, window_days=30.0
+        )
+        has_obs_tables = bool(raw_observations or observations)
+        cutoff_30d = float(now) - 30.0 * 86400.0
+        candidates = [
             n
             for n in nodes
             if not n.get("ignored")
             and (requested is None or n["id"] in requested)
             and (age is None or 0 <= now - n["_last_heard"] <= age * 60)
-        ][:limit]
+        ]
+        if include_mqtt_only:
+            targets = candidates[:limit]
+            exclusion_reason = (
+                "Included nodes without 30-day LoRa reception evidence (--include-mqtt-only)."
+            )
+        else:
+            filtered = []
+            for n in candidates:
+                nid = n["id"]
+                if requested is not None and nid in requested:
+                    filtered.append(n)
+                    continue
+                explicit_mqtt = (
+                    n.get("via_mqtt") is True
+                    or n.get("mqtt_only") is True
+                    or str((n.get("reception") or {}).get("transport") or n.get("transport") or "")
+                    == "MQTT-assisted"
+                )
+                if explicit_mqtt:
+                    excluded_count += 1
+                    continue
+                if has_obs_tables:
+                    if nid in lora_30d:
+                        filtered.append(n)
+                    else:
+                        excluded_count += 1
+                else:
+                    if n.get("_last_heard", 0) == 0 or float(n["_last_heard"]) >= cutoff_30d:
+                        filtered.append(n)
+                    else:
+                        excluded_count += 1
+            targets = filtered[:limit]
+            exclusion_reason = (
+                f"Excluded {excluded_count} node(s) with no LoRa reception evidence in the last 30 days (use --include-mqtt-only to include)."  # noqa: E501
+                if excluded_count > 0
+                else "0 nodes excluded (all candidates have LoRa reception evidence in the last 30 days)."  # noqa: E501
+            )
     clean = dict(
         label=label,
         interval=max(MIN_INTERVAL, interval),
@@ -139,6 +238,9 @@ def preview_targets(
         trace_timeout=timeout_value(options.get("trace_timeout", 120)),
         max_age_minutes=age,
         limit=limit,
+        include_mqtt_only=include_mqtt_only,
+        excluded_count=excluded_count,
+        exclusion_reason=exclusion_reason,
     )
     return clean, [dict(node=n["id"], name=n.get("name", n["id"]), state="queued") for n in targets]
 
@@ -196,7 +298,14 @@ class SweepController:
                     previous_job=job,
                 )
                 if action == "preview":
-                    return dict(state="preview", options=clean, targets=targets, total=len(targets))
+                    return dict(
+                        state="preview",
+                        options=clean,
+                        targets=targets,
+                        total=len(targets),
+                        excluded_count=clean.get("excluded_count", 0),
+                        exclusion_reason=clean.get("exclusion_reason", ""),
+                    )
                 if not session.connected:
                     raise MeshError("Connect before starting a sweep.")
                 if job["state"] in {"running", "paused"}:

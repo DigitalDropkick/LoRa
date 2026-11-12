@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply narrowly anchored hooks to stock MeshDeck or ser3d's existing local bridge.
+"""Apply narrowly anchored hooks to stock MeshDeck or the station's existing local bridge.
 
 Run only after backing up the checkout. Refuses unknown layouts; repeatable.
 This script neither starts services nor enables execution.

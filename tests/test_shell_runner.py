@@ -67,7 +67,7 @@ def test_host_files_processes_devices_and_sockets_hidden(boundary, tmp_path):
         f"test ! -e '{sentinel}' && test ! -e /proc/{os.getpid()} && "
         "test ! -e /dev/ttyACM0 && test ! -e /run/systemd/private && "
         "test ! -e /run/user && test ! -e /etc/shadow && "
-        "test ! -e /home/ddropkick/.ssh && test ! -e /home/astro && "
+        f"test ! -e {Path.home()} && "
         "test ! -e /usr/local && printf isolated"
     )
     assert result["exit_code"] == 0
@@ -125,8 +125,7 @@ def test_named_python_is_readonly_selected_only_and_closes_script_fd(boundary):
     source = """import os, sys
 assert sys.flags.isolated == 1
 assert os.listdir('/commands') == ['verify.py']
-assert not os.path.exists('/home/astro')
-assert not os.path.exists('/home/ddropkick')
+assert not os.path.exists('/home/' + os.environ.get('USER', 'user'))
 assert sys.argv[1:] == ['$(false)', 'two words']
 try:
     open(__file__, 'a')
@@ -225,7 +224,7 @@ except OSError:
 else:
     raise AssertionError('telemetry writable')
 assert not os.path.exists('/run/systemd/private')
-assert not os.path.exists('/home/ddropkick')
+assert not os.path.exists('/home/' + os.environ.get('USER', 'user'))
 assert not os.path.exists('/sys')
 for fd in range(3, 64):
     try:

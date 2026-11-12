@@ -30,7 +30,7 @@ def test_whitelist_discards_secrets_nonfinite_values_and_arbitrary_strings():
                     "credentials": "never-export",
                 },
                 "mesh": {
-                    "local_id": "!cba00f77",
+                    "local_id": "!10000077",
                     "connected": True,
                     "public_key": "never-export",
                     "pinned": {
@@ -50,20 +50,20 @@ def test_whitelist_discards_secrets_nonfinite_values_and_arbitrary_strings():
     assert result["network"]["gateway_ipv4"] == "1.2.3.4"
     assert result["network"]["interface"] is None
     assert result["vitals"]["cpu_temp_c"] == 54
-    assert result["mesh"]["pinned"]["node_id"] == "!bd63d91c"
+    assert result["mesh"]["pinned"]["node_id"] == "!1000001c"
     assert len(text.encode()) < 8192
 
 
 def test_mesh_counts_signal_and_haversine_bearing(monkeypatch):
     monkeypatch.setattr(time, "time", lambda: 10000)
     snap = {
-        "local_id": "!cba00f77",
+        "local_id": "!10000077",
         "connected": True,
         "mqtt_proxy": "connected",
         "nodes": [
-            {"id": "!cba00f77", "last_heard": 9990, "position": {"latitude": 0, "longitude": 0}},
+            {"id": "!10000077", "last_heard": 9990, "position": {"latitude": 0, "longitude": 0}},
             {
-                "id": "!bd63d91c",
+                "id": "!1000001c",
                 "last_heard": 9900,
                 "snr": 5,
                 "rssi": -70,
@@ -98,7 +98,7 @@ def test_collect_caches_probes_but_refreshes_timestamp_and_mesh(monkeypatch):
         lambda deadline: calls.append("services") or {"meshdeck": "active"},
     )
     monkeypatch.setattr(host_status, "_vitals", lambda: {"uptime_seconds": 12})
-    result = host_status.collect({"local_id": "!cba00f77", "connected": True})
+    result = host_status.collect({"local_id": "!10000077", "connected": True})
     again = host_status.collect({"connected": False})
     assert calls == ["power", "services", "network"]
     assert result["timestamp"]["utc"].endswith("+00:00")
@@ -178,7 +178,7 @@ def test_power_parses_numeric_ups_fields_without_identifiers(monkeypatch):
 @pytest.fixture(autouse=True)
 def fixture_station_toml(tmp_path, monkeypatch):
     st_toml = tmp_path / "station.toml"
-    st_toml.write_text('[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n')
+    st_toml.write_text('[station]\nlocal_node_id = "!10000077"\npinned_node_id = "!1000001c"\n')
     st_toml.chmod(0o600)
     monkeypatch.setattr(
         "meshdeck.station_config.station_config_path", lambda config_dir=None: st_toml

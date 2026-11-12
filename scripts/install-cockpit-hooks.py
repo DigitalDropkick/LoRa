@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply cockpit daemon methods while preserving ser3d's agent/ping/reconnect code.
+"""Apply cockpit daemon methods while preserving the station's agent/ping/reconnect code.
 
 Use after backing up source and validating a staging copy. This does not change
 radio settings, enrollment, service definitions, or restart the daemon.
