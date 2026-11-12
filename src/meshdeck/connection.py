@@ -361,7 +361,7 @@ class Session:
         if reserved(event):
             # Reserved input never enters persistent chat history or other consumers.
             if self.on_event_cb:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError, ValueError, RuntimeError, TypeError, KeyError):
                     self.on_event_cb(event)
             return
         event = dict(event)
@@ -395,7 +395,7 @@ class Session:
             if self.on_event_cb:
                 try:
                     self.on_event_cb(event)
-                except Exception:
+                except (OSError, ValueError, RuntimeError, TypeError, KeyError):
                     pass
 
     def call(self, operation, **args):

@@ -47,7 +47,14 @@ LOCAL_TEST_WAIT = 34
 
 
 def config_path(config_dir=None):
-    return Path(config_dir or Path.home() / ".config/meshdeck") / "shell-bridge.json"
+    return (
+        Path(
+            config_dir
+            or os.environ.get("MESHDECK_CONFIG_DIR")
+            or (Path.home() / ".config/meshdeck")
+        )
+        / "shell-bridge.json"
+    )
 
 
 def key_bytes(value):
@@ -226,7 +233,11 @@ class ShellBridge:
         self.probe_result = (False, "sandbox has not been checked")
         self.probe_checked = 0.0
         self.path = config_path(config_dir)
-        self.state_dir = Path(state_dir or Path.home() / ".local/state/meshdeck/shell-bridge")
+        self.state_dir = Path(
+            state_dir
+            or os.environ.get("MESHDECK_STATE_DIR")
+            or (Path.home() / ".local/state/meshdeck/shell-bridge")
+        )
         if self.state_dir.is_symlink():
             raise ValueError("State directory cannot be a symlink")
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -294,7 +305,7 @@ class ShellBridge:
         try:
             # The daemon callback only enqueues this small fixed-schema event.
             self.on_event(safe)
-        except Exception:
+        except (OSError, ValueError, RuntimeError, TypeError):
             pass
 
     @staticmethod

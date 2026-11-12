@@ -205,7 +205,7 @@ class ObservationStore:
             ):
                 try:
                     st_nodes = json.loads(st_snap).get("nodes", [])
-                except Exception:
+                except (ValueError, TypeError):
                     st_nodes = []
                 for sn in st_nodes:
                     nid = sn.get("id")

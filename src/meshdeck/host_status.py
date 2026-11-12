@@ -71,7 +71,9 @@ def _resolved_pinned_node() -> str | None:
             return _node(pinned_node_id())
         import tomllib
 
-        st_path = Path.home() / ".config/meshdeck/station.toml"
+        from meshdeck.station_config import station_config_path
+
+        st_path = station_config_path()
         if st_path.is_file() and not st_path.is_symlink():
             with st_path.open("rb") as f:
                 data = tomllib.load(f)

@@ -18,17 +18,17 @@ local sandbox previews, safe host snapshots, and starter words such as `!sh .vit
 
 ## Start
 
-On **SER3D**, use the existing 24/7 daemon socket:
+On **the station host**, use the existing 24/7 daemon socket:
 
 ```sh
-~/.local/bin/mesh --socket "$HOME/.local/state/meshdeck/meshdeck.sock" ui
+meshdeck --socket "$HOME/.local/state/meshdeck/meshdeck.sock" ui
 ```
 
 Passive solar monitoring, local alerts, critical-node readiness and field-test records
 are documented in [Network intelligence](docs/network-intelligence.md).
 
 Press **7** for Shell and **8** for Network diagnostics. See the
-[SER3D release record](docs/ser3d-release-20261106.md) for deployment and rollback.
+[the station host release record](docs/ser3d-release-20261106.md) for deployment and rollback.
 
 
 The first tested copy is installed on **Frankenstein**, beside its USB radio.
@@ -37,7 +37,7 @@ From the development computer, open it with:
 ```bash
 ./scripts/frankenstein.sh
 # Equivalent, from any directory with the saved frank SSH alias:
-ssh -t frank '/home/ddropkick/.local/bin/meshdeck --profile Frankenstein'
+ssh -t frank 'meshdeck --profile Frankenstein'
 ```
 
 See the [hardware validation and installation record](docs/validation.md) for
@@ -130,7 +130,7 @@ streams one JSON object per line; other JSON commands output one value.
 Press **8** for the Network view: evidence-aware node visibility, correlated
 traceroutes, forward/return diagrams, per-hop SNR, and labeled comparison sessions.
 Activity stays available separately. See [diagnostics usage and interpretation](docs/network-diagnostics.md)
-and the [SER3D staging and validation record](docs/network-diagnostics-validation.md).
+and the [the station host staging and validation record](docs/network-diagnostics-validation.md).
 The upgrade requires an approved daemon restart to enable new tracing through
 the daemon; offline review is available with `meshdeck diagnostics --scope RADIO_SCOPE`.
 
@@ -164,10 +164,15 @@ See [architecture and next steps](docs/architecture.md) for module boundaries,
 known gaps, and the distinction between simulated and physical-radio evidence.
 An owner-approved release process should decide when to update the pinned SDK.
 
-The initial release does not yet implement channel creation/deletion or secret
-sharing, full configuration restore, remote node administration, firmware
-flashing, phone map tiles, store-and-forward history retrieval, file transfers,
-or automatic reconnect. Those are follow-on features; this is not complete
+MeshDeck does not implement channel creation/deletion or secret sharing, full
+configuration restore, firmware flashing, store-and-forward history retrieval,
+or file transfers. Daemon mode includes watchdog reconnect, read-only offline
+traceroute/link/reach/terrain/site/gap/census analysis (`links`, `path`, `reach`,
+`frontier`, `testers`, `advise`, `los`, `site`, `site-search`, `sites`, `gaps`,
+`census`, `digest`, `hours`, `gateways`, `stations`, `export-observations`,
+`import-observations`), enrolled DM delivery probes (`probe`), atomic
+`send-when-heard` queuing (`send-when-heard`, `queue`), and closest-out sweeps
+(`sweep`). Those are follow-on features; this is not complete
 mobile-app parity. The official [Meshtastic Python API](https://python.meshtastic.org/)
 and [CLI guide](https://meshtastic.org/docs/software/python/cli/) describe the
 underlying protocol operations.

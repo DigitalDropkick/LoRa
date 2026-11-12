@@ -203,7 +203,7 @@ class MeshDeckApp(App):
         if self.selected_node:
             try:
                 self.view("#conversation", Select).value = self.selected_node
-            except Exception:
+            except (ValueError, KeyError, LookupError):
                 pass
         self.activate_tab("messages-tab")
         self.view("#message", Input).focus()
