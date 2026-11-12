@@ -431,3 +431,52 @@ class ObservationStore:
             "total_observations": after_obs,
             "total_links": after_lks,
         }
+
+    def stations_summary(self, primary_scope: str | None = None) -> dict:
+        """E2: Summarize the primary radio scope and all imported secondary stations."""
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        prim = primary_scope or (f"radio:{loc}" if loc else "radio:local")
+        with self.lock:
+            obs_scopes = [
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT scope, count(*) AS observation_count, min(observed) AS first_observed, "
+                    "max(observed) AS last_observed, max(ingested) AS last_ingested "
+                    "FROM network_observations GROUP BY scope ORDER BY scope ASC"
+                ).fetchall()
+            ]
+            lk_scopes = {
+                r["scope"]: int(r["cnt"])
+                for r in self.db.execute(
+                    "SELECT scope, count(*) AS cnt FROM mesh_links GROUP BY scope"
+                ).fetchall()
+            }
+        by_scope = {r["scope"]: r for r in obs_scopes}
+        all_scopes = sorted(set(by_scope.keys()) | set(lk_scopes.keys()) | {prim})
+        stations = []
+        for sc in all_scopes:
+            if not (sc == prim or sc.startswith("station:") or sc.startswith("radio:")):
+                continue
+            info = by_scope.get(sc, {})
+            stations.append(
+                {
+                    "scope": sc,
+                    "role": "primary"
+                    if sc == prim
+                    else ("secondary" if sc.startswith("station:") else "radio"),
+                    "label": sc.split(":", 1)[1] if ":" in sc else sc,
+                    "observation_count": int(info.get("observation_count") or 0),
+                    "link_count": int(lk_scopes.get(sc, 0)),
+                    "first_observed": info.get("first_observed"),
+                    "last_observed": info.get("last_observed"),
+                    "last_ingested": info.get("last_ingested"),
+                }
+            )
+        return {
+            "primary_scope": prim,
+            "station_count": len(stations),
+            "secondary_count": sum(1 for s in stations if s["role"] == "secondary"),
+            "stations": stations,
+        }

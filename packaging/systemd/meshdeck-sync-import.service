@@ -1,0 +1,6 @@
+[Unit]
+Description=MeshDeck Second Listening Post Observation Inbox Import
+
+[Service]
+Type=oneshot
+ExecStart=%h/LoRa/scripts/import-observations.sh
