@@ -20,7 +20,7 @@ duplicate suppression is not cryptographic replay protection.
 
 ## Open the cockpit
 
-On ser3d, connect explicitly to the existing daemon:
+On station-host, connect explicitly to the existing daemon:
 
 ```sh
 ~/.local/bin/mesh --socket "$HOME/.local/state/meshdeck/meshdeck.sock" ui
@@ -64,7 +64,7 @@ an unread count to the Messages label; opening Messages clears it.
 
 ## Install and use the starter words
 
-On ser3d as `ddropkick`, using the existing isolated Python environment:
+On station-host as `ddropkick`, using the existing isolated Python environment:
 
 ```sh
 cd ~/LoRa
@@ -81,7 +81,7 @@ existing starter. The library directory remains private; scripts do not need an
 executable bit. `scripts check` validates source/safety and syntax without running it.
 
 From DDM1, send each example as a **separate authenticated direct message** to
-**Rook Radio `!cba00f77`**:
+**Rook Radio `!10000001`**:
 
 | Message | Summary |
 | --- | --- |
@@ -198,7 +198,7 @@ reports an armed bridge, working sandbox, the same enrolled fingerprint, and all
 six scripts. See the [validation record](shell-bridge-validation.md) for proof
 boundaries and inspection-time evidence.
 
-To restore this backup's original source on ser3d, first disable execution and
+To restore this backup's original source on station-host, first disable execution and
 then run as `ddropkick`:
 
 ```sh

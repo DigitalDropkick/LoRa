@@ -62,17 +62,17 @@ separate credential configuration and an approved controlled test.
 
 ## Local commands: no transmissions
 
-Use your actual observer scope, shown by diagnostics; on SER3D it is
-`radio:!cba00f77`. Quote node IDs. `mesh` is the existing SER3D launcher; development
+Use your actual observer scope, shown by diagnostics; on station-host it is
+`radio:!10000001`. Quote node IDs. `mesh` is the existing station-host launcher; development
 installs use `meshdeck`.
 
 ```sh
-mesh monitor --scope 'radio:!cba00f77' configure '!b4cb0e30' \
+mesh monitor --scope 'radio:!10000001' configure '!10000002' \
   --set enabled=true --set critical=true --set solar=true --set 'profile="thinknode-m6"'
-mesh monitor --scope 'radio:!cba00f77' show --days 7
-mesh monitor --scope 'radio:!cba00f77' alerts
-mesh monitor --scope 'radio:!cba00f77' stations
-mesh monitor --scope 'radio:!cba00f77' path '!cba00f77' '!b4cb0e30' \
+mesh monitor --scope 'radio:!10000001' show --days 7
+mesh monitor --scope 'radio:!10000001' alerts
+mesh monitor --scope 'radio:!10000001' stations
+mesh monitor --scope 'radio:!10000001' path '!10000001' '!10000002' \
   --label 'Rook to Solar' --rf-required
 ```
 
@@ -86,7 +86,7 @@ A field annotation requires explicit coordinate consent. Substitute your actual
 position and trace ID; it records operator-provided position, not GPS verification:
 
 ```sh
-mesh monitor --scope 'radio:!cba00f77' field '!b4cb0e30' \
+mesh monitor --scope 'radio:!10000001' field '!10000002' \
   --latitude LATITUDE --longitude LONGITUDE --consent-location \
   --trace DIAGNOSTIC_ID --label 'Porch test' --configuration 'Pocket V2 walk'
 ```
@@ -97,9 +97,9 @@ must match this scope and destination. No private radio configuration or keys
 are copied: `configuration` is an operator-supplied descriptive label only.
 
 ```sh
-mesh monitor --scope 'radio:!cba00f77' drill --label 'Outage drill November'
+mesh monitor --scope 'radio:!10000001' drill --label 'Outage drill November'
 # Deliberately initiate any desired tests yourself using that same session label.
-mesh monitor --scope 'radio:!cba00f77' drill --finish DRILL_ID
+mesh monitor --scope 'radio:!10000001' drill --finish DRILL_ID
 ```
 
 The drill records a time window and label; it does not disconnect internet,

@@ -82,7 +82,7 @@ new write endpoints are exposed by this release.
 
 The server always binds **127.0.0.1**, with Uvicorn proxy-header interpretation
 explicitly disabled. Private Tailscale Serve terminates HTTPS. Port **8443** avoids
-SER3D's existing 443 listener. No Funnel, public listener, firewall/SSH rule or
+station-host's existing 443 listener. No Funnel, public listener, firewall/SSH rule or
 router forwarding is needed.
 
 Existing tailnet rules permit more devices than should see this dashboard, so
@@ -99,7 +99,7 @@ application authorization independently checks:
 Tailscale Serve strips/replaces supplied identity headers; tagged devices receive
 no user-login header. The verified owner Acer and owner-confirmed iPhone therefore
 use stable node IDs. Add other devices only after verifying ownership and stable
-identity. Local processes on SER3D remain inside the trusted host boundary; this
+identity. Local processes on station-host remain inside the trusted host boundary; this
 is not an isolation boundary against a compromised host user. There are no
 browser shell, radio-write, firmware, or general-purpose RPC endpoints.
 
@@ -138,7 +138,7 @@ Install/enable it only after checking current listeners, Serve mappings, policy,
 source/backups, sweep state and daemon compatibility. The daemon's additive
 migration is described in the terminal guide. The web service has **no migration**.
 
-On SER3D, after authorization and backend verification:
+On station-host, after authorization and backend verification:
 
 ```sh
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8765

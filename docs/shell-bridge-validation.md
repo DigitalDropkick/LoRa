@@ -26,11 +26,11 @@
   hidden host paths/processes/devices/sockets, output flood bounded during execution,
   independent shell state, and timeout of a live setsid/double-fork descendant.
   The escaped descendant emitted its readiness marker and was absent afterward.
-  These are Acer isolation results; they do not establish ser3d sandbox readiness.
-- At initial deployment on ser3d, a bounded transient user-systemd job worked,
+  These are Acer isolation results; they do not establish station-host sandbox readiness.
+- At initial deployment on station-host, a bounded transient user-systemd job worked,
   but the full probe failed closed because bubblewrap was absent. The subsequent
   authorized installation and target validation are recorded below.
-- Staged **ser3d's actual modified daemon**, applied hooks twice (second pass
+- Staged **station-host's actual modified daemon**, applied hooks twice (second pass
   unchanged), and exercised routing with mocked execution/transmission:
   `!sh uptime`, malformed `!shx`, uppercase prefix, bare prefix and NUL input
   never reached the AI/ping handlers; ordinary ping and Rook messages each reached
@@ -40,7 +40,7 @@
   Reloaded via targeted TERM of the verified MainPID, allowing the
   existing `Restart=always` unit to restart after its configured delay.
 - After restart: meshdeck.service active/running, IPC ping `pong`, bridge health
-  error empty/queue empty, physical radio connected as `!cba00f77` with unchanged
+  error empty/queue empty, physical radio connected as `!10000001` with unchanged
   firmware, and exactly one visible serial owner: Python worker PID 441374 under
   daemon PID 441371 at the first reload. A second reload loads the final MQTT
   plaintext guard. PIDs are evidence at inspection time, not durable identifiers.
@@ -65,7 +65,7 @@
 Current deployment: routing installed and running; **remote shell execution enabled**
 for the verified DDM1 identity. Physical RF acceptance remains pending.
 
-## Follow-up: bubblewrap installation on ser3d
+## Follow-up: bubblewrap installation on station-host
 
 At the operator's explicit request to install bubblewrap and enable the bridge:
 
@@ -78,7 +78,7 @@ At the operator's explicit request to install bubblewrap and enable the bridge:
   availability does not depend on a continuing login session.
 - Actual target sandbox probe then passed. A harmless command returned expected
   stdout/stderr, sandbox hostname and exit code 7.
-- One combined output-flood/timeout test on ser3d confirmed capture capped at
+- One combined output-flood/timeout test on station-host confirmed capture capped at
   exactly 1024 bytes, truncation reported, and no surviving setsid/double-fork
   descendant after its readiness marker had appeared.
 - `kernel.apparmor_restrict_unprivileged_userns=1`, `Linger=yes`, service active,
@@ -94,8 +94,8 @@ No code changes or full-suite repetition were needed for this installation.
 
 The operator explicitly confirmed over chat that the public key obtained through
 DDM1's direct Bluetooth connection exactly matched the NodeDB candidate.
-Only after that confirmation, the key was enrolled for `!bd63d91c` and local
-destination `!cba00f77`, with fingerprint
+Only after that confirmation, the key was enrolled for `!10000003` and local
+destination `!10000001`, with fingerprint
 `76d2192dbcb55c3adcaa02e45551c5535d8538024cd3496752be302c930f3e00`.
 
 `shell_bridge enable` then passed its real target isolation probe and reported
@@ -105,7 +105,7 @@ no error and an empty queue; IPC ping returned `pong`; service MainPID 441987 an
 NRestarts=2 remained unchanged. The MQTT reply-policy check reports safe.
 
 No incoming command was fabricated and no RF packet was transmitted during local
-activation. The operator's next test is a physical DM to Rook Radio `!cba00f77`
+activation. The operator's next test is a physical DM to Rook Radio `!10000001`
 containing `!sh uptime`, using DDM1/the standard paired app with internet disabled.
 
 ## Named local scripts feature
@@ -125,7 +125,7 @@ mounted. Existing literal shell commands and security gates are retained.
 - Changed bridge/runner/library/test code passes Ruff lint and formatting checks;
   wheel build and `git diff --check` pass. The three existing cli.py line-length
   issues remain unchanged; full-repository lint is still not claimed to pass.
-- On ser3d, staged the exact package changes before touching live modules.
+- On station-host, staged the exact package changes before touching live modules.
   Created, checked and executed both shell and Python scripts under the actual
   AppArmor policy. `a; $(false)` was returned as a literal argument by both.
   No serial connections or RF transmissions were involved in these smoke tests.
@@ -136,7 +136,7 @@ mounted. Existing literal shell commands and security gates are retained.
   Created the private `hello.sh` template through the installed CLI at
   `~/.local/share/meshdeck/scripts/hello.sh`; its syntax check passed.
 - One controlled daemon reload: final observed MainPID 448694, sole visible serial
-  owner 448697, physical node `!cba00f77` connected, IPC ping `pong`, controller
+  owner 448697, physical node `!10000001` connected, IPC ping `pong`, controller
   error empty and queue empty. Enrollment fingerprint is unchanged; execution and
   sandbox verification remain enabled. Radio settings/service definition were
   not changed. PIDs are inspection-time evidence only.
@@ -169,7 +169,7 @@ radar/filter/quick-DM, and message metadata/history/unread improvements. See the
   (three in cli.py, three in connection.py), verified against the previous
   commit. No dependencies were upgraded. A direct no-isolation build attempt
   lacked Hatchling; the repository's offline isolated build succeeded.
-- On ser3d, backed up source/docs/service and SQLite history under
+- On station-host, backed up source/docs/service and SQLite history under
   `~/mesh-bridge-backups/cockpit-20261105-174002`. Checked source hashes before
   installing, and verified no accepted/running jobs. Applied the daemon changes
   to a staging copy while comparing ASTs of the existing agent, ping and
@@ -179,7 +179,7 @@ radar/filter/quick-DM, and message metadata/history/unread improvements. See the
   `hello.sh`, enrollment configuration and service definition hashes remained
   identical. `mesh scripts check` passed for hello, mesh, net, pwr, svcs, vitals.
 - One controlled service restart succeeded. Inspection-time MainPID **451386**,
-  sole visible serial owner **451389**, node **!cba00f77** connected, MQTT proxy
+  sole visible serial owner **451389**, node **!10000001** connected, MQTT proxy
   connected, IPC ping `pong`, no bridge error, queue empty. Socket status reports
   `execution_enabled=true`, `sandbox_ok=true`, six scripts and unchanged pin
   fingerprint prefix `76d2192dbcb5`; the full pin comparison marks one node PINNED.
@@ -205,5 +205,5 @@ is observed. These are operational observations, not end-to-end service proofs.
 Live OpenClaw/ping RF exchanges and a portable DDM1 shell request/response are
 still **pending physical RF validation**. Source preservation and synthetic
 routing tests do not establish live agent or RF delivery. Send a separate DM
-`!sh .vitals` to Rook Radio `!cba00f77` from the paired portable app with its
+`!sh .vitals` to Rook Radio `!10000001` from the paired portable app with its
 internet disabled to start that test.

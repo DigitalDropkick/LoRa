@@ -115,6 +115,11 @@ class RadioDaemon:
             target=self._swh_worker_loop, daemon=True, name="daemon-swh-worker"
         )
         self._swh_worker_thread.start()
+        self._responder_queue: queue.Queue[tuple[str, dict]] = queue.Queue(maxsize=256)
+        self._responder_worker_thread = threading.Thread(
+            target=self._responder_worker_loop, daemon=True, name="daemon-responder-worker"
+        )
+        self._responder_worker_thread.start()
         self.shell_bridge = create_bridge(
             self._send_shell_reply,
             on_event=self.fanout.broadcast,
@@ -188,12 +193,8 @@ class RadioDaemon:
                     ("test ", "testing ", "radio check", "copy check", "signal check")
                 )
             ):
-                threading.Thread(
-                    target=self._handle_ping,
-                    args=(event,),
-                    daemon=True,
-                    name="daemon-ping-reply",
-                ).start()
+                with contextlib.suppress(queue.Full):
+                    self._responder_queue.put_nowait(("ping", event))
             elif (
                 target in {local_id, self._hub_id()}
                 or "rook" in clean.split()
@@ -224,6 +225,7 @@ class RadioDaemon:
                     )
                 )
             ):
+                # Justified per-DM thread: _handle_ai_dm is untouched per owner rule ("Do not touch _handle_ai_dm").  # noqa: E501
                 threading.Thread(
                     target=self._handle_ai_dm,
                     args=(event,),
@@ -231,12 +233,8 @@ class RadioDaemon:
                     name="daemon-ai-reply",
                 ).start()
         if event.get("kind") == "traceroute" and event.get("direction") != "out":
-            threading.Thread(
-                target=self._handle_traceroute_roundtrip_reply,
-                args=(event,),
-                daemon=True,
-                name="daemon-tester-roundtrip",
-            ).start()
+            with contextlib.suppress(queue.Full):
+                self._responder_queue.put_nowait(("traceroute", event))
         if event.get("direction") != "out" and isinstance(event.get("sender"), str):
             snap = self.session.snapshot or {}
             local_id = snap.get("local_id")
@@ -250,6 +248,20 @@ class RadioDaemon:
                     self._swh_queue.put_nowait(event)
         self._maybe_opportunistic_probe(event)
         self._broadcast(event)
+
+    def _responder_worker_loop(self):
+        while not self.shell_stop.is_set():
+            try:
+                kind, ev = self._responder_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                if kind == "ping":
+                    self._handle_ping(ev)
+                elif kind == "traceroute":
+                    self._handle_traceroute_roundtrip_reply(ev)
+            finally:
+                self._responder_queue.task_done()
 
     def _swh_worker_loop(self):
         while not self.shell_stop.is_set():
@@ -414,8 +426,8 @@ class RadioDaemon:
                             self.store.record_auto_transmitter_send(
                                 scope, "auto_probe", sender, now=now
                             )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning("Auto-probe deferred (%s)", type(exc).__name__)
 
         # 2. Automatic NodeInfo Request (auto_nodeinfo_enabled, default False, hops=3, cap=12/day)
         node_rec = nodes_by_id.get(sender) or {}
@@ -439,11 +451,16 @@ class RadioDaemon:
                         )
                         with self.session_lock:
                             self.session.call("request_nodeinfo", to=sender, hops=3)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Auto-nodeinfo deferred (%s)", type(exc).__name__)
 
     def _handle_ping(self, event: dict):
         try:
+            from meshdeck.station_config import responder_config
+
+            rcfg = responder_config()
+            if not rcfg.get("responder_enabled", True):
+                return
             from meshdeck.diagnostics import classify_rf_evidence, finite, transport
             from meshdeck.links import direct_neighbors_7d, resolve_relay
             from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
@@ -613,7 +630,11 @@ class RadioDaemon:
                     self._own_sent_packet_ids.add(sent_ev["packet_id"])
 
             # Follow-up with one traceroute if arrived over RF and no traceroute in last 6 hours
-            if rf["rf_reception"] and not rf["mqtt_assisted"]:
+            if (
+                rcfg.get("responder_followup_enabled", True)
+                and rf["rf_reception"]
+                and not rf["mqtt_assisted"]
+            ):
                 hist = self.store.diagnostic_history(scope, now=now, limit=200)
                 recent_trace = any(
                     r.get("destination") == sender
@@ -979,7 +1000,7 @@ class RadioDaemon:
                 and not self.session.client.closed
             ):
                 return
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(MeshError, OSError, ValueError, RuntimeError, KeyError):
                 if self.session:
                     self.session.close()
             self.session = Session(self.spec, self.store, on_event=self._on_session_event)
@@ -991,7 +1012,7 @@ class RadioDaemon:
             if not self.running.is_set():
                 break
             if not self.session.connected or not self.session.client or self.session.client.closed:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(MeshError, OSError, ValueError, RuntimeError, KeyError):
                     self._ensure_connected()
                     self._broadcast({"kind": "connection", "state": "connected"})
 
@@ -1101,7 +1122,9 @@ class RadioDaemon:
                         elif op == "ping":
                             result = "pong"
                         elif op == "snapshot":
-                            with contextlib.suppress(Exception):
+                            with contextlib.suppress(
+                                MeshError, OSError, ValueError, RuntimeError, KeyError
+                            ):
                                 if hasattr(self, "_ensure_connected"):
                                     self._ensure_connected()
                                 self.session.call("snapshot")
@@ -1142,11 +1165,11 @@ class RadioDaemon:
     def _refresh_loop(self):
         while not self.shell_stop.wait(30):
             if self.session.connected:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(MeshError, OSError, ValueError, RuntimeError, KeyError):
                     self.session.call("snapshot")
                     self.fanout.broadcast({"kind": "snapshot", **self._ui_snapshot()})
 
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(MeshError, OSError, ValueError, RuntimeError, KeyError):
                 scope = (self.session.snapshot or {}).get("scope")
                 if scope and self.sweeps.command("status").get("state") not in {
                     "running",
@@ -1156,7 +1179,7 @@ class RadioDaemon:
 
                     collect_once(self.store, scope, self.socket_path, allow_transmit=True)
 
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(MeshError, OSError, ValueError, RuntimeError, KeyError):
                 snap = self.session.snapshot or {}
                 scope = snap.get("scope")
                 if scope:
@@ -1195,7 +1218,7 @@ class RadioDaemon:
 
     def _shell_snapshot(self):
         snap = dict(self.session.snapshot or {}, connected=bool(self.session.connected))
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(MeshError, OSError, ValueError, RuntimeError, KeyError):
             scope = snap.get("scope")
             if scope:
                 from meshdeck.advisor import next_actions

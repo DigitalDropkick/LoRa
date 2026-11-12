@@ -118,17 +118,17 @@ changes alongside an antenna or repeater. Do not infer causation from one SNR.
 Offline CLI review (does not connect or transmit):
 
 ```sh
-meshdeck --json diagnostics --scope 'radio:!cba00f77'
-meshdeck --json diagnostics --scope 'radio:!cba00f77' --to '!bd63d91c'
-meshdeck --json diagnostics --scope 'radio:!cba00f77' --label 'Outdoor solar M6'
-meshdeck --json diagnostics --scope 'radio:!cba00f77' --evidence
+meshdeck --json diagnostics --scope 'radio:!10000001'
+meshdeck --json diagnostics --scope 'radio:!10000001' --to '!10000003'
+meshdeck --json diagnostics --scope 'radio:!10000001' --label 'Outdoor solar M6'
+meshdeck --json diagnostics --scope 'radio:!10000001' --evidence
 ```
 
 The evidence option also returns the most recent 200 ACK/route observations,
 including unmatched responses; unmatched traffic is never invented into a test.
 Existing old Activity logs were in memory, so pre-upgrade tests cannot be
 reconstructed from the old chat database. History is local to the Store/data
-folder; clients on SER3D should use the daemon's same data directory to review
+folder; clients on station-host should use the daemon's same data directory to review
 history collected while they were closed. A deliberately separate `--data-dir`
 contains only evidence observed by that client.
 
@@ -136,7 +136,7 @@ Explicit CLI tracing after approved deployment:
 
 ```sh
 meshdeck --socket "$HOME/.local/state/meshdeck/meshdeck.sock" traceroute \
-  '!bd63d91c' --label 'Indoor/window 2026-11-06' --wait 60
+  '!10000003' --label 'Indoor/window 2026-11-06' --wait 60
 ```
 
 The daemon's owning Session reserves an atomic, persistent **30-second global
@@ -167,7 +167,7 @@ real destination ACK, and ACK repeated requests. Thus repeated request IDs in
 ACK events can be normal reliability behavior. The SDK publishes each received
 packet; the inspected MeshDeck adapter has one receive subscription and no
 application resend in this request path. This does not establish the cause of
-the specific previously observed SER3D ACKs: those event captures were not
+the specific previously observed station-host ACKs: those event captures were not
 available. Comparing sender, ACK packet ID, request ID, observation UUID/time,
 and transport in the new evidence view will distinguish more cases without
 classifying any ACK as route success.
@@ -195,5 +195,5 @@ MQTT settings, or credentials are part of this migration. The observatory upgrad
 adds two more independent tables for passive observation history and explicit
 sweep progress; see [current validation](observatory-validation-20261106.md).
 
-See [the SER3D staging record](network-diagnostics-validation.md) for exact
+See [the station-host staging record](network-diagnostics-validation.md) for exact
 paths, test results, deployment differences and remaining proof limits.

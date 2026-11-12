@@ -43,5 +43,31 @@ jobs:
           uv sync --frozen --all-extras --python ${{ matrix.python-version }}
           uv build --wheel
 
-      - name: Run full validation suite
+      - name: Run full validation suite (with per-module coverage)
         run: ./scripts/validate.sh
+
+  validate-random:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install bubblewrap for sandbox tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen --all-extras --python 3.13
+
+      - name: Run full test suite in random order
+        run: uv run --frozen --all-extras pytest -q -p randomly

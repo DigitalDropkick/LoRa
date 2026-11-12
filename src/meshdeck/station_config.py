@@ -132,3 +132,16 @@ def own_fleet_ids(config: dict | None = None, path: Path | None = None) -> set[s
         if isinstance(item, str) and item.startswith("!"):
             ids.add(item)
     return ids
+
+
+def responder_config(config: dict | None = None, path: Path | None = None) -> dict:
+    """3.6: Return responder off-switches from station.toml (enabled by default unless set false)."""  # noqa: E501
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    st = cfg.get("station") if isinstance(cfg.get("station"), dict) else {}
+    tx = cfg.get("transmitters") if isinstance(cfg.get("transmitters"), dict) else {}
+    merged = {**cfg, **st, **tx}
+    return {
+        "responder_enabled": merged.get("responder_enabled") is not False,
+        "responder_followup_enabled": merged.get("responder_followup_enabled") is not False,
+        "responder_roundtrip_dm_enabled": merged.get("responder_roundtrip_dm_enabled") is not False,
+    }

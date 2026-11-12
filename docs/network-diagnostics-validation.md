@@ -1,14 +1,14 @@
-# SER3D diagnostics staging record — 2026-11-06
+# station-host diagnostics staging record — 2026-11-06
 
 Historical staging record: initially validated in isolation. The subsequent
-owner-approved deployment is recorded in [the combined release record](ser3d-release-20261106.md).
+owner-approved deployment is recorded in [the combined release record](station-host-release-20261106.md).
 
 ## Locations and safe preview
 
-- SER3D stage: `~/LoRa-diagnostics-20261106`
-- Branch: `feat/network-diagnostics`, based on SER3D `main` at `213843d` plus
+- station-host stage: `~/LoRa-diagnostics-20261106`
+- Branch: `feat/network-diagnostics`, based on station-host `main` at `213843d` plus
   the complete inspected, uncommitted shell/cockpit implementation.
-- Development mirror: `/home/astro/Projects/meshdeck-ser3d-diagnostics`
+- Development mirror: `~/Projects/meshdeck-station-host-diagnostics`
 - Stage `.local/diagnostics-upgrade.patch`: only this task's changes relative to
   the dirty deployment snapshot. Do not mistake the full Git diff against
   `213843d` for this task's diff: it also contains pre-existing owner work.
@@ -17,7 +17,7 @@ owner-approved deployment is recorded in [the combined release record](ser3d-rel
 - Stage `.local/validation-requirements.txt`: frozen dependency export used by
   the isolated staging environment. No production environment was updated.
 
-On SER3D, preview without connecting to any real radio:
+On station-host, preview without connecting to any real radio:
 
 ```sh
 cd ~/LoRa-diagnostics-20261106
@@ -66,7 +66,7 @@ non-traceroute controls and shell permissions retain their current behavior.
 
 - Baseline suite before edits: **35 passed**.
 - Final local staging suite: **73 passed in 18.46 seconds**.
-- Final SER3D staging suite: **73 passed in 19.80 seconds**.
+- Final station-host staging suite: **73 passed in 19.80 seconds**.
 - New modules/tests Ruff checks passed; their formatting checks passed.
 - Wheel build: `uv build --wheel --offline` passed, producing
   `dist/ddk_meshdeck-0.3.0-py3-none-any.whl` locally.

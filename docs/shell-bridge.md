@@ -7,15 +7,15 @@ when malformed or unauthorized. Shell output also bypasses chat history.
 
 ## Installation state and discovered environment (2026-11-05)
 
-Workstation: ddrop-acer-linux, astro, Ubuntu 24.04.5. Actual radio host: ser3d,
+Workstation: ddrop-acer-linux, astro, Ubuntu 24.04.5. Actual radio host: station-host,
 ddropkick, Ubuntu 24.04.5, reachable as `ddropkick@100.107.203.116` (Tailscale
 name argon-box-1). Runtime checkout `~/LoRa` is editable-installed
 in `~/.local/share/pipx/venvs/ddk-meshdeck`.
 
-Window node: Rook Radio / ROOK `!cba00f77`, HELTEC_MESH_NODE_T114,
+Window node: Rook Radio / ROOK `!10000001`, HELTEC_MESH_NODE_T114,
 firmware **2.7.26.54e0d8d**; USB CDC `/dev/ttyACM0`; stable path
 `/dev/serial/by-id/usb-Heltec_HT-n5262_74D4947B336A6249-if00`.
-Portable NodeDB entry: DD Mobile 1 / DDM1 `!bd63d91c`, RAK4631.
+Portable NodeDB entry: DD Mobile 1 / DDM1 `!10000003`, RAK4631.
 Portable firmware was not independently read through its local connection.
 
 Existing `meshdeck.service` runs `~/.local/bin/mesh daemon` as
@@ -27,7 +27,7 @@ interval; the shell bridge never opens serial or retries a failed send.
 Versions observed: ddk-meshdeck 0.3.0, meshtastic 2.7.11, protobuf 7.36.2,
 pypubsub 4.0.7, pyserial 3.5, paho-mqtt 2.1.0, Python 3.12.
 
-**Execution is now enabled on ser3d for the explicitly verified DDM1 identity.**
+**Execution is now enabled on station-host for the explicitly verified DDM1 identity.**
 Bubblewrap was absent at discovery. On the operator's subsequent installation
 request, bubblewrap 0.9.0-1ubuntu0.3 was installed and target sandbox checks passed.
 The operator then confirmed the candidate key matched DDM1 through its direct
@@ -43,7 +43,7 @@ copy a private key, export all configuration, or use the home node's contact ent
 as independent ownership proof. Application labels vary by version; compare the
 base64 public key itself or SHA256 of its decoded 32 bytes, not a channel key.
 
-On ser3d as ddropkick, obtain the untrusted enrollment candidate without another
+On station-host as ddropkick, obtain the untrusted enrollment candidate without another
 serial connection:
 
 ```sh
@@ -84,7 +84,7 @@ fails the probe, leave execution disabled and investigate the distribution's
 bubblewrap AppArmor profile. Do not disable AppArmor or global userns restrictions
 as a workaround. No daemon restart is needed for enrollment/enable changes.
 
-On this ser3d installation, the initial probe failed with
+On this station-host installation, the initial probe failed with
 `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. The fix was to
 extract **only** `usr/share/apparmor/extra-profiles/bwrap-userns-restrict` from
 Ubuntu's `apparmor-profiles` package version
@@ -118,7 +118,7 @@ encrypted copy can traverse the existing MQTT service.
 
 ## Messages and actual diagnostic scope
 
-Send these as **five separate direct messages** to Rook Radio `!cba00f77`:
+Send these as **five separate direct messages** to Rook Radio `!10000001`:
 
 ```text
 !sh uptime
@@ -172,7 +172,7 @@ See [the source audit](shell-bridge-security.md) for the precise trust boundary.
 
 ## Add your own scripts and run words
 
-This is a built-in MeshDeck feature in the existing LoRa package. On ser3d the
+This is a built-in MeshDeck feature in the existing LoRa package. On station-host the
 installed launcher is `~/.local/bin/mesh`; standard installations use `meshdeck`.
 No second bridge, radio connection or custom sending application is introduced.
 
@@ -183,7 +183,7 @@ A harmless `hello` script is installed. Send separate DMs to Rook:
 !sh run hello Addam
 ```
 
-To create a new run word **locally on ser3d**:
+To create a new run word **locally on station-host**:
 
 ```sh
 ~/.local/bin/mesh scripts new health
@@ -262,7 +262,7 @@ files may remain inert. Review any later edits before restoring a backup.
 
 ## Status, stop, rollback, repeat installation
 
-On ser3d:
+On station-host:
 
 ```sh
 cd ~/LoRa
@@ -305,7 +305,7 @@ Do not restore over later operator edits without reviewing them. The original
 service definition and UI were never modified; do not overwrite them. New bridge
 modules can remain inert after rollback. Preserve enrollment/ledger files for
 safe reinstallation. After making a new backup, `python3 scripts/install-shell-hooks.py`
-is repeatable and applies only narrow anchors, preserving ser3d's local bridge.
+is repeatable and applies only narrow anchors, preserving station-host's local bridge.
 It refuses unknown layouts and does not start services. Runtime source and stock
 GitHub source differ because existing local agent/MQTT changes are not published.
 
@@ -330,7 +330,7 @@ for host privileges. No such privileged helpers or sudoers rules are installed.
 ## Physical RF acceptance test (operator required)
 
 After enrollment/enable, pair the standard app with DDM1, disable its internet
-(Wi-Fi/cellular) while keeping Bluetooth, and send **DM to Rook Radio !cba00f77**:
+(Wi-Fi/cellular) while keeping Bluetooth, and send **DM to Rook Radio !10000001**:
 
 ```text
 !sh printf 'RF bridge check\n'; uptime

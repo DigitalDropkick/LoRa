@@ -10,15 +10,15 @@ opening the web dashboard, or restarting the daemon cannot enable it. Both a
 per-node collection policy and passive monitoring enrollment must be enabled.
 The browser has no collection/configuration write endpoints.
 
-## SER3D policy
+## station-host policy
 
 The owner approved regular, infrequent readings for these two remote radios:
 
 | Target | Minimum age before a request |
 | --- | --- |
-| DDropkick Solar (`!b4cb0e30`) | 30 minutes |
-| DD Mobile 1 (`!bd63d91c`) | 60 minutes |
-| Rook (`!cba00f77`) | No requests; its local device metrics already arrive |
+| DDropkick Solar (`!10000002`) | 30 minutes |
+| DD Mobile 1 (`!10000003`) | 60 minutes |
+| Rook (`!10000001`) | No requests; its local device metrics already arrive |
 
 These are freshness targets, **not guaranteed delivery intervals**. Fresh usable
 battery percentage or voltage, including a spontaneous broadcast, postpones a
@@ -71,23 +71,23 @@ Use the existing Unix socket and actual observer scope. These examples configure
 local collection preferences; they do not write to either remote radio:
 
 ```sh
-mesh monitor --scope 'radio:!cba00f77' collection set '!b4cb0e30' --minutes 30
-mesh monitor --scope 'radio:!cba00f77' collection set '!bd63d91c' --minutes 60
-mesh monitor --scope 'radio:!cba00f77' collection status
+mesh monitor --scope 'radio:!10000001' collection set '!10000002' --minutes 30
+mesh monitor --scope 'radio:!10000001' collection set '!10000003' --minutes 60
+mesh monitor --scope 'radio:!10000001' collection status
 # Preview only: does not connect to the daemon or transmit.
-mesh monitor --scope 'radio:!cba00f77' collection run
+mesh monitor --scope 'radio:!10000001' collection run
 # Explicit RF opt-in; still respects all freshness, spacing and airtime guards.
 mesh --socket ~/.local/state/meshdeck/meshdeck.sock --json \
-  monitor --scope 'radio:!cba00f77' collection run --allow-transmit
+  monitor --scope 'radio:!10000001' collection run --allow-transmit
 ```
 
 Disable a target without deleting history:
 
 ```sh
-mesh monitor --scope 'radio:!cba00f77' collection set '!b4cb0e30' --minutes 30 --disabled
+mesh monitor --scope 'radio:!10000001' collection set '!10000002' --minutes 30 --disabled
 ```
 
-The included `systemd/meshdeck-telemetry.{service,timer}` files are SER3D examples.
+The included `systemd/meshdeck-telemetry.{service,timer}` files are station-host examples.
 Review paths, user and scope for a different station. Installation requires owner
 authorization and normal system administration privileges:
 

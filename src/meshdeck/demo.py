@@ -45,9 +45,9 @@ class DemoRadio(Radio):
         local.reboot = local.shutdown = lambda secs: None
         nodes = {}
         for number, name, short, lat, lon, battery, hops in [
-            (0x12340001, "Frankenstein (demo)", "FRNK", 38.2098, -84.5588, 92, 0),
-            (0x12340002, "Trail node (demo)", "TRL", 38.246, -84.52, 74, 1),
-            (0x12340003, "Hill relay (demo)", "HILL", 38.181, -84.61, 100, 2),
+            (0x12340001, "Frankenstein (demo)", "FRNK", 0.1000, 0.1000, 92, 0),
+            (0x12340002, "Trail node (demo)", "TRL", 0.1100, 0.1100, 74, 1),
+            (0x12340003, "Hill relay (demo)", "HILL", 0.0900, 0.0900, 100, 2),
         ]:
             nodes[number] = {
                 "num": number,
@@ -131,7 +131,7 @@ class DemoRadio(Radio):
                     "routeBack": [],
                     "snrBack": [20],
                 },
-                "position": {"latitudeI": 382460000, "longitudeI": -845200000},
+                "position": {"latitudeI": 1100000, "longitudeI": 1100000},
             }[kind]
             self.later(
                 {

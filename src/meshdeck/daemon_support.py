@@ -86,7 +86,7 @@ def enrich_snapshot(snapshot, bridge, connected):
     result["connected"] = bool(connected)
     result["shell_status"] = bridge.status()
     node_id, key_hash = None, None
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
         cfg = load_config(getattr(bridge, "path", config_path()))
         if cfg["public_key"]:
             node_id, key_hash = cfg["node_id"], fingerprint(cfg["public_key"])

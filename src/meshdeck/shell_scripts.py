@@ -30,7 +30,9 @@ class ScriptError(ValueError):
 
 
 def default_directory() -> Path:
-    return Path.home() / ".local/share/meshdeck/scripts"
+    return Path(
+        os.environ.get("MESHDECK_SCRIPTS_DIR") or (Path.home() / ".local/share/meshdeck/scripts")
+    )
 
 
 def _name(value):

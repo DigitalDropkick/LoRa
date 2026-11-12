@@ -39,7 +39,7 @@ def parse_mqtt_service_envelope(
     try:
         if not se.ParseFromString(bytes(payload)):
             return None
-    except Exception:
+    except (ValueError, TypeError, RuntimeError):
         return None
     if not se.HasField("packet"):
         return None
@@ -52,7 +52,7 @@ def parse_mqtt_service_envelope(
                 break
     try:
         gw_id = node_id(raw_gw, broadcast=False) if raw_gw else None
-    except Exception:
+    except (MeshError, ValueError, TypeError):
         gw_id = None
     sender_num = int(getattr(pkt, "from", 0) or 0)
     if not gw_id or sender_num <= 0:
@@ -60,7 +60,7 @@ def parse_mqtt_service_envelope(
     try:
         sender = node_id(sender_num, broadcast=False)
         target = node_id(int(getattr(pkt, "to", 0xFFFFFFFF) or 0xFFFFFFFF))
-    except Exception:
+    except (MeshError, ValueError, TypeError):
         return None
     pkt_id = int(getattr(pkt, "id", 0) or 0)
     if pkt_id <= 0:
@@ -126,7 +126,7 @@ def parse_mqtt_service_envelope(
                         "evidence_label": "gateway-reported, unverified",
                     }
                 map_report = mr_dict
-        except Exception:
+        except (ValueError, TypeError, RuntimeError):
             map_report = None
 
     now = time.time() if observed_at is None else float(observed_at)
@@ -279,7 +279,7 @@ class Radio:
                     )
                 except queue.Full:
                     self._mqtt_dropped_count += 1
-                except Exception:
+                except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
                     pass
                 try:
                     to_radio = mesh_pb2.ToRadio()
@@ -287,7 +287,7 @@ class Radio:
                     to_radio.mqttClientProxyMessage.data = msg.payload
                     to_radio.mqttClientProxyMessage.retained = bool(msg.retain)
                     self.iface._sendToRadio(to_radio)
-                except Exception:
+                except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
                     pass
 
             client.on_connect = on_connect
@@ -298,7 +298,7 @@ class Radio:
             client.connect_async("127.0.0.1", 1883, 60)
             client.loop_start()
             self.mqtt_client = client
-        except Exception:
+        except (OSError, ValueError, RuntimeError, ImportError, MeshError):
             self.mqtt_client = None
 
     def _mqtt_envelope_worker(self):
@@ -312,7 +312,7 @@ class Radio:
                 if ev is not None:
                     ev["dropped_count"] = self._mqtt_dropped_count
                     self.emit(ev)
-            except Exception:
+            except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
                 pass
             finally:
                 self._mqtt_env_queue.task_done()
@@ -331,7 +331,7 @@ class Radio:
             ).encode("utf-8")
             retained = bool(getattr(proxymessage, "retained", False))
             self.mqtt_client.publish(topic, payload=payload, retain=retained)
-        except Exception:
+        except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
             pass
 
     def _receive(self, packet, interface):
@@ -475,7 +475,7 @@ class Radio:
 
             dest = node_id(args["to"], broadcast=False)
             num = int(dest[1:], 16)
-            pub_b64 = args.get("public_key") or "Zc6Rf59m3VkpG4J9DEvIQP1u/PYxGQDSdQRr/OkCZQg="
+            pub_b64 = args.get("public_key") or ""
             pub_bytes = base64.b64decode(pub_b64)
             # Ensure local radio on-chip NodeDB has the true public key for dest
             self.iface.localNode.ensureSessionKey()
@@ -486,8 +486,8 @@ class Radio:
             p_add = admin_pb2.AdminMessage()
             p_add.add_contact.node_num = num
             p_add.add_contact.user.id = dest
-            p_add.add_contact.user.long_name = "DDropkick Solar"
-            p_add.add_contact.user.short_name = "DDS1"
+            p_add.add_contact.user.long_name = str(args.get("name") or dest)
+            p_add.add_contact.user.short_name = str(args.get("short_name") or dest[-4:])
             p_add.add_contact.user.hw_model = mesh_pb2.HardwareModel.THINKNODE_M6
             p_add.add_contact.user.public_key = pub_bytes
             self.iface.localNode._sendAdmin(p_add)
@@ -1031,7 +1031,7 @@ class Radio:
             try:
                 self.mqtt_client.loop_stop()
                 self.mqtt_client.disconnect()
-            except Exception:
+            except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
                 pass
             self.mqtt_client = None
         for callback, topic in self.subscriptions:
