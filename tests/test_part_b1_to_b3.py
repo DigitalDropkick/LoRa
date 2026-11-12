@@ -186,4 +186,4 @@ def test_b3_do_next_card_actions_and_empty_state():
     assert len(res["lines"]) <= 6
     cats = {a["category"] for a in res["actions"]}
     assert {"frontier", "weak_backbone", "critical_node", "lopsided_path", "low_delivery"} <= cats
-    assert all("mesh " in a["command"] for a in res["actions"])
+    assert all("meshdeck " in a["command"] for a in res["actions"])

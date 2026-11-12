@@ -6,6 +6,7 @@ Pure calculations: no radio access, no database writes, no station constants.
 from __future__ import annotations
 
 import math
+import time
 from statistics import median
 
 from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, finite, transport
@@ -173,11 +174,38 @@ def session_comparisons(history):
     return result
 
 
+def recently_heard_count(
+    nodes: list[dict],
+    observations: dict | None = None,
+    window: float = 3600,
+    now: float | None = None,
+) -> int:
+    """Defect #2: Single canonical 'heard recently' count across terminal and web."""
+    now = time.time() if now is None else float(now)  # noqa: E501
+    observations = observations or {}
+    count = 0
+    for node in nodes or []:
+        if not isinstance(node, dict) or not node.get("id"):
+            continue
+        if "recent" in node and isinstance(node["recent"], bool):
+            if node["recent"]:
+                count += 1
+            continue
+        obs = observations.get(node["id"]) or {}
+        last = max(
+            (float(x) for x in (node.get("last_heard"), obs.get("observed_at")) if finite(x)),
+            default=0.0,
+        )
+        if last > 0 and 0 <= now - last <= float(window):
+            count += 1
+    return count
+
+
 def overview(nodes, history):
     successes = [r for r in history if r["state"] in SUCCESS]
     return {
         "known": len(nodes),
-        "recent": sum(n["recent"] for n in nodes),
+        "recent": recently_heard_count(nodes),
         "direct": sum(n["reception"] == "Direct indication" for n in nodes),
         "relayed": sum(n["reception"] == "Relayed indication" for n in nodes),
         "mqtt": sum(n["reception"] == "MQTT-reported" for n in nodes),
