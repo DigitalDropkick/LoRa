@@ -51,6 +51,203 @@ from meshdeck.terrain import (
 )
 
 
+def _enrich_state_display(result: dict, now: float) -> dict:
+    from meshdeck.ui_format import (
+        arrival_word,
+        configured_tz_name,
+        fmt_age,
+        fmt_count_of,
+        fmt_distance,
+        fmt_percent,
+        fmt_rssi,
+        fmt_snr,
+        fmt_time,
+        fmt_voltage,
+        node_display_name,
+        route_summary_word,
+        signal_word,
+        test_word,
+    )
+
+    tz_name = configured_tz_name()
+    result["timezone"] = tz_name
+    result["generated_at_display"] = fmt_time(now, now=now, tz_name=tz_name)
+    result["generated_at_detail_display"] = fmt_time(now, detail=True, now=now, tz_name=tz_name)
+    snap_at = result.get("snapshot_at")
+    result["snapshot_age_display"] = (
+        fmt_age(now - float(snap_at)) if isinstance(snap_at, (int, float)) else "—"
+    )
+    s = result.get("summary") or {}
+    s["known_of_total_display"] = fmt_count_of(s.get("recent"), s.get("known"))
+    s["responses_of_tests_display"] = fmt_count_of(s.get("responses"), s.get("tests"), "answered")
+    s["rf_verified_display"] = (
+        f"{s['rf_verified']} radio-only round trip{'' if s['rf_verified'] == 1 else 's'}"
+        if s.get("rf_verified")
+        else "none yet"
+    )
+    for n in result.get("nodes") or []:
+        is_loc = bool(n.get("local"))
+        n["display_name"] = node_display_name(n)
+        n["age_display"] = "online" if is_loc else fmt_age(n.get("age"))
+        n["last_heard_display"] = (
+            "now" if is_loc else fmt_time(n.get("last_heard"), now=now, tz_name=tz_name)
+        )
+        n["distance_display"] = "0 ft" if is_loc else fmt_distance(n.get("distance"))
+        n["snr_display"] = fmt_snr(n.get("snr"))
+        n["rssi_display"] = fmt_rssi(n.get("rssi"))
+        n["signal"] = signal_word(n.get("snr"))
+        arr = arrival_word(n.get("reception"), local=is_loc)
+        n["arrival"] = arr
+        n["reception_display"] = arr["word"]
+        tw = test_word(n.get("state"), local=is_loc)
+        n["test"] = tw
+        n["state_display"] = tw["word"]
+        m = n.get("metrics") or {}
+        n["voltage_display"] = fmt_voltage(m.get("voltage"))
+        n["channel_utilization_display"] = fmt_percent(m.get("channelUtilization"))
+        n["air_util_tx_display"] = fmt_percent(m.get("airUtilTx"))
+        if is_loc or m.get("batteryLevel") == 101:
+            n["power_display"] = "On external power"
+        elif isinstance(m.get("batteryLevel"), (int, float)) and 0 <= m["batteryLevel"] <= 100:
+            n["power_display"] = fmt_percent(m["batteryLevel"])
+        else:
+            n["power_display"] = "No telemetry yet"
+
+    for r in result.get("history") or []:
+        r["requested_display"] = fmt_time(r.get("requested"), now=now, tz_name=tz_name)
+        r["requested_detail_display"] = fmt_time(
+            r.get("requested"), detail=True, now=now, tz_name=tz_name
+        )
+        r["response_time_detail_display"] = fmt_time(
+            r.get("response_time"), detail=True, now=now, tz_name=tz_name
+        )
+        tw = test_word(r.get("state"))
+        r["test"] = tw
+        r["state_display"] = tw["word"]
+        r["route_summary_display"] = route_summary_word(
+            r.get("transport"), r.get("forward"), r.get("back")
+        )
+        r["response_snr_display"] = fmt_snr(r.get("response_snr"))
+        r["response_rssi_display"] = fmt_rssi(r.get("response_rssi"))
+
+    for c in result.get("comparisons") or []:
+        c["responses_of_settled_display"] = fmt_count_of(c.get("responses"), c.get("settled"))
+        c["response_pct_display"] = (
+            fmt_percent((c.get("response_fraction") or 0) * 100) if c.get("settled") else "—"
+        )
+        c["median_min_forward_snr_display"] = fmt_snr(c.get("median_min_forward_snr"))
+
+    for a in result.get("antenna_comparisons") or []:
+        a["started_at_display"] = fmt_time(a.get("started_at"), now=now, tz_name=tz_name)
+        a["responses_of_settled_display"] = fmt_count_of(a.get("responses"), a.get("settled"))
+        a["response_pct_display"] = (
+            fmt_percent((a.get("response_fraction") or 0) * 100) if a.get("settled") else "—"
+        )
+        a["median_forward_snr_display"] = fmt_snr(a.get("median_forward_snr_db"))
+        a["median_return_snr_display"] = fmt_snr(a.get("median_return_snr_db"))
+    return result
+
+
+def _enrich_analysis_display(value: dict, now: float, local_id: str | None = None) -> dict:
+    from meshdeck.ui_format import (
+        configured_tz_name,
+        fmt_age,
+        fmt_count_of,
+        fmt_percent,
+        fmt_time,
+        fmt_voltage,
+        test_word,
+    )
+
+    tz_name = configured_tz_name()
+    value["timezone"] = tz_name
+    value["generated_at_display"] = fmt_time(now, now=now, tz_name=tz_name)
+    for p in value.get("power") or []:
+        is_loc = bool(p.get("node") == local_id)
+        p["voltage_display"] = fmt_voltage(p.get("voltage")) if p.get("voltage") is not None else ""
+        p["percent_display"] = (
+            fmt_percent(p.get("reported_percent")) if p.get("reported_percent") is not None else ""
+        )
+        p["telemetry_age_display"] = (
+            fmt_age(p.get("telemetry_age")) if p.get("last_telemetry") else "No telemetry yet"
+        )
+        p["last_telemetry_display"] = fmt_time(
+            p.get("last_telemetry"), detail=True, now=now, tz_name=tz_name
+        )
+        p["measurement_at_display"] = fmt_time(
+            p.get("measurement_at"), detail=True, now=now, tz_name=tz_name
+        )
+        if is_loc or p.get("external_power"):
+            p["status_display"] = "On external power"
+            p["status_tone"] = "good"
+            p["status_symbol"] = "●"
+        elif (
+            not p.get("last_telemetry")
+            and p.get("voltage") is None
+            and p.get("reported_percent") is None
+        ):
+            p["status_display"] = "No telemetry yet"
+            p["status_tone"] = "dim"
+            p["status_symbol"] = "?"
+        else:
+            tw = test_word(p.get("status"))
+            p["status_display"] = tw["word"]
+            p["status_tone"] = tw["tone"]
+            p["status_symbol"] = tw["symbol"]
+
+    for h in value.get("critical_nodes") or []:
+        is_loc = bool(h.get("local") or h.get("node") == local_id)
+        h["last_observation_display"] = (
+            "now" if is_loc else fmt_time(h.get("last_observation"), now=now, tz_name=tz_name)
+        )
+        h["last_response_display"] = (
+            "" if is_loc else fmt_time(h.get("last_response"), now=now, tz_name=tz_name)
+        )
+        if is_loc:
+            h["state_display"] = "This station · online"
+            h["state_tone"] = "good"
+            h["state_symbol"] = "●"
+        else:
+            tw = test_word(h.get("state"))
+            h["state_display"] = tw["word"]
+            h["state_tone"] = tw["tone"]
+            h["state_symbol"] = tw["symbol"]
+
+    for h in value.get("health") or []:
+        is_loc = bool(h.get("local") or h.get("node") == local_id)
+        h["last_observation_display"] = (
+            "now" if is_loc else fmt_time(h.get("last_observation"), now=now, tz_name=tz_name)
+        )
+        h["last_response_display"] = (
+            "—" if is_loc else fmt_time(h.get("last_response"), now=now, tz_name=tz_name)
+        )
+        h["responses_of_settled_display"] = (
+            "—" if is_loc else fmt_count_of(h.get("responses"), h.get("settled"))
+        )
+        if is_loc:
+            h["state_display"] = "this station · online"
+            h["state_tone"] = "good"
+            h["power_status_display"] = "On external power"
+        else:
+            tw = test_word(h.get("state"))
+            h["state_display"] = tw["word"]
+            h["state_tone"] = tw["tone"]
+            pw = str(h.get("power_status") or "")
+            h["power_status_display"] = (
+                "normal"
+                if pw in {"OBSERVED-NORMAL", "healthy"}
+                else ("No telemetry yet" if pw in {"UNKNOWN", "unknown", ""} else pw.lower())
+            )
+
+    for st_item in value.get("stations") or []:
+        st_item["age_display"] = (
+            fmt_age(now - float(st_item["last_seen"]))
+            if isinstance(st_item.get("last_seen"), (int, float))
+            else "—"
+        )
+    return value
+
+
 class ReadOnlyHistory(
     DiagnosticsStore,
     ObservationStore,
@@ -237,6 +434,7 @@ class ObservatoryData:
                 history_limit=1000,
                 observation_limit=500,
             )
+            _enrich_state_display(result, now)
             self.cached[window_minutes] = result
             return result
 
@@ -286,6 +484,7 @@ class ObservatoryData:
                 power["samples"] = plot_samples(power["samples"])
             if len(self.analysis_cache) >= 4:
                 self.analysis_cache.clear()
+            _enrich_analysis_display(value, now, local_id=state.get("local_id"))
             self.analysis_cache[key] = value
             return value
 
@@ -309,6 +508,14 @@ class ObservatoryData:
             days=days,
             privacy=priv,
         )
+        from meshdeck.ui_format import arrival_word, fmt_distance, fmt_snr, fmt_time
+
+        now_t = state.get("generated_at")
+        for it in items:
+            it["last_seen_display"] = fmt_time(it.get("last_seen"), now=now_t)
+            it["distance_display"] = fmt_distance(it.get("distance_km"))
+            it["best_snr_display"] = fmt_snr(it.get("best_snr_db"))
+            it["arrival_display"] = arrival_word(it.get("best_arrival_class"))["word"]
         return {"scope": scope, "days": days, "privacy": priv, "testers": items}
 
     def next(self) -> dict:
@@ -363,6 +570,23 @@ class ObservatoryData:
             days=7.0,
             privacy="generalized",
         )
+        from meshdeck.ui_format import fmt_distance, fmt_time
+
+        now_t = state.get("generated_at")
+        cr = rep.get("confirmed_reach") or {}
+        if cr.get("overall_farthest"):
+            cr["overall_farthest"]["distance_display"] = fmt_distance(
+                cr["overall_farthest"].get("distance_km")
+            )
+        for s in cr.get("sectors") or []:
+            if s.get("farthest"):
+                s["farthest"]["distance_display"] = fmt_distance(s["farthest"].get("distance_km"))
+                s["farthest"]["last_response_display"] = fmt_time(
+                    s["farthest"].get("last_response"), now=now_t
+                )
+        for f in rep.get("frontier") or []:
+            f["distance_display"] = fmt_distance(f.get("distance_km"))
+            f["last_heard_display"] = fmt_time(f.get("last_heard"), now=now_t)
         return rep
 
     def survey(self, *, node=None, label=None, precise=False):

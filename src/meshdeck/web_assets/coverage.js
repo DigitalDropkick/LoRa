@@ -45,7 +45,7 @@
     const host=$('do-next-list');
     if(host){
      const acts=nextData.actions||[];
-     host.innerHTML=acts.length?`<ul>${acts.map(a=>`<li>${esc(a.summary)} — <code>${esc(a.command)}</code></li>`).join('')}</ul>`:`<p class="caption">${esc((nextData.lines||[])[0]||'No immediate actions recommended.')}</p>`;
+     host.innerHTML=acts.length?`<ul>${acts.map(a=>`<li><strong>${esc(a.symbol||'•')} ${esc(a.title||a.summary)}</strong> — ${esc(a.reason||'')} <code>${esc(a.command)}</code></li>`).join('')}</ul>`:`<p class="caption">${esc((nextData.lines||[])[0]||'Nothing needs you right now.')}</p>`;
     }
    }
    if(tRes.ok){
@@ -59,7 +59,7 @@
   const host=$('testers-section');
   const rows=testersData?.testers||[];
   if(host){
-   host.innerHTML=rows.length?`<div class="table-scroll"><table><thead><tr><th>Sender</th><th>Tests</th><th>Last seen</th><th>Best arrival class</th><th>Best SNR</th><th>Distance</th><th>Follow-up trace</th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${esc(r.name)}</strong> <small>${esc(r.sender)}</small></td><td>${r.test_count}</td><td>${esc(stamp(r.last_seen))}</td><td>${esc(r.best_arrival_class)}</td><td>${num(r.best_snr_db,' dB')}</td><td>${finite(r.distance_km)?r.distance_km+' km':'Unknown'}</td><td>${r.followup_responded?'Responded':'No response / not sent'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="caption">No responder tests recorded in this window.</p>';
+   host.innerHTML=rows.length?`<div class="table-scroll"><table><thead><tr><th>Sender</th><th>Tests</th><th>Last seen</th><th>Best arrival class</th><th>Best SNR</th><th>Distance</th><th>Follow-up trace</th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${esc(r.name)}</strong> <small>${esc(r.sender)}</small></td><td>${r.test_count}</td><td>${esc(r.last_seen_display||stamp(r.last_seen))}</td><td>${esc(r.arrival_display||r.best_arrival_class)}</td><td>${esc(r.best_snr_display||num(r.best_snr_db,' dB'))}</td><td>${esc(r.distance_display||(finite(r.distance_km)?r.distance_km+' km':'—'))}</td><td>${r.followup_responded?'answered':'no answer'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="caption">No responder tests recorded in this window.</p>';
   }
   if(!$('map-testers-layer')?.checked)return;
   for(const r of rows){
@@ -119,7 +119,7 @@
   html+=`<div class="table-scroll"><table><thead><tr><th>Sector</th><th>Farthest round-trip node</th><th>Distance</th><th>Hops (fwd / back)</th><th>Repeatability</th><th>Last response</th></tr></thead><tbody>${secs.map(s=>{const f=s.farthest;return `<tr><td><strong>${esc(s.sector)}</strong></td><td>${f?esc(f.name)+' ('+esc(f.node)+')':'—'}</td><td>${f?f.distance_km+' km':'—'}</td><td>${f?`${f.forward_hops||'?'} / ${f.return_hops||'?'}`:'—'}</td><td>${f?esc(f.repeatability):'—'}</td><td>${f?esc(stamp(f.last_response)):'—'}</td></tr>`;}).join('')}</tbody></table></div>`;
   html+=`<h4>Frontier nodes (heard over LoRa in 30d, position known, 0 responded tests): ${front.length}</h4>`;
   if(front.length){
-   html+=`<div class="table-scroll"><table><thead><tr><th>Node</th><th>Distance / bearing</th><th>Last heard</th><th>Hops when heard</th><th>Inbound relay</th><th>Tests attempted</th></tr></thead><tbody>${front.slice(0,20).map(f=>`<tr><td><strong>${esc(f.name)}</strong> <small>${esc(f.node)}</small></td><td>${f.distance_km} km · ${f.bearing_deg}° (${esc(f.sector)})</td><td>${esc(stamp(f.last_heard))}</td><td>${f.hops_when_heard??'unknown'}</td><td>${esc(f.resolved_inbound_relay||'unknown')}</td><td>${f.tests_attempted}</td></tr>`).join('')}</tbody></table></div>`;
+   html+=`<div class="table-scroll"><table><thead><tr><th>Node</th><th>Distance / bearing</th><th>Last heard</th><th>Hops when heard</th><th>Inbound relay</th><th>Tests attempted</th></tr></thead><tbody>${front.slice(0,20).map(f=>`<tr><td><strong>${esc(f.name)}</strong> <small>${esc(f.node)}${f.worth_testing?' · worth testing':''}</small></td><td>${esc(f.distance_display||(f.distance_km+' km'))} · ${esc(f.sector)}</td><td>${esc(f.last_heard_display||stamp(f.last_heard))}</td><td>${f.hops_when_heard??'unknown'}</td><td>${esc(f.resolved_inbound_relay||'unknown')}</td><td>${f.tests_attempted}</td></tr>`).join('')}</tbody></table></div>`;
   }
   if(lop.length){
    html+=`<h4>Lopsided paths (≥${reachData.policy_lopsided_threshold_db} dB policy threshold across ≥3 tests): ${lop.length}</h4><ul>${lop.map(l=>`<li><strong>${esc(nodeName(l.destination))}</strong>: fwd ${l.median_weakest_forward_snr_db} dB vs return ${l.median_weakest_return_snr_db} dB (Δ ${l.difference_db} dB, weak ${esc(l.weak_direction)} hop ${esc(l.weak_hop||'unknown')})</li>`).join('')}</ul>`;

@@ -13,3 +13,14 @@
 .map-workspace{padding:14px}.map-tools{gap:8px;flex-wrap:wrap}.map-tools button{min-height:42px}.map-tools button[aria-pressed="true"]{border-color:var(--amber);color:#ffcf69}.map-workspace .map-card{padding:0}.map-maximized{position:fixed;inset:12px;z-index:1100;overflow:auto;background:#0e1924;border:1px solid #4e6679;box-shadow:0 0 0 20px #070d16d9}.map-maximized #map{height:calc(100dvh - 310px);min-height:300px}.map-workspace #terrain-profile svg{width:100%;max-height:210px}.maplibregl-canvas{outline:none}.leaflet-control-scale-line{background:#0e1924d9;color:#e7edf4;border-color:#a0b3c5;text-shadow:none}.leaflet-control-attribution{max-width:80%;font-size:10px}.map-workspace .map-overlay{pointer-events:none}#map-catalog p{padding:8px 0;border-bottom:1px solid #243344}@media(max-width:650px){.map-workspace{padding:8px}.map-maximized{inset:3px}.map-tools button{font-size:12px;padding:8px}.map-maximized #map{height:50dvh}.leaflet-control-attribution{font-size:9px}}
 .map-maximized #map{height:calc(100dvh - 190px)}.map-maximized:has(#terrain-profile svg) #map{height:calc(100dvh - 400px)}.map-workspace:fullscreen{inset:0;border-radius:0}.map-workspace:fullscreen::backdrop{background:#070d16}@media(max-width:650px){.map-maximized #map{height:calc(100dvh - 290px)}.map-maximized:has(#terrain-profile svg) #map{height:45dvh}}
 .map-tools>label.inline-label{flex:0 1 250px;min-width:180px}.map-tools select{min-width:150px}
+
+/* Release 1 defect fixes */
+.dot.amber{background:#ffcf69}
+.dot.purple{background:#c29df2}
+.state.internet,.power-state.internet{background:#2d2040;color:#c29df2}
+.state.warn,.power-state.warn{background:#3a3022;color:var(--orange)}
+.state.dim,.power-state.dim{background:#25303d;color:#93a6b9}
+.table-card>.card-head{padding:18px 20px 0}
+.table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;background:linear-gradient(to right,var(--surface) 24px,transparent),linear-gradient(to left,var(--surface) 24px,transparent),radial-gradient(farthest-side at 0 50%,rgba(0,0,0,.55),transparent),radial-gradient(farthest-side at 100% 50%,rgba(0,0,0,.65),transparent);background-repeat:no-repeat;background-size:40px 100%,40px 100%,14px 100%,14px 100%;background-position:left center,right center,left center,right center;background-attachment:local,local,scroll,scroll}
+#signal-chart text{font-size:14px}
+.health-values span+span::before{content:' · '}

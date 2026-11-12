@@ -698,12 +698,12 @@ class MeshDeckApp(App):
         mode = "DEMO" if self.snap.get("demo") else self.session.spec.kind.upper()
         nodes = self.snap.get("nodes", [])
         now = time.time()
-        recent = sum(
-            1
-            for node in nodes
-            if isinstance(node.get("last_heard"), (int, float))
-            and 0 <= now - node["last_heard"] < 3600
+        from meshdeck.observatory import recently_heard_count
+
+        obs_map = (
+            self.store.diagnostic_observations(self.snap["scope"]) if self.snap.get("scope") else {}
         )
+        recent = recently_heard_count(nodes, obs_map, window=3600, now=now)
         own = next((node for node in nodes if node.get("local")), {})
         local = f"{own.get('short_name') or own.get('name') or ''} {self.snap.get('local_id', '')}"
         armed = "ARMED" if self.shell_state.get("execution_enabled") else "DISABLED"
