@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly MeshDeck Observation Inbox Import Timer (Disabled by default)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

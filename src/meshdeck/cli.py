@@ -87,8 +87,24 @@ def parser() -> argparse.ArgumentParser:
     links_p = sub.add_parser(
         "links", help="Read observed radio links and backbone graph without radio traffic"
     )
-    links_p.add_argument("--scope", required=True)
+    links_p.add_argument("--scope", help="Radio scope (defaults to local_node_id in station.toml)")
     links_p.add_argument("--days", type=float, default=7.0)
+    links_p.add_argument(
+        "--include-gateway-reports",
+        action="store_true",
+        help="Include gateway-reported, unverified MQTT links in link/backbone summaries",
+    )
+    gw_p = sub.add_parser(
+        "gateways",
+        help="Read MQTT gateway-reported, unverified link and header statistics without radio traffic",  # noqa: E501
+    )
+    gw_p.add_argument("--scope", help="Radio scope")
+    gw_p.add_argument("--days", type=float, default=7.0)
+    st_p = sub.add_parser(
+        "stations",
+        help="List primary and imported secondary listening posts with observation and link counts",
+    )
+    st_p.add_argument("--scope", help="Primary radio scope")
     path_p = sub.add_parser(
         "path", help="Read best observed traceroute paths to a node without radio traffic"
     )
@@ -465,8 +481,32 @@ def execute(args, store, output=emit) -> int:
         )
         return 0
     if command == "links":
-        store.backfill_links(args.scope)
-        out(store.links_report(args.scope, window_days=args.days))
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        store.backfill_links(scope)
+        out(
+            store.links_report(
+                scope,
+                window_days=args.days,
+                include_gateway_reports=bool(getattr(args, "include_gateway_reports", False)),
+            )
+        )
+        return 0
+    if command == "gateways":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        out(store.gateways_report(scope, window_days=args.days))
+        return 0
+    if command == "stations":
+        out(store.stations_summary(primary_scope=args.scope))
         return 0
     if command == "path":
         from meshdeck.links import best_paths

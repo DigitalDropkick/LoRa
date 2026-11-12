@@ -245,3 +245,6 @@
  map.on('moveend',()=>{if(state&&$('map-bound-filter').checked)renderNodes();});
  window.meshCoverage={render,includes,map};window.meshBasemap?.attach(map);render();
 })();
+
+// E1: Gateway-reported, unverified link layer label
+window.MESHDECK_GATEWAY_EVIDENCE_LABEL = 'gateway-reported, unverified';

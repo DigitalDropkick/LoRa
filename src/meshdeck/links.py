@@ -11,6 +11,8 @@ from meshdeck.diagnostics import SUCCESS, classify_rf_evidence, decode_direction
 
 RULE_VERSION = 1
 DEFAULT_WINDOW_DAYS = 7
+GATEWAY_SOURCE_KINDS = {"gateway-report", "gateway-report-relay"}
+GATEWAY_EVIDENCE_LABEL = "gateway-reported, unverified"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tester_reports (
@@ -45,6 +47,44 @@ CREATE TABLE IF NOT EXISTS mesh_links (
 );
 CREATE INDEX IF NOT EXISTS mesh_links_time ON mesh_links(scope, observed);
 CREATE INDEX IF NOT EXISTS mesh_links_pair ON mesh_links(scope, from_node, to_node);
+CREATE TABLE IF NOT EXISTS mqtt_gateway_dedup (
+    scope TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    packet_id INTEGER NOT NULL,
+    observed REAL NOT NULL,
+    PRIMARY KEY(scope, gateway_id, packet_id)
+);
+CREATE INDEX IF NOT EXISTS mqtt_gateway_dedup_time ON mqtt_gateway_dedup(scope, observed);
+
+CREATE TABLE IF NOT EXISTS mqtt_gateways (
+    scope TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    packet_count INTEGER NOT NULL DEFAULT 0,
+    direct_link_count INTEGER NOT NULL DEFAULT 0,
+    relay_link_count INTEGER NOT NULL DEFAULT 0,
+    dropped_count INTEGER NOT NULL DEFAULT 0,
+    populated_fields TEXT NOT NULL DEFAULT '[]',
+    map_report TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY(scope, gateway_id)
+);
+
+CREATE TABLE IF NOT EXISTS mqtt_gateway_link_buckets (
+    scope TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    from_node TEXT NOT NULL,
+    to_node TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    bucket INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    sample_count INTEGER NOT NULL DEFAULT 1,
+    snrs_json TEXT NOT NULL DEFAULT '[]',
+    median_snr REAL,
+    rssi REAL,
+    last_seen REAL NOT NULL,
+    PRIMARY KEY(scope, gateway_id, from_node, to_node, source_kind, bucket)
+);
 """
 
 
@@ -196,14 +236,61 @@ def extract_traceroute_links(request_row: dict, response_event: dict) -> list[di
     return links
 
 
-def link_summary(
+def source_counts(
     rows: list[dict], *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS
+) -> dict:
+    """E3: Count link rows and undirected node pairs by evidence source within the window."""
+    now = time.time() if now is None else float(now)
+    cutoff = now - float(window_days) * 86400.0
+    obs_by_source: Counter = Counter()
+    pairs_by_source: dict[str, set[tuple[str, str]]] = {}
+    for r in rows or []:
+        obs = r.get("observed")
+        if not finite(obs) or obs < cutoff:
+            continue
+        u, v = r.get("from_node"), r.get("to_node")
+        if not u or not v or u == v:
+            continue
+        pkey = (u, v) if u < v else (v, u)
+        sk = str(r.get("source_kind") or "unknown")
+        obs_by_source[sk] += 1
+        pairs_by_source.setdefault(sk, set()).add(pkey)
+        if str(r.get("scope") or "").startswith("station:"):
+            obs_by_source["second_station"] += 1
+            pairs_by_source.setdefault("second_station", set()).add(pkey)
+    keys = (
+        "traceroute",
+        "neighborinfo",
+        "direct",
+        "relay",
+        "second_station",
+        "gateway-report",
+        "gateway-report-relay",
+    )
+    return {
+        k: {
+            "observations": int(obs_by_source.get(k, 0)),
+            "pairs": len(pairs_by_source.get(k, set())),
+            "evidence_label": GATEWAY_EVIDENCE_LABEL if k in GATEWAY_SOURCE_KINDS else "measured",
+        }
+        for k in keys
+    }
+
+
+def link_summary(
+    rows: list[dict],
+    *,
+    now: float | None = None,
+    window_days: float = DEFAULT_WINDOW_DAYS,
+    include_gateway_reports: bool = False,
 ) -> list[dict]:
     """Summarize directed and undirected node pairs within the time window."""
     now = time.time() if now is None else now
     cutoff = now - window_days * 86400
     pairs = {}
     for r in rows or []:
+        if not include_gateway_reports and r.get("source_kind") in GATEWAY_SOURCE_KINDS:
+            continue
         obs = r.get("observed")
         if not finite(obs) or obs < cutoff:
             continue
@@ -262,6 +349,18 @@ def link_summary(
                 "sources": sorted(d["sources"]),
             }
 
+        srcs = sorted(info["sources"])
+        has_gw = any(s in GATEWAY_SOURCE_KINDS for s in srcs)
+        has_meas = any(s not in GATEWAY_SOURCE_KINDS for s in srcs)
+        ev_label = (
+            GATEWAY_EVIDENCE_LABEL
+            if (has_gw and not has_meas)
+            else (
+                "mixed (measured + gateway-reported, unverified)"
+                if (has_gw and has_meas)
+                else "measured"
+            )
+        )
         result.append(
             {
                 "node_a": na,
@@ -271,7 +370,9 @@ def link_summary(
                 "occasion_count": len(info["events"]),
                 "median_snr_db": round(median(all_snrs), 2) if all_snrs else None,
                 "last_seen": info["last_seen"],
-                "sources": sorted(info["sources"]),
+                "sources": srcs,
+                "evidence_label": ev_label,
+                "verified": bool(has_meas),
                 "a_to_b": _fmt_dir(ab),
                 "b_to_a": _fmt_dir(ba),
             }
@@ -286,11 +387,17 @@ def backbone(
     now: float | None = None,
     window_days: float = DEFAULT_WINDOW_DAYS,
     min_occasions: int = 3,
+    include_gateway_reports: bool = False,
 ) -> list[dict]:
     """Links seen on at least min_occasions separate occasions in the window."""
     return [
         item
-        for item in link_summary(rows, now=now, window_days=window_days)
+        for item in link_summary(
+            rows,
+            now=now,
+            window_days=window_days,
+            include_gateway_reports=include_gateway_reports,
+        )
         if item["occasion_count"] >= min_occasions
     ]
 
@@ -355,9 +462,16 @@ def critical_nodes(
     now: float | None = None,
     window_days: float = DEFAULT_WINDOW_DAYS,
     min_occasions: int = 3,
+    include_gateway_reports: bool = False,
 ) -> list[dict]:
     """Nodes whose removal disconnects other nodes from station_id in the backbone graph."""
-    bb = backbone(rows, now=now, window_days=window_days, min_occasions=min_occasions)
+    bb = backbone(
+        rows,
+        now=now,
+        window_days=window_days,
+        min_occasions=min_occasions,
+        include_gateway_reports=include_gateway_reports,
+    )
     adj = {}
     for edge in bb:
         a, b = edge["node_a"], edge["node_b"]
@@ -760,8 +874,290 @@ class LinkStore:
                 ).fetchall()
         return [dict(r) for r in rows]
 
-    def links_report(
+    def _upsert_gateway_bucket_link(
+        self,
+        scope: str,
+        gateway_id: str,
+        from_node: str,
+        to_node: str,
+        source_kind: str,
+        snr: float | None,
+        rssi: float | None,
+        observed: float,
+    ) -> bool:
+        bucket = int(float(observed) // 600)
+        ev_id = f"gw:{gateway_id}:{from_node}:{to_node}:{source_kind}:{bucket}"
+        snr_val = float(snr) if finite(snr) else None
+        rssi_val = float(rssi) if finite(rssi) else None
+        existing = self.db.execute(
+            "SELECT sample_count, snrs_json, rssi, last_seen FROM mqtt_gateway_link_buckets "
+            "WHERE scope=? AND gateway_id=? AND from_node=? AND to_node=? AND source_kind=? AND bucket=?",  # noqa: E501
+            (scope, gateway_id, from_node, to_node, source_kind, bucket),
+        ).fetchone()
+        if existing is None:
+            snrs = [snr_val] if snr_val is not None else []
+            med_snr = round(median(snrs), 2) if snrs else None
+            self.db.execute(
+                "INSERT INTO mqtt_gateway_link_buckets VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    scope,
+                    gateway_id,
+                    from_node,
+                    to_node,
+                    source_kind,
+                    bucket,
+                    ev_id,
+                    1,
+                    json.dumps(snrs),
+                    med_snr,
+                    rssi_val,
+                    float(observed),
+                ),
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO mesh_links VALUES (?,?,?,?,?,?,?,?)",
+                (scope, ev_id, from_node, to_node, source_kind, med_snr, rssi_val, float(observed)),
+            )
+            return True
+        snrs = json.loads(existing["snrs_json"] or "[]")
+        if snr_val is not None:
+            snrs.append(snr_val)
+        med_snr = round(median(snrs), 2) if snrs else None
+        new_cnt = int(existing["sample_count"]) + 1
+        new_last = max(float(existing["last_seen"]), float(observed))
+        new_rssi = rssi_val if rssi_val is not None else existing["rssi"]
+        self.db.execute(
+            "UPDATE mqtt_gateway_link_buckets SET sample_count=?, snrs_json=?, median_snr=?, rssi=?, last_seen=? "  # noqa: E501
+            "WHERE scope=? AND gateway_id=? AND from_node=? AND to_node=? AND source_kind=? AND bucket=?",  # noqa: E501
+            (
+                new_cnt,
+                json.dumps(snrs[-64:]),
+                med_snr,
+                new_rssi,
+                new_last,
+                scope,
+                gateway_id,
+                from_node,
+                to_node,
+                source_kind,
+                bucket,
+            ),
+        )
+        self.db.execute(
+            "UPDATE mesh_links SET snr=?, rssi=?, observed=? WHERE scope=? AND event_id=? AND from_node=? AND to_node=? AND source_kind=?",  # noqa: E501
+            (med_snr, new_rssi, new_last, scope, ev_id, from_node, to_node, source_kind),
+        )
+        return False
+
+    def record_mqtt_envelope(self, scope: str, event: dict) -> dict:
+        """E1: Record gateway-reported header evidence and rate-limited links (never message payloads)."""  # noqa: E501
+        gw_id = str(event.get("gateway_id") or "").strip()
+        sender = str(event.get("sender") or "").strip()
+        pkt_id = int(event.get("packet_id") or 0)
+        observed = float(event.get("observed_at") or time.time())
+        if not gw_id.startswith("!") or not sender.startswith("!") or pkt_id <= 0:
+            return {"recorded": False, "reason": "invalid_header"}
+        with self.lock, self.db:
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO mqtt_gateway_dedup VALUES (?,?,?,?)",
+                (scope, gw_id, pkt_id, observed),
+            )
+            if cur.rowcount == 0:
+                return {"recorded": False, "reason": "duplicate"}
+
+            gw_row = self.db.execute(
+                "SELECT * FROM mqtt_gateways WHERE scope=? AND gateway_id=?",
+                (scope, gw_id),
+            ).fetchone()
+            pop_in = set(event.get("populated_fields") or [])
+            mr_in = event.get("map_report") if isinstance(event.get("map_report"), dict) else None
+            dropped = int(event.get("dropped_count") or 0)
+            if gw_row is None:
+                self.db.execute(
+                    "INSERT INTO mqtt_gateways VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        scope,
+                        gw_id,
+                        observed,
+                        observed,
+                        1,
+                        0,
+                        0,
+                        dropped,
+                        json.dumps(sorted(pop_in)),
+                        json.dumps(mr_in or {}),
+                    ),
+                )
+            else:
+                prev_pop = set(json.loads(gw_row["populated_fields"] or "[]"))
+                prev_mr = json.loads(gw_row["map_report"] or "{}")
+                merged_mr = mr_in if mr_in else prev_mr
+                self.db.execute(
+                    "UPDATE mqtt_gateways SET last_seen=?, packet_count=packet_count+1, "
+                    "dropped_count=MAX(dropped_count, ?), populated_fields=?, map_report=? "
+                    "WHERE scope=? AND gateway_id=?",
+                    (
+                        max(float(gw_row["last_seen"]), observed),
+                        dropped,
+                        json.dumps(sorted(prev_pop | pop_in)),
+                        json.dumps(merged_mr),
+                        scope,
+                        gw_id,
+                    ),
+                )
+
+            via_mqtt = bool(event.get("via_mqtt"))
+            hop_start = event.get("hop_start")
+            hop_limit = event.get("hop_limit")
+            snr = event.get("rx_snr")
+            rssi = event.get("rx_rssi")
+            relay_byte = event.get("relay_node")
+            links_added = 0
+
+            if (
+                gw_id != sender
+                and not via_mqtt
+                and isinstance(hop_start, int)
+                and isinstance(hop_limit, int)
+                and 0 <= hop_limit <= hop_start <= 7
+                and hop_start > 0
+            ):
+                if hop_start == hop_limit:
+                    created = self._upsert_gateway_bucket_link(
+                        scope, gw_id, sender, gw_id, "gateway-report", snr, rssi, observed
+                    )
+                    if created:
+                        links_added += 1
+                        self.db.execute(
+                            "UPDATE mqtt_gateways SET direct_link_count=direct_link_count+1 WHERE scope=? AND gateway_id=?",  # noqa: E501
+                            (scope, gw_id),
+                        )
+                elif (
+                    hop_start - hop_limit == 1
+                    and isinstance(relay_byte, int)
+                    and 0 < relay_byte <= 0xFF
+                ):
+                    cutoff_7d = observed - 7 * 86400
+                    gw_direct_rows = self.db.execute(
+                        "SELECT DISTINCT from_node FROM mesh_links WHERE scope=? AND to_node=? "
+                        "AND source_kind IN ('gateway-report', 'direct') AND observed>=?",
+                        (scope, gw_id, cutoff_7d),
+                    ).fetchall()
+                    gw_direct_set = {r[0] for r in gw_direct_rows if r[0]}
+                    res = resolve_relay(relay_byte, gw_direct_set, gw_direct_set)
+                    relay_id = res.get("node")
+                    if (
+                        res.get("status") == "resolved"
+                        and relay_id
+                        and relay_id not in {sender, gw_id}
+                    ):
+                        c1 = self._upsert_gateway_bucket_link(
+                            scope,
+                            gw_id,
+                            sender,
+                            relay_id,
+                            "gateway-report-relay",
+                            None,
+                            None,
+                            observed,
+                        )
+                        c2 = self._upsert_gateway_bucket_link(
+                            scope,
+                            gw_id,
+                            relay_id,
+                            gw_id,
+                            "gateway-report-relay",
+                            snr,
+                            rssi,
+                            observed,
+                        )
+                        if c1 or c2:
+                            links_added += int(c1) + int(c2)
+                            self.db.execute(
+                                "UPDATE mqtt_gateways SET relay_link_count=relay_link_count+? WHERE scope=? AND gateway_id=?",  # noqa: E501
+                                (int(c1) + int(c2), scope, gw_id),
+                            )
+            return {
+                "recorded": True,
+                "gateway_id": gw_id,
+                "links_added": links_added,
+                "evidence_label": GATEWAY_EVIDENCE_LABEL,
+            }
+
+    def gateways_report(
         self, scope: str, *, now: float | None = None, window_days: float = DEFAULT_WINDOW_DAYS
+    ) -> dict:
+        """E1: Summarize MQTT gateways, populated fields, and gateway-reported links (unverified)."""  # noqa: E501
+        now = time.time() if now is None else float(now)
+        since = now - float(window_days) * 86400.0
+        with self.lock:
+            gw_rows = [
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT * FROM mqtt_gateways WHERE scope=? ORDER BY last_seen DESC",
+                    (scope,),
+                ).fetchall()
+            ]
+        all_rows = self.link_rows(scope, since=since)
+        measured_rows = [r for r in all_rows if r.get("source_kind") not in GATEWAY_SOURCE_KINDS]
+        gw_link_rows = [r for r in all_rows if r.get("source_kind") in GATEWAY_SOURCE_KINDS]
+        measured_pairs = {
+            (lk["node_a"], lk["node_b"])
+            for lk in link_summary(
+                measured_rows, now=now, window_days=window_days, include_gateway_reports=False
+            )
+        }
+        gw_links = link_summary(
+            gw_link_rows, now=now, window_days=window_days, include_gateway_reports=True
+        )
+        dup_count = 0
+        for lk in gw_links:
+            is_dup = (lk["node_a"], lk["node_b"]) in measured_pairs
+            lk["duplicates_measured"] = is_dup
+            lk["evidence_label"] = GATEWAY_EVIDENCE_LABEL
+            lk["verified"] = False
+            if is_dup:
+                dup_count += 1
+        union_fields: set[str] = set()
+        gateways = []
+        for g in gw_rows:
+            pfields = json.loads(g.get("populated_fields") or "[]")
+            union_fields.update(pfields)
+            gateways.append(
+                {
+                    "gateway_id": g["gateway_id"],
+                    "first_seen": g["first_seen"],
+                    "last_seen": g["last_seen"],
+                    "packet_count": g["packet_count"],
+                    "direct_link_count": g["direct_link_count"],
+                    "relay_link_count": g["relay_link_count"],
+                    "dropped_count": g["dropped_count"],
+                    "populated_fields": pfields,
+                    "map_report": json.loads(g.get("map_report") or "{}") or None,
+                    "evidence_label": GATEWAY_EVIDENCE_LABEL,
+                    "verified": False,
+                }
+            )
+        return {
+            "scope": scope,
+            "generated_at": now,
+            "window_days": window_days,
+            "evidence_label": GATEWAY_EVIDENCE_LABEL,
+            "gateway_count": len(gateways),
+            "populated_fields": sorted(union_fields),
+            "gateway_link_count": len(gw_links),
+            "duplicates_measured_count": dup_count,
+            "gateways": gateways,
+            "gateway_links": gw_links,
+        }
+
+    def links_report(
+        self,
+        scope: str,
+        *,
+        now: float | None = None,
+        window_days: float = DEFAULT_WINDOW_DAYS,
+        include_gateway_reports: bool = False,
     ) -> dict:
         now = time.time() if now is None else now
         since = now - window_days * 86400
@@ -772,14 +1168,35 @@ class LinkStore:
             else []
         )
         local_id = scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else scope
+        gw_rep = self.gateways_report(scope, now=now, window_days=window_days)
         return {
             "scope": scope,
             "generated_at": now,
             "window_days": window_days,
-            "links": link_summary(rows, now=now, window_days=window_days),
-            "backbone": backbone(rows, now=now, window_days=window_days),
-            "critical_nodes": critical_nodes(rows, local_id, now=now, window_days=window_days),
+            "include_gateway_reports": bool(include_gateway_reports),
+            "source_counts": source_counts(rows, now=now, window_days=window_days),
+            "links": link_summary(
+                rows,
+                now=now,
+                window_days=window_days,
+                include_gateway_reports=include_gateway_reports,
+            ),
+            "backbone": backbone(
+                rows,
+                now=now,
+                window_days=window_days,
+                include_gateway_reports=include_gateway_reports,
+            ),
+            "critical_nodes": critical_nodes(
+                rows,
+                local_id,
+                now=now,
+                window_days=window_days,
+                include_gateway_reports=include_gateway_reports,
+            ),
             "inbound_relays": inbound_relays(obs, now=now, window_days=window_days),
+            "gateway_links": gw_rep["gateway_links"],
+            "gateway_summary": gw_rep,
         }
 
 

@@ -1,0 +1,6 @@
+[Unit]
+Description=MeshDeck Second Listening Post Observation Export
+
+[Service]
+Type=oneshot
+ExecStart=%h/LoRa/scripts/sync-observations.sh

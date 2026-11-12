@@ -445,23 +445,50 @@ class ObservatoryData:
             ),
         )
 
-    def links(self, days=7, destination=None):
+    def links(self, days=7, destination=None, include_gateway_reports: bool = False):
         state = self.state()
         scope = state.get("scope")
         if not scope:
             return {
                 "scope": None,
+                "include_gateway_reports": bool(include_gateway_reports),
+                "source_counts": {},
                 "links": [],
                 "backbone": [],
                 "critical_nodes": [],
                 "inbound_relays": [],
+                "gateway_links": [],
             }
-        report = self.history.links_report(scope, window_days=days)
+        report = self.history.links_report(
+            scope,
+            window_days=days,
+            include_gateway_reports=include_gateway_reports,
+        )
         if destination:
             report["best_paths"] = best_paths(
                 state.get("history", []), destination, window_days=days
             )
         return report
+
+    def gateways(self, days=7):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {
+                "scope": None,
+                "evidence_label": "gateway-reported, unverified",
+                "gateway_count": 0,
+                "populated_fields": [],
+                "gateway_link_count": 0,
+                "duplicates_measured_count": 0,
+                "gateways": [],
+                "gateway_links": [],
+            }
+        return self.history.gateways_report(scope, window_days=days)
+
+    def stations(self):
+        state = self.state()
+        return self.history.stations_summary(primary_scope=state.get("scope"))
 
     def close(self):
         self.history.close()

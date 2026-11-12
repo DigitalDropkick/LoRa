@@ -102,9 +102,23 @@ def create_app(data, access, maps_dir: Path | None = None):
 
     @app.get("/api/links")
     def links(
-        days: int = Query(7, ge=1, le=90), destination: str | None = Query(None, max_length=32)
+        days: int = Query(7, ge=1, le=90),
+        destination: str | None = Query(None, max_length=32),
+        include_gateway_reports: bool = False,
     ):
-        return data.links(days, destination=destination)
+        return data.links(
+            days,
+            destination=destination,
+            include_gateway_reports=include_gateway_reports,
+        )
+
+    @app.get("/api/gateways")
+    def gateways_route(days: int = Query(7, ge=1, le=90)):
+        return data.gateways(days=days)
+
+    @app.get("/api/stations")
+    def stations_route():
+        return data.stations()
 
     @app.get("/api/reach")
     def reach():
