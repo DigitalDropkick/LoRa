@@ -113,6 +113,9 @@ class Store(
 
     def record(self, scope: str, event: dict) -> None:
         with self.lock, self.db:
+            if event.get("kind") == "mqtt_envelope":
+                self.record_mqtt_envelope(scope, event)
+                return
             self.record_diagnostic(scope, event)
             self.record_observation(scope, event)
             self.station_receipt(scope, event)

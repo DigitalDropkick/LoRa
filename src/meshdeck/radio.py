@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import queue
 import secrets
+import threading
 import time
 import uuid
 
@@ -21,6 +23,134 @@ from meshdeck.model import (
     validate_text,
 )
 from meshdeck.settings import as_dict, config_view, prepare_setting, settings_catalog
+
+MQTT_ENVELOPE_QUEUE_MAX = 256
+
+
+def parse_mqtt_service_envelope(
+    topic: str, payload: bytes, *, observed_at: float | None = None
+) -> dict | None:
+    """E1: Decode Meshtastic ServiceEnvelope header fields only; never decrypt or read message payloads."""  # noqa: E501
+    if not payload or not isinstance(payload, (bytes, bytearray)):
+        return None
+    from meshtastic.protobuf import mqtt_pb2
+
+    se = mqtt_pb2.ServiceEnvelope()
+    try:
+        if not se.ParseFromString(bytes(payload)):
+            return None
+    except Exception:
+        return None
+    if not se.HasField("packet"):
+        return None
+    pkt = se.packet
+    raw_gw = (se.gateway_id or "").strip()
+    if not raw_gw and isinstance(topic, str):
+        for part in reversed(topic.split("/")):
+            if part.startswith("!") and len(part) == 9:
+                raw_gw = part
+                break
+    try:
+        gw_id = node_id(raw_gw, broadcast=False) if raw_gw else None
+    except Exception:
+        gw_id = None
+    sender_num = int(getattr(pkt, "from", 0) or 0)
+    if not gw_id or sender_num <= 0:
+        return None
+    try:
+        sender = node_id(sender_num, broadcast=False)
+        target = node_id(int(getattr(pkt, "to", 0xFFFFFFFF) or 0xFFFFFFFF))
+    except Exception:
+        return None
+    pkt_id = int(getattr(pkt, "id", 0) or 0)
+    if pkt_id <= 0:
+        return None
+
+    populated = ["gateway_id", "sender", "packet_id"]
+    channel_id = str(se.channel_id or "").strip()[:32]
+    if channel_id:
+        populated.append("channel_id")
+    hop_start = int(getattr(pkt, "hop_start", 0) or 0)
+    hop_limit = int(getattr(pkt, "hop_limit", 0) or 0)
+    if hop_start > 0:
+        populated.append("hop_start")
+    if hop_limit > 0 or hop_start > 0:
+        populated.append("hop_limit")
+    rx_rssi_raw = int(getattr(pkt, "rx_rssi", 0) or 0)
+    rx_snr_raw = float(getattr(pkt, "rx_snr", 0.0) or 0.0)
+    rx_rssi = rx_rssi_raw if rx_rssi_raw != 0 else None
+    rx_snr = rx_snr_raw if (rx_snr_raw != 0.0 or rx_rssi is not None) else None
+    if rx_snr is not None:
+        populated.append("rx_snr")
+    if rx_rssi is not None:
+        populated.append("rx_rssi")
+    rx_time_raw = int(getattr(pkt, "rx_time", 0) or 0)
+    rx_time = rx_time_raw if rx_time_raw > 0 else None
+    if rx_time is not None:
+        populated.append("rx_time")
+    relay_raw = int(getattr(pkt, "relay_node", 0) or 0)
+    relay_node = relay_raw if 0 < relay_raw <= 0xFF else None
+    if relay_node is not None:
+        populated.append("relay_node")
+    via_mqtt = bool(getattr(pkt, "via_mqtt", False))
+    if via_mqtt:
+        populated.append("via_mqtt")
+
+    map_report = None
+    if pkt.HasField("decoded") and int(pkt.decoded.portnum) == int(
+        portnums_pb2.PortNum.MAP_REPORT_APP
+    ):
+        try:
+            mr = mqtt_pb2.MapReport()
+            if mr.ParseFromString(bytes(pkt.decoded.payload)):
+                populated.append("map_report")
+                mr_dict = {
+                    "role": int(mr.role),
+                    "hw_model": int(mr.hw_model),
+                    "firmware_version": str(mr.firmware_version or "")[:32],
+                    "region": int(mr.region),
+                    "modem_preset": int(mr.modem_preset),
+                    "num_online_local_nodes": int(mr.num_online_local_nodes),
+                    "source": "self-reported via MQTT",
+                    "evidence_label": "gateway-reported, unverified",
+                }
+                if mr.latitude_i != 0 or mr.longitude_i != 0:
+                    mr_dict["position"] = {
+                        "latitude": round(float(mr.latitude_i) / 1e7, 7),
+                        "longitude": round(float(mr.longitude_i) / 1e7, 7),
+                        "altitude": int(mr.altitude) if mr.altitude else None,
+                        "precision_bits": int(mr.position_precision)
+                        if mr.position_precision
+                        else None,
+                        "source": "self-reported via MQTT",
+                        "evidence_label": "gateway-reported, unverified",
+                    }
+                map_report = mr_dict
+        except Exception:
+            map_report = None
+
+    now = time.time() if observed_at is None else float(observed_at)
+    return {
+        "kind": "mqtt_envelope",
+        "event_id": uuid.uuid4().hex,
+        "observed_at": now,
+        "topic": str(topic or "")[:128],
+        "gateway_id": gw_id,
+        "channel_id": channel_id,
+        "sender": sender,
+        "target": target,
+        "packet_id": pkt_id,
+        "hop_start": hop_start if hop_start > 0 else None,
+        "hop_limit": hop_limit if (hop_limit > 0 or hop_start > 0) else None,
+        "rx_snr": rx_snr,
+        "rx_rssi": rx_rssi,
+        "rx_time": rx_time,
+        "relay_node": relay_node,
+        "via_mqtt": via_mqtt,
+        "populated_fields": sorted(set(populated)),
+        "map_report": map_report,
+        "evidence_label": "gateway-reported, unverified",
+    }
 
 
 def packet_event(packet: dict) -> dict:
@@ -82,6 +212,9 @@ class Radio:
         self.spec = spec
         self.connected = False
         self.mqtt_client = None
+        self._mqtt_env_queue: queue.Queue = queue.Queue(maxsize=MQTT_ENVELOPE_QUEUE_MAX)
+        self._mqtt_dropped_count = 0
+        self._mqtt_worker_stop = threading.Event()
         self.subscriptions = [
             (self._receive, "meshtastic.receive"),
             (self._lost, "meshtastic.connection.lost"),
@@ -110,6 +243,12 @@ class Radio:
             self._start_mqtt_proxy()
 
     def _start_mqtt_proxy(self):
+        if not hasattr(self, "_mqtt_env_queue"):
+            self._mqtt_env_queue = queue.Queue(maxsize=MQTT_ENVELOPE_QUEUE_MAX)
+        if not hasattr(self, "_mqtt_dropped_count"):
+            self._mqtt_dropped_count = 0
+        if not hasattr(self, "_mqtt_worker_stop"):
+            self._mqtt_worker_stop = threading.Event()
         try:
             import paho.mqtt.client as mqtt
 
@@ -131,6 +270,18 @@ class Radio:
                 if not self.iface or not self.connected:
                     return
                 try:
+                    self._mqtt_env_queue.put_nowait(
+                        (
+                            str(getattr(msg, "topic", "") or ""),
+                            bytes(getattr(msg, "payload", b"") or b""),
+                            time.time(),
+                        )
+                    )
+                except queue.Full:
+                    self._mqtt_dropped_count += 1
+                except Exception:
+                    pass
+                try:
                     to_radio = mesh_pb2.ToRadio()
                     to_radio.mqttClientProxyMessage.topic = msg.topic
                     to_radio.mqttClientProxyMessage.data = msg.payload
@@ -141,11 +292,30 @@ class Radio:
 
             client.on_connect = on_connect
             client.on_message = on_message
+            threading.Thread(
+                target=self._mqtt_envelope_worker, daemon=True, name="mqtt-envelope-worker"
+            ).start()
             client.connect_async("127.0.0.1", 1883, 60)
             client.loop_start()
             self.mqtt_client = client
         except Exception:
             self.mqtt_client = None
+
+    def _mqtt_envelope_worker(self):
+        while not self._mqtt_worker_stop.is_set():
+            try:
+                topic, payload, obs_t = self._mqtt_env_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                ev = parse_mqtt_service_envelope(topic, payload, observed_at=obs_t)
+                if ev is not None:
+                    ev["dropped_count"] = self._mqtt_dropped_count
+                    self.emit(ev)
+            except Exception:
+                pass
+            finally:
+                self._mqtt_env_queue.task_done()
 
     def _mqtt_from_radio(self, proxymessage, interface=None):
         if self.iface is not None and interface is not None and interface is not self.iface:

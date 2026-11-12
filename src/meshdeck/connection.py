@@ -376,6 +376,7 @@ class Session:
             "position",
             "user",
             "neighborinfo",
+            "mqtt_envelope",
         }:
             event.setdefault("event_id", uuid.uuid4().hex)
             event.setdefault("observed_at", time.time())
