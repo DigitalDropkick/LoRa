@@ -54,7 +54,16 @@ def parser() -> argparse.ArgumentParser:
     check_script = actions.add_parser("check", help="Validate scripts without executing them")
     check_script.add_argument("name", nargs="?")
     sub.add_parser("info", help="Read connected radio identity and firmware")
-    nodes = sub.add_parser("nodes", help="Read node list, signal and device metrics")
+    nodes = sub.add_parser(
+        "nodes",
+        help="Read node list, signal and device metrics, or manage private local node notes",
+    )
+    nodes.add_argument(
+        "node_action", nargs="?", choices=["note", "notes"], help="Optional local note action"
+    )
+    nodes.add_argument("target_node", nargs="?", help="Target node ID (!hex) for note")
+    nodes.add_argument("note_text", nargs="?", default="", help="Local operator note text")
+    nodes.add_argument("--scope", help="Radio scope for local notes")
     nodes.add_argument("--search", default="")
     channels = sub.add_parser("channels", help="Inspect channels; keys are never displayed")
     cs = channels.add_subparsers(dest="action")
@@ -283,6 +292,65 @@ def parser() -> argparse.ArgumentParser:
     ss_cmd.add_argument("--cancel", action="store_true", help="Cancel running daemon site search")
     ss_cmd.add_argument("--status", action="store_true", help="Check daemon site search status")
     ss_cmd.add_argument("--scope", help="Radio scope")
+    ss_cmd.add_argument(
+        "--save",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Save top N (1..10) candidates into sites table as idea",
+    )
+    sites_p = sub.add_parser(
+        "sites", help="Manage candidate repeater sites and run what-if simulations"
+    )
+    sites_sub = sites_p.add_subparsers(dest="site_action", required=True)
+    s_add = sites_sub.add_parser("add", help="Add or update a candidate repeater site")
+    s_add.add_argument("name")
+    s_add.add_argument("latitude", type=float)
+    s_add.add_argument("longitude", type=float)
+    s_add.add_argument("--height", type=float, default=10.0)
+    s_add.add_argument("--status", default="idea")
+    s_add.add_argument("--notes", default="")
+    s_add.add_argument("--scope", help="Radio scope")
+    s_list = sites_sub.add_parser("list", help="List saved candidate repeater sites")
+    s_list.add_argument("--status", default=None)
+    s_list.add_argument("--scope", help="Radio scope")
+    s_note = sites_sub.add_parser("note", help="Append or replace notes on a saved site")
+    s_note.add_argument("name")
+    s_note.add_argument("notes")
+    s_note.add_argument("--replace", action="store_true")
+    s_note.add_argument("--scope", help="Radio scope")
+    s_stat = sites_sub.add_parser("status", help="Update status of a saved site")
+    s_stat.add_argument("name")
+    s_stat.add_argument("status")
+    s_stat.add_argument("--scope", help="Radio scope")
+    s_rem = sites_sub.add_parser("remove", help="Remove a saved candidate site")
+    s_rem.add_argument("name")
+    s_rem.add_argument("--scope", help="Radio scope")
+    s_wi = sites_sub.add_parser("what-if", help="Simulate single or multi-site repeater build-out")
+    s_wi.add_argument("names", nargs="+", help="One or more saved site names")
+    s_wi.add_argument("--terrain-dir", type=Path, help="Terrain .hgt directory")
+    s_wi.add_argument("--scope", help="Radio scope")
+    gaps_p = sub.add_parser(
+        "gaps", help="Find coverage gaps from drive-test surveys and suggest repeater locations"
+    )
+    gaps_p.add_argument(
+        "--suggest", action="store_true", help="Search terrain around gaps for repeater suggestions"
+    )
+    gaps_p.add_argument(
+        "--save", action="store_true", help="Save top suggested gap-filler sites into sites table"
+    )
+    gaps_p.add_argument("--height", type=float, default=10.0, help="Candidate antenna height (m)")
+    gaps_p.add_argument(
+        "--step", type=float, default=500.0, help="Grid step in meters (default: 500)"
+    )
+    gaps_p.add_argument("--precise", action="store_true", help="Include exact coordinates")
+    gaps_p.add_argument("--terrain-dir", type=Path, help="Terrain .hgt directory")
+    gaps_p.add_argument("--scope", help="Radio scope")
+    cen_p = sub.add_parser(
+        "census", help="30-day mesh census by role, firmware, hardware, and evidence source"
+    )
+    cen_p.add_argument("--days", type=float, default=30.0, help="Window in days (default: 30)")
+    cen_p.add_argument("--scope", help="Radio scope")
 
     exp_obs = sub.add_parser(
         "export-observations",
@@ -600,7 +668,83 @@ def execute(args, store, output=emit) -> int:
             heights=heights,
             link_version=link_ver,
         )
+        if getattr(args, "save", 0) and int(args.save) > 0:
+            res["saved_sites"] = store.save_search_candidates(scope, res, int(args.save))
         out(res)
+        return 0
+    if command == "sites":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = getattr(args, "scope", None) or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        act = args.site_action
+        if act == "add":
+            out(
+                store.save_site(
+                    scope,
+                    args.name,
+                    args.latitude,
+                    args.longitude,
+                    height_m=args.height,
+                    status=args.status,
+                    notes=args.notes,
+                )
+            )
+        elif act == "list":
+            out(store.list_sites(scope, status=args.status))
+        elif act == "note":
+            out(store.update_site_note(scope, args.name, args.notes, replace=args.replace))
+        elif act == "status":
+            out(store.update_site_status(scope, args.name, args.status))
+        elif act == "remove":
+            out(store.remove_site(scope, args.name))
+        elif act == "what-if":
+            out(store.what_if_sites(scope, args.names, terrain_dir=args.terrain_dir))
+        return 0
+    if command == "gaps":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        priv = "precise" if args.precise else "generalized"
+        out(
+            store.gaps_report(
+                scope,
+                suggest=args.suggest,
+                save_suggestions=args.save,
+                height_m=args.height,
+                step_m=args.step,
+                privacy=priv,
+                terrain_dir=args.terrain_dir,
+            )
+        )
+        return 0
+    if command == "census":
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = args.scope or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        out(store.census_report(scope, window_days=args.days))
+        return 0
+    if command == "nodes" and getattr(args, "node_action", None) in {"note", "notes"}:
+        from meshdeck.station_config import local_station_id
+
+        loc = local_station_id()
+        scope = getattr(args, "scope", None) or (f"radio:{loc}" if loc else None)
+        if not scope:
+            raise MeshError("Supply --scope or configure local_node_id in station.toml.")
+        if args.node_action == "note":
+            if not args.target_node:
+                raise MeshError("Usage: mesh nodes note NODE TEXT")
+            out(store.set_node_note(scope, args.target_node, args.note_text or ""))
+        else:
+            out(store.node_notes(scope))
         return 0
     if command == "send-when-heard":
         from meshdeck.station_config import local_station_id

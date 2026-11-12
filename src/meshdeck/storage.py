@@ -23,6 +23,8 @@ from meshdeck.monitoring_storage import SCHEMA as MONITOR_SCHEMA
 from meshdeck.monitoring_storage import MonitoringStore
 from meshdeck.observations import SCHEMA as OBSERVATION_SCHEMA
 from meshdeck.observations import ObservationStore
+from meshdeck.planning import SCHEMA as PLANNING_SCHEMA
+from meshdeck.planning import PlanningStore
 from meshdeck.survey import SCHEMA as SURVEY_SCHEMA
 from meshdeck.survey import SurveyStore
 from meshdeck.telemetry_collection import SCHEMA as COLLECTION_SCHEMA
@@ -53,6 +55,7 @@ class Store(
     DeliveryStore,
     SurveyStore,
     DigestStore,
+    PlanningStore,
 ):
     def __init__(self, root: Path | None = None):
         self.root = data_dir(root)
@@ -97,6 +100,7 @@ class Store(
         self.db.executescript(DELIVERY_SCHEMA)
         self.db.executescript(SURVEY_SCHEMA)
         self.db.executescript(DIGEST_SCHEMA)
+        self.db.executescript(PLANNING_SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(tester_reports)").fetchall()}
         if "roundtrip_outcome" not in cols:
             self.db.execute("ALTER TABLE tester_reports ADD COLUMN roundtrip_outcome TEXT")
