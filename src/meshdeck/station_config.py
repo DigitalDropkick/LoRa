@@ -11,6 +11,9 @@ from meshdeck.model import MeshError
 
 
 def station_config_path(config_dir: Path | None = None) -> Path:
+    env_p = os.environ.get("MESHDECK_STATION_CONFIG")
+    if config_dir is None and env_p:
+        return Path(env_p)
     base = Path(config_dir) if config_dir else (Path.home() / ".config/meshdeck")
     return base / "station.toml"
 
@@ -113,3 +116,19 @@ def auto_transmitter_config(config: dict | None = None, path: Path | None = None
         "auto_probe_daily_cap": _cap("auto_probe_daily_cap", 24),
         "auto_nodeinfo_daily_cap": _cap("auto_nodeinfo_daily_cap", 12),
     }
+
+
+def own_fleet_ids(config: dict | None = None, path: Path | None = None) -> set[str]:
+    """Return all configured own/fleet node IDs from station.toml."""
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    st = cfg.get("station") if isinstance(cfg.get("station"), dict) else {}
+    merged = {**cfg, **st}
+    ids: set[str] = set()
+    for key in ("local_node_id", "hub_node_id", "pinned_node_id", "mobile_node_id"):
+        val = merged.get(key)
+        if isinstance(val, str) and val.startswith("!"):
+            ids.add(val)
+    for item in merged.get("own_node_ids") or []:
+        if isinstance(item, str) and item.startswith("!"):
+            ids.add(item)
+    return ids

@@ -8,7 +8,7 @@ from meshdeck.delivery import delivery_summary
 from meshdeck.diagnostics import finite
 from meshdeck.links import backbone, critical_nodes
 from meshdeck.reach import frontier_list, lopsided_paths
-from meshdeck.station_config import local_station_id
+from meshdeck.station_config import local_station_id, own_fleet_ids
 
 MAX_ACTIONS = 6
 EMPTY_MESSAGE = (
@@ -171,6 +171,44 @@ def next_actions(
                     {
                         "category": "low_delivery",
                         "target": target_id,
+                        "summary": summary,
+                        "command": cmd,
+                        "line": f"{summary} — run: {cmd}",
+                    }
+                )
+
+    # 6. E3: Any fleet node from station.toml that has sent no neighbor report in 24 hours
+    if len(actions) < MAX_ACTIONS and (observations or link_rows):
+        fleet_ids = sorted(own_fleet_ids())
+        nb_recent = set()
+        cutoff_24h = now - 86400.0
+        for r in observations or []:
+            if (
+                r.get("kind") == "neighborinfo"
+                and finite(r.get("observed"))
+                and float(r["observed"]) >= cutoff_24h
+                and r.get("node")
+            ):
+                nb_recent.add(r["node"])
+        for lk in link_rows or []:
+            if (
+                lk.get("source_kind") == "neighborinfo"
+                and finite(lk.get("observed"))
+                and float(lk["observed"]) >= cutoff_24h
+                and lk.get("to_node")
+            ):
+                nb_recent.add(lk["to_node"])
+        for fid in fleet_ids:
+            if len(actions) >= MAX_ACTIONS:
+                break
+            if fid in node_map and fid not in nb_recent:
+                lbl = _node_label(fid, node_map)
+                cmd = f"mesh links --scope {eff_scope}"
+                summary = f"Neighbor Info appears off on {lbl} (no neighbor report in 24h; see docs/neighbor-info.md)"  # noqa: E501
+                actions.append(
+                    {
+                        "category": "neighbor_info",
+                        "target": fid,
                         "summary": summary,
                         "command": cmd,
                         "line": f"{summary} — run: {cmd}",
