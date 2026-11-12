@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import queue
 import socket
 import subprocess
 import threading
@@ -107,6 +108,13 @@ class RadioDaemon:
         self._last_nodeinfo_req = 0.0
         self._nodeinfo_cooldowns: dict[str, float] = {}
         self._opp_probe_lock = threading.Lock()
+        self._fleet_cache_mtime: int | None = -1
+        self._fleet_cache_ids: set[str] = set()
+        self._swh_queue: queue.Queue[dict] = queue.Queue(maxsize=256)
+        self._swh_worker_thread = threading.Thread(
+            target=self._swh_worker_loop, daemon=True, name="daemon-swh-worker"
+        )
+        self._swh_worker_thread.start()
         self.shell_bridge = create_bridge(
             self._send_shell_reply,
             on_event=self.fanout.broadcast,
@@ -120,16 +128,27 @@ class RadioDaemon:
         return hub_node_id()
 
     def _own_fleet_ids(self, local_id: str | None) -> set[str]:
-        from meshdeck.station_config import load_station_config
+        from meshdeck.station_config import load_station_config, station_config_path
 
-        cfg = load_station_config()
-        st = cfg.get("station") if isinstance(cfg.get("station"), dict) else {}
-        ids = {local_id} if local_id else set()
-        for k in ("local_node_id", "hub_node_id", "mobile_node_id"):
-            v = st.get(k)
-            if isinstance(v, str) and v.startswith("!"):
-                ids.add(v)
-        return ids
+        st_path = station_config_path()
+        try:
+            mtime = st_path.stat().st_mtime_ns if st_path.exists() else None
+        except OSError:
+            mtime = None
+        if mtime != getattr(self, "_fleet_cache_mtime", -1):
+            cfg = load_station_config(st_path)
+            st = cfg.get("station") if isinstance(cfg.get("station"), dict) else {}
+            cached = set()
+            for k in ("local_node_id", "hub_node_id", "mobile_node_id", "pinned_node_id"):
+                v = st.get(k)
+                if isinstance(v, str) and v.startswith("!"):
+                    cached.add(v)
+            self._fleet_cache_ids = cached
+            self._fleet_cache_mtime = mtime
+        base = set(getattr(self, "_fleet_cache_ids", set()))
+        if local_id:
+            base.add(local_id)
+        return base
 
     def _send_shell_reply(self, text, to, key, reply_id):
         return self.session.call("shell_send", text=text, to=to, key=key, reply_id=reply_id)
@@ -219,17 +238,32 @@ class RadioDaemon:
                 name="daemon-tester-roundtrip",
             ).start()
         if event.get("direction") != "out" and isinstance(event.get("sender"), str):
-            threading.Thread(
-                target=self._maybe_dispatch_when_heard,
-                args=(event,),
-                daemon=True,
-                name="daemon-send-when-heard",
-            ).start()
+            snap = self.session.snapshot or {}
+            local_id = snap.get("local_id")
+            scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+            if (
+                event["sender"] != local_id
+                and hasattr(self.store, "has_queued_target")
+                and self.store.has_queued_target(scope, event["sender"])
+            ):
+                with contextlib.suppress(queue.Full):
+                    self._swh_queue.put_nowait(event)
         self._maybe_opportunistic_probe(event)
         self._broadcast(event)
 
-    def _maybe_dispatch_when_heard(self, event: dict):
-        """C1: Send queued outbound_queue messages within 5s when target is heard over LoRa."""
+    def _swh_worker_loop(self):
+        while not self.shell_stop.is_set():
+            try:
+                ev = self._swh_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                self._maybe_dispatch_when_heard(ev, delay=0.1)
+            finally:
+                self._swh_queue.task_done()
+
+    def _maybe_dispatch_when_heard(self, event: dict, *, delay: float = 0.0):
+        """D2 & D3: Claim due queued message before sending; hold only when sweep is running or channel is busy."""  # noqa: E501
         try:
             from meshdeck.diagnostics import classify_rf_evidence, finite
             from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
@@ -242,19 +276,24 @@ class RadioDaemon:
             if sender == local_id:
                 return
             scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+            if not self.store.has_queued_target(scope, sender):
+                return
             rf = classify_rf_evidence(event)
             is_lora_rf = bool(rf["rf_reception"] and not rf["mqtt_assisted"])
 
-            # Wait 0.5s (well within the 5s window) so any immediate ACK/routing settles
-            time.sleep(0.5)
-            now = time.time()
-            due = self.store.due_queue_items_for_sender(
-                scope, sender, is_lora_rf=is_lora_rf, now=now
+            if delay > 0:
+                time.sleep(delay)
+
+            # D3: Hold ONLY while a sweep is running (never when paused)
+            sw_state = (
+                self.sweeps.command("status").get("state")
+                if hasattr(self, "sweeps") and self.sweeps
+                else "idle"
             )
-            if not due:
+            if sw_state == "running":
+                self.store.record_queue_hold_reason(scope, sender, "waiting: sweep running")
                 return
-            if self.sweeps.command("status").get("state") in {"running", "paused"}:
-                return
+
             nodes = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
             base_node = nodes.get(local_id, {})
             local_metrics = base_node.get("metrics") or {}
@@ -263,101 +302,144 @@ class RadioDaemon:
             if (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (
                 finite(tx_util) and tx_util >= TX_HOLD
             ):
+                self.store.record_queue_hold_reason(scope, sender, "waiting: channel busy")
                 return
 
-            item = due[0]
-            with self.session_lock:
-                sent_ev = self.session.call(
-                    "send",
-                    text=item["text"],
-                    to=item["target"],
-                    channel=int(item.get("channel") or 0),
+            now = float(event.get("observed_at") or time.time())
+            # D2: Atomic claim BEFORE sending
+            claimed = self.store.claim_due_queue_item(scope, sender, is_lora_rf=is_lora_rf, now=now)
+            if not claimed:
+                return
+
+            try:
+                with self.session_lock:
+                    sent_ev = self.session.call(
+                        "send",
+                        text=claimed["text"],
+                        to=claimed["target"],
+                        channel=int(claimed.get("channel") or 0),
+                    )
+                pkt_id = sent_ev.get("packet_id") if isinstance(sent_ev, dict) else None
+                if isinstance(pkt_id, int):
+                    self._own_sent_packet_ids.add(pkt_id)
+                self.store.bind_claimed_queue_packet(
+                    scope,
+                    claimed["ident"],
+                    claimed["last_probe_ident"],
+                    pkt_id,
+                    now=time.time(),
                 )
-            pkt_id = sent_ev.get("packet_id") if isinstance(sent_ev, dict) else None
-            if isinstance(pkt_id, int):
-                self._own_sent_packet_ids.add(pkt_id)
-            self.store.record_queue_attempt(scope, item["ident"], pkt_id, now=time.time())
+            except Exception as send_exc:
+                # D2 rule: if send raises, record failure against that attempt; do NOT un-claim
+                self.store.record_claimed_queue_failure(
+                    scope,
+                    claimed["ident"],
+                    claimed["last_probe_ident"],
+                    str(send_exc) or type(send_exc).__name__,
+                    now=time.time(),
+                )
         except Exception as exc:
             logger.warning("Send-when-heard dispatch error (%s)", type(exc).__name__)
 
-    def _maybe_opportunistic_probe(self, event: dict):
-        try:
-            if event.get("direction") == "out" or event.get("transport") != "TRANSPORT_LORA":
-                return
-            sender = event.get("sender")
-            if not isinstance(sender, str) or not sender.startswith("!"):
-                return
-            snap = self.session.snapshot or {}
-            local_id = snap.get("local_id")
-            if sender in self._own_fleet_ids(local_id):
-                return
-            if not isinstance(event.get("hop_start"), int):
-                return
-            now = time.time()
+    def _maybe_opportunistic_probe(self, event: dict, *, config: dict | None = None):
+        """D1: Disabled by default behind station.toml (auto_probe_enabled / auto_nodeinfo_enabled).
+        When enabled: hop limit 3, reserve_trace cooldown, airtime hold, and daily cap (24 probes / 12 nodeinfo).
+        """  # noqa: E501
+        from meshdeck.diagnostics import finite
+        from meshdeck.station_config import auto_transmitter_config
+        from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
+
+        tx_cfg = auto_transmitter_config(config)
+        if not tx_cfg["auto_probe_enabled"] and not tx_cfg["auto_nodeinfo_enabled"]:
+            return
+
+        if event.get("direction") == "out" or event.get("transport") != "TRANSPORT_LORA":
+            return
+        if event.get("via_mqtt") is True:
+            return
+        sender = event.get("sender")
+        if not isinstance(sender, str) or not sender.startswith("!"):
+            return
+        snap = self.session.snapshot or {}
+        local_id = snap.get("local_id")
+        scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
+        if sender in self._own_fleet_ids(local_id):
+            return
+
+        sw_state = (
+            self.sweeps.command("status").get("state")
+            if hasattr(self, "sweeps") and self.sweeps
+            else "idle"
+        )
+        if sw_state in {"running", "paused"}:
+            return
+
+        nodes_by_id = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
+        base_node = nodes_by_id.get(local_id, {})
+        local_metrics = base_node.get("metrics") or {}
+        ch_util = local_metrics.get("channelUtilization")
+        tx_util = local_metrics.get("airUtilTx")
+        if (finite(ch_util) and ch_util >= CHANNEL_HOLD) or (
+            finite(tx_util) and tx_util >= TX_HOLD
+        ):
+            return
+
+        now = float(event.get("observed_at") or time.time())
+
+        # 1. Opportunistic Awake Probe (auto_probe_enabled, default False, hops=3, cap=24/day)
+        if tx_cfg["auto_probe_enabled"] and isinstance(event.get("hop_start"), int):
             with self._opp_probe_lock:
-                if now - self._last_opp_probe < 180.0:
-                    return
-                if self.sweeps.command("status").get("state") in {"running", "paused"}:
-                    return
-                scope = snap.get("scope")
-                if not scope:
-                    return
-                hist = self.store.diagnostic_history(scope, destination=sender, limit=5)
-                if hist and (now - hist[0].get("requested", 0)) < 6 * 3600:
-                    return
-                self._last_opp_probe = now
+                cap = int(tx_cfg["auto_probe_daily_cap"])
+                sent_24h = self.store.auto_transmitter_count_24h(scope, "auto_probe", now=now)
+                if sent_24h < cap and (now - self._last_opp_probe) >= 180.0:
+                    hist = [
+                        r
+                        for r in self.store.diagnostic_history(scope, now=now, limit=200)
+                        if r.get("destination") == sender
+                    ]
+                    if not hist or (now - float(hist[0].get("requested") or 0)) >= 6 * 3600.0:
+                        try:
+                            self.store.reserve_trace(scope, now=now)
+                            self._last_opp_probe = now
+                            self.store.record_auto_transmitter_send(
+                                scope, "auto_probe", sender, now=now
+                            )
+                            with self.session_lock:
+                                self.session.call(
+                                    "traceroute",
+                                    to=sender,
+                                    channel=0,
+                                    hops=3,
+                                    trace_timeout=120.0,
+                                    label="Opportunistic Awake Probe",
+                                )
+                        except Exception:
+                            pass
 
-            def _fire():
-                time.sleep(4.0)
-                with contextlib.suppress(Exception):
-                    if self.sweeps.command("status").get("state") in {"running", "paused"}:
-                        return
-                    from meshdeck.telemetry_collection import collection_hold
-
-                    if collection_hold(self.store, scope, self.session.snapshot or {}, time.time()):
-                        return
-                    self.session.call(
-                        "traceroute",
-                        to=sender,
-                        channel=0,
-                        hops=7,
-                        trace_timeout=120.0,
-                        label="Opportunistic Awake Probe",
-                    )
-
-            threading.Thread(target=_fire, daemon=True, name="opp-awake-probe").start()
-        except Exception:
-            pass
-        try:
-            sender = event.get("sender")
-            snap = self.session.snapshot or {}
-            nodes_by_id = {n.get("id"): n for n in snap.get("nodes", []) if isinstance(n, dict)}
-            node_rec = nodes_by_id.get(sender) or {}
-            if (
-                isinstance(sender, str)
-                and sender.startswith("!")
-                and (not node_rec.get("name") or node_rec.get("name") == sender)
-                and event.get("transport") == "TRANSPORT_LORA"
-            ):
-                now = time.time()
-                with self._opp_probe_lock:
-                    if (
-                        now - self._last_nodeinfo_req >= 300.0
-                        and now - self._nodeinfo_cooldowns.get(sender, 0.0) >= 12 * 3600
-                        and self.sweeps.command("status").get("state") not in {"running", "paused"}
-                    ):
+        # 2. Automatic NodeInfo Request (auto_nodeinfo_enabled, default False, hops=3, cap=12/day)
+        node_rec = nodes_by_id.get(sender) or {}
+        if tx_cfg["auto_nodeinfo_enabled"] and (
+            not node_rec.get("name") or node_rec.get("name") == sender
+        ):
+            with self._opp_probe_lock:
+                cap_ni = int(tx_cfg["auto_nodeinfo_daily_cap"])
+                sent_ni = self.store.auto_transmitter_count_24h(scope, "auto_nodeinfo", now=now)
+                if (
+                    sent_ni < cap_ni
+                    and (now - self._last_nodeinfo_req) >= 300.0
+                    and (now - self._nodeinfo_cooldowns.get(sender, -1e9)) >= 12 * 3600.0
+                ):
+                    try:
+                        self.store.reserve_trace(scope, now=now)
                         self._last_nodeinfo_req = now
                         self._nodeinfo_cooldowns[sender] = now
-                        threading.Thread(
-                            target=lambda: (
-                                time.sleep(6.0),
-                                self.session.call("request_nodeinfo", to=sender, hops=7),
-                            ),
-                            daemon=True,
-                            name="nodeinfo-resolver",
-                        ).start()
-        except Exception:
-            pass
+                        self.store.record_auto_transmitter_send(
+                            scope, "auto_nodeinfo", sender, now=now
+                        )
+                        with self.session_lock:
+                            self.session.call("request_nodeinfo", to=sender, hops=3)
+                    except Exception:
+                        pass
 
     def _handle_ping(self, event: dict):
         try:

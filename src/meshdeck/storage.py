@@ -100,6 +100,11 @@ class Store(
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(tester_reports)").fetchall()}
         if "roundtrip_outcome" not in cols:
             self.db.execute("ALTER TABLE tester_reports ADD COLUMN roundtrip_outcome TEXT")
+        oq_cols = {r[1] for r in self.db.execute("PRAGMA table_info(outbound_queue)").fetchall()}
+        if "wait_reason" not in oq_cols:
+            self.db.execute(
+                "ALTER TABLE outbound_queue ADD COLUMN wait_reason TEXT DEFAULT 'waiting: not heard yet'"  # noqa: E501
+            )
         self.db.execute(
             "INSERT OR IGNORE INTO station_receipts "
             "SELECT scope,ident,scope,NULL,observed FROM network_observations"
