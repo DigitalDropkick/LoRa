@@ -82,11 +82,18 @@ def test_cli_json_and_send_history(tmp_path):
     assert json.loads(sent.stdout)["status"] == "simulated"
     assert "synthetic message" not in sent.stdout
     history = cli(tmp_path, "history", "--scope", "demo:frankenstein")
-    assert json.loads(history.stdout)[0]["text"] == "synthetic message"
+    first_rows = [r for r in json.loads(history.stdout) if r["direction"] == "out"]
+    assert [r["text"] for r in first_rows] == ["synthetic message"]
     # New processes must not reuse demo packet IDs and silently discard the next message.
+    # DemoRadio._send_text schedules a 0.15s inbound simulated reply,
+    # so assert on the two outbound sent messages by text and direction rather than total row count.
     cli(tmp_path, "--demo", "send", "second", "--wait", "0")
     history = cli(tmp_path, "history", "--scope", "demo:frankenstein")
-    assert len(json.loads(history.stdout)) == 2
+    all_rows = json.loads(history.stdout)
+    out_rows = [r for r in all_rows if r["direction"] == "out"]
+    in_rows = [r for r in all_rows if r["direction"] == "in"]
+    assert [r["text"] for r in out_rows] == ["synthetic message", "second"]
+    assert all(r["text"] == "Demo reply: message received." for r in in_rows)
 
 
 def test_cli_changes_require_deliberate_apply_and_invalid_input_is_nonzero(tmp_path):

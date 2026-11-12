@@ -193,7 +193,11 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
     venv_meshdeck = Path(sys.executable).parent / "meshdeck"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    if venv_meshdeck.is_file() and "staging" not in str(venv_meshdeck):
+    if (
+        venv_meshdeck.is_file()
+        and (Path(sys.executable).parent.parent / "pyvenv.cfg").exists()
+        and "staging" not in str(venv_meshdeck)
+    ):
         meshdeck_bin = str(venv_meshdeck)
     else:
         wrapper = bin_dir / "meshdeck"
