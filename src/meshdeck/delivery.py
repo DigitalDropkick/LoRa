@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS outbound_queue (
     last_probe_ident TEXT,
     delivered_at REAL,
     error TEXT,
+    wait_reason TEXT DEFAULT 'waiting: not heard yet',
     PRIMARY KEY(scope, ident)
 );
 CREATE INDEX IF NOT EXISTS outbound_queue_state ON outbound_queue(scope, state, target);
@@ -73,6 +74,14 @@ CREATE TABLE IF NOT EXISTS local_utilization_samples (
     PRIMARY KEY(scope, observed)
 );
 CREATE INDEX IF NOT EXISTS local_util_time ON local_utilization_samples(scope, observed);
+
+CREATE TABLE IF NOT EXISTS auto_transmitter_log (
+    scope TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    sent_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auto_tx_log_time ON auto_transmitter_log(scope, kind, sent_at);
 """
 
 MAX_QUEUE_TOTAL = 20
@@ -359,9 +368,10 @@ class DeliveryStore:
                             else now
                         )  # noqa: E501
                         self.db.execute(
-                            "UPDATE outbound_queue SET state='delivered', delivered_at=? WHERE scope=? AND last_probe_ident=?",  # noqa: E501
+                            "UPDATE outbound_queue SET state='delivered', delivered_at=?, wait_reason='delivered' WHERE scope=? AND last_probe_ident=?",  # noqa: E501
                             (ack_ts, scope, probe["ident"]),
                         )
+                        self._refresh_queued_targets(scope)
                     elif best_state in {"relay-ack", "failed", "timed-out"} and (
                         best_state != "relay-ack" or now >= float(probe["deadline"])
                     ):
@@ -369,6 +379,7 @@ class DeliveryStore:
                             "UPDATE outbound_queue SET state='expired', error=? WHERE scope=? AND last_probe_ident=? AND state='queued' AND attempts>=?",  # noqa: E501
                             (best_err or best_state, scope, probe["ident"], MAX_QUEUE_ATTEMPTS),
                         )
+                        self._refresh_queued_targets(scope)
 
     def record_local_utilization(
         self,
@@ -448,6 +459,51 @@ class DeliveryStore:
         rep["scope"] = scope
         return rep
 
+    def record_auto_transmitter_send(
+        self, scope: str, kind: str, target: str, *, now: float | None = None
+    ) -> None:
+        ts = time.time() if now is None else float(now)
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO auto_transmitter_log VALUES (?,?,?,?)",
+                (scope, str(kind), str(target), ts),
+            )
+
+    def auto_transmitter_count_24h(self, scope: str, kind: str, *, now: float | None = None) -> int:
+        ts = time.time() if now is None else float(now)
+        with self.lock:
+            return int(
+                self.db.execute(
+                    "SELECT count(*) FROM auto_transmitter_log WHERE scope=? AND kind=? AND sent_at>=?",  # noqa: E501
+                    (scope, str(kind), ts - 86400.0),
+                ).fetchone()[0]
+            )
+
+    def _refresh_queued_targets(self, scope: str) -> set[str]:
+        cache = getattr(self, "_queued_targets_by_scope", None)
+        if cache is None:
+            cache = {}
+            self._queued_targets_by_scope = cache
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT DISTINCT target FROM outbound_queue WHERE scope=? AND state='queued'",
+                (scope,),
+            ).fetchall()
+        targets = {r[0] for r in rows if isinstance(r[0], str)}
+        cache[scope] = targets
+        return targets
+
+    def has_queued_target(self, scope: str, sender: str) -> bool:
+        """D2: Fast in-memory check so packets from nodes with nothing queued cost no thread and no DB query."""  # noqa: E501
+        if not isinstance(sender, str) or not sender.startswith("!"):
+            return False
+        cache = getattr(self, "_queued_targets_by_scope", None)
+        if cache is None or scope not in cache:
+            targets = self._refresh_queued_targets(scope)
+        else:
+            targets = cache[scope]
+        return sender in targets
+
     def expire_outbound_queue(self, scope: str, *, now: float | None = None) -> int:
         if now is None:
             now = time.time()
@@ -458,7 +514,10 @@ class DeliveryStore:
                 "UPDATE outbound_queue SET state='expired' WHERE scope=? AND state='queued' AND expires<=?",  # noqa: E501
                 (scope, now),
             )
-            return cur.rowcount
+            changed = cur.rowcount
+        if changed:
+            self._refresh_queued_targets(scope)
+        return changed
 
     def enqueue_when_heard(
         self,
@@ -499,7 +558,10 @@ class DeliveryStore:
             ident = uuid.uuid4().hex[:12]
             expires = now + float(expires_hours) * 3600.0
             self.db.execute(
-                "INSERT INTO outbound_queue VALUES (?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL)",
+                "INSERT INTO outbound_queue "
+                "(ident,scope,target,text,channel,rf_only,created,expires,state,attempts,"
+                "last_attempt,last_packet_id,last_probe_ident,delivered_at,error,wait_reason) "
+                "VALUES (?,?,?,?,?,?,?,?,?,0,NULL,NULL,NULL,NULL,NULL,'waiting: not heard yet')",
                 (
                     ident,
                     scope,
@@ -512,6 +574,7 @@ class DeliveryStore:
                     "queued",
                 ),
             )
+        self._refresh_queued_targets(scope)
         return self.queue_items(scope, ident=ident, now=now)[0]
 
     def cancel_queue_item(self, scope: str, ident: str, *, now: float | None = None) -> dict:
@@ -526,6 +589,7 @@ class DeliveryStore:
                     "UPDATE outbound_queue SET state='cancelled' WHERE scope=? AND ident=?",
                     (scope, ident),
                 )
+        self._refresh_queued_targets(scope)
         return self.queue_items(scope, ident=ident, now=now)[0]
 
     def queue_items(
@@ -551,6 +615,8 @@ class DeliveryStore:
             raw_txt = d.pop("text", "")
             d["rf_only"] = bool(d.get("rf_only"))
             d["byte_length"] = len(raw_txt.encode("utf-8"))
+            if d.get("state") == "queued" and not d.get("wait_reason"):
+                d["wait_reason"] = "waiting: not heard yet"
             if include_text:
                 d["text"] = raw_txt
             out.append(d)
@@ -561,11 +627,18 @@ class DeliveryStore:
         items = self.queue_items(scope, include_text=False, now=now)
         counts = {"queued": 0, "delivered": 0, "expired": 0, "cancelled": 0}
         by_target: dict[str, int] = {}
+        waiting_reasons: dict[str, int] = {
+            "waiting: not heard yet": 0,
+            "waiting: sweep running": 0,
+            "waiting: channel busy": 0,
+        }
         for it in items:
             st = it["state"]
             counts[st] = counts.get(st, 0) + 1
             if st == "queued":
                 by_target[it["target"]] = by_target.get(it["target"], 0) + 1
+                wr = it.get("wait_reason") or "waiting: not heard yet"
+                waiting_reasons[wr] = waiting_reasons.get(wr, 0) + 1
         return {
             "scope": scope,
             "queued": counts.get("queued", 0),
@@ -573,8 +646,129 @@ class DeliveryStore:
             "expired": counts.get("expired", 0),
             "cancelled": counts.get("cancelled", 0),
             "by_target": by_target,
+            "waiting_reasons": waiting_reasons,
             "items": items[:50],
         }
+
+    def record_queue_hold_reason(self, scope: str, sender: str, reason: str) -> None:
+        """D3: Record explicit hold reason on queued items for sender."""
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE outbound_queue SET wait_reason=? WHERE scope=? AND target=? AND state='queued'",  # noqa: E501
+                (str(reason), scope, sender),
+            )
+
+    def claim_due_queue_item(
+        self,
+        scope: str,
+        sender: str,
+        *,
+        is_lora_rf: bool,
+        now: float | None = None,
+        hop_limit: int = 3,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> dict | None:
+        """D2: Atomically claim one due queued item before sending so concurrent packets never double-send."""  # noqa: E501
+        now = time.time() if now is None else float(now)
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT * FROM outbound_queue WHERE scope=? AND target=? AND state='queued' "
+                "AND expires>? AND attempts<? AND (rf_only=0 OR ?=1) "
+                "AND (last_attempt IS NULL OR (?-last_attempt)>=?) "
+                "ORDER BY created ASC LIMIT 1",
+                (
+                    scope,
+                    sender,
+                    now,
+                    MAX_QUEUE_ATTEMPTS,
+                    1 if is_lora_rf else 0,
+                    now,
+                    MIN_ATTEMPT_INTERVAL,
+                ),
+            ).fetchone()
+            if not row:
+                return None
+            ident = row["ident"]
+            prev_attempts = int(row["attempts"])
+            new_attempts = prev_attempts + 1
+            probe_ident = f"swh-{ident}-{new_attempts}"
+            cur = self.db.execute(
+                "UPDATE outbound_queue SET attempts=?, last_attempt=?, last_probe_ident=?, "
+                "wait_reason='sending' WHERE scope=? AND ident=? AND state='queued' AND attempts=?",
+                (new_attempts, now, probe_ident, scope, ident, prev_attempts),
+            )
+            if cur.rowcount != 1:
+                return None
+            deadline = now + float(timeout)
+            self.db.execute(
+                "INSERT OR REPLACE INTO delivery_tests VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,NULL)",  # noqa: E501
+                (
+                    probe_ident,
+                    scope,
+                    sender,
+                    "send-when-heard",
+                    now,
+                    deadline,
+                    None,
+                    int(hop_limit),
+                    "reserved",
+                    json.dumps({}),
+                ),
+            )
+            claimed = dict(row)
+            claimed["attempts"] = new_attempts
+            claimed["last_attempt"] = now
+            claimed["last_probe_ident"] = probe_ident
+            claimed["wait_reason"] = "sending"
+            return claimed
+
+    def bind_claimed_queue_packet(
+        self,
+        scope: str,
+        ident: str,
+        probe_ident: str,
+        packet_id: int | None,
+        *,
+        now: float | None = None,
+    ) -> None:
+        now = time.time() if now is None else float(now)
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE outbound_queue SET last_packet_id=? WHERE scope=? AND ident=?",
+                (int(packet_id) if isinstance(packet_id, int) else None, scope, ident),
+            )
+            if isinstance(packet_id, int):
+                self.db.execute(
+                    "UPDATE delivery_tests SET packet_id=?, state='submitted' WHERE scope=? AND ident=?",  # noqa: E501
+                    (int(packet_id), scope, probe_ident),
+                )
+        if isinstance(packet_id, int):
+            self.reconcile_delivery_probes(scope, now=now)
+
+    def record_claimed_queue_failure(
+        self,
+        scope: str,
+        ident: str,
+        probe_ident: str,
+        error: str,
+        *,
+        now: float | None = None,
+    ) -> None:
+        """D2: Record send failure against the claimed attempt without un-claiming."""
+        now = time.time() if now is None else float(now)
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE delivery_tests SET state='failed', error=? WHERE scope=? AND ident=?",
+                (str(error)[:120], scope, probe_ident),
+            )
+            self.db.execute(
+                "UPDATE outbound_queue SET error=?, "
+                "state=CASE WHEN attempts>=? THEN 'expired' ELSE state END, "
+                "wait_reason=CASE WHEN attempts>=? THEN 'failed' ELSE 'waiting: not heard yet' END "
+                "WHERE scope=? AND ident=?",
+                (str(error)[:120], MAX_QUEUE_ATTEMPTS, MAX_QUEUE_ATTEMPTS, scope, ident),
+            )
+        self._refresh_queued_targets(scope)
 
     def due_queue_items_for_sender(
         self,
@@ -585,9 +779,7 @@ class DeliveryStore:
         now: float | None = None,
     ) -> list[dict]:
         now = time.time() if now is None else float(now)
-        self.reconcile_delivery_probes(scope, now=now)
-        self.expire_outbound_queue(scope, now=now)
-        items = self.queue_items(scope, state="queued", include_text=True, now=now)
+        items = self.queue_items(scope, state="queued", include_text=True)
         due = []
         for it in items:
             if it["target"] != sender:

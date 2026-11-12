@@ -102,7 +102,7 @@
   if(hHost){
    const hrs=(reachData.hours&&reachData.hours.hours)||[];
    const q=reachData.outbound_queue||{};
-   const qLine=`<p class="caption"><strong>Send-when-heard queue:</strong> ${q.queued||0} queued · ${q.delivered||0} delivered · ${q.expired||0} expired · ${q.cancelled||0} cancelled</p>`;
+   const wr=q.waiting_reasons||{};const wrStr=Object.entries(wr).filter(([,v])=>v>0).map(([k,v])=>`${k}: ${v}`).join(" · ");const qLine=`<p class="caption"><strong>Send-when-heard queue:</strong> ${q.queued||0} queued${wrStr?` (${esc(wrStr)})`:""} · ${q.delivered||0} delivered · ${q.expired||0} expired · ${q.cancelled||0} cancelled</p>`;
    const cols=hrs.map(h=>{
     const rate=h.status==='insufficient'?'insufficient':Math.round((h.delivered_fraction||0)*100)+'%';
     const cu=h.channel_utilization&&finite(h.channel_utilization.median)?h.channel_utilization.median+'%':'—';

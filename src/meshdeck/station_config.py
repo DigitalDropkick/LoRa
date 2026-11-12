@@ -92,3 +92,24 @@ def notification_command(config: dict | None = None, path: Path | None = None) -
         if notif.get("enabled") is True or "enabled" not in notif:
             return [str(x) for x in cmd]
     return None
+
+
+def auto_transmitter_config(config: dict | None = None, path: Path | None = None) -> dict:
+    """D1: Return automatic transmitter switches and daily caps from station.toml. Both disabled by default."""  # noqa: E501
+    cfg = config if isinstance(config, dict) else load_station_config(path)
+    st = cfg.get("station") if isinstance(cfg.get("station"), dict) else {}
+    tx = cfg.get("transmitters") if isinstance(cfg.get("transmitters"), dict) else {}
+    merged = {**cfg, **st, **tx}
+
+    def _cap(key: str, default: int) -> int:
+        val = merged.get(key)
+        if type(val) is int and 0 <= val <= 500:
+            return val
+        return default
+
+    return {
+        "auto_probe_enabled": merged.get("auto_probe_enabled") is True,
+        "auto_nodeinfo_enabled": merged.get("auto_nodeinfo_enabled") is True,
+        "auto_probe_daily_cap": _cap("auto_probe_daily_cap", 24),
+        "auto_nodeinfo_daily_cap": _cap("auto_nodeinfo_daily_cap", 12),
+    }
