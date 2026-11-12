@@ -45,7 +45,8 @@
     const host=$('do-next-list');
     if(host){
      const acts=nextData.actions||[];
-     host.innerHTML=acts.length?`<ul>${acts.map(a=>`<li><strong>${esc(a.symbol||'•')} ${esc(a.title||a.summary)}</strong> — ${esc(a.reason||'')} <code>${esc(a.command)}</code></li>`).join('')}</ul>`:`<p class="caption">${esc((nextData.lines||[])[0]||'Nothing needs you right now.')}</p>`;
+     host.innerHTML=acts.length?acts.slice(0,5).map((a,idx)=>`<article class="needs-you-card"><div class="needs-you-main"><span class="needs-you-sym ${esc(a.tone||'warn')}">${esc(a.symbol||'▲')}</span><div class="needs-you-text"><strong>${esc(a.title||a.summary)}</strong><span>${esc(a.reason||'')}</span></div></div><div class="needs-you-actions">${a.target_view?`<a class="button" href="${esc(a.target_view)}"><button type="button">${esc(a.action_label||'Open')}</button></a>`:''}${a.command?`<button type="button" data-copy-cmd="${esc(a.command)}" id="copy-next-${idx}">Copy</button>`:''}</div></article>`).join(''):'<div class="card"><p class="caption">Nothing needs you right now.</p></div>';
+     host.querySelectorAll('[data-copy-cmd]').forEach(btn=>{btn.onclick=async()=>{try{await navigator.clipboard.writeText(btn.dataset.copyCmd);btn.textContent='Copied';setTimeout(()=>{btn.textContent='Copy';},2000);}catch{}};});
     }
    }
    if(tRes.ok){

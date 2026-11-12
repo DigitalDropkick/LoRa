@@ -33,7 +33,10 @@ function renderOverview() {
  $('connection').classList.toggle('offline',!state.connected);
  const notice=state.demo?'SIMULATED DATA · This preview does not describe a live network.':!state.daemon_available?'Daemon unavailable. Historical records remain readable; current station data may be stale.':!state.connected?'The daemon is available, but its radio connection is down. History is retained.':state.monitoring_status==='unavailable'?'Passive monitoring evaluation is unavailable. Current alert evaluation needs investigation.':'';
  $('notice').textContent=notice;$('notice').classList.toggle('hidden',!notice);
- $('updated').textContent=`Updated ${state.generated_at_display||stamp(state.generated_at)} (${state.timezone||'America/New_York'}) · showing ${s.tests} of ${state.total_tests} tests`;
+ lastRefreshEpoch = Date.now() / 1000;
+ $('updated').textContent=`Updated ${state.generated_at_display||stamp(state.generated_at)} (${state.timezone||'EST'})`;
+ $('updated').classList.remove('stale');
+ renderOverviewTilesAndRecent();
 }
 function filteredNodes(){const needle=$('search').value.trim().toLowerCase(),status=$('status').value,key=$('sort').value;
  return state.nodes.filter(n=>(!window.meshCoverage||window.meshCoverage.includes(n))&&(n.name+n.id).toLowerCase().includes(needle)&&(status==='all'||n.state===status)&&(!$('recent-only').checked||n.recent)&&(!$('max-hops').value||(finite(n.hops)&&n.hops<=Number($('max-hops').value)))&&(!$('max-distance').value||(finite(n.distance)&&n.distance<=Number($('max-distance').value)))).sort((a,b)=>['name','state'].includes(key)?String(a[key]).localeCompare(String(b[key])):(a[key]??Infinity)-(b[key]??Infinity));}
@@ -100,6 +103,174 @@ $('nodes').onclick=e=>{const b=e.target.closest('[data-node]');if(b)selectNode(b
 ['tests','response-chart'].forEach(id=>$(id).onclick=e=>{const b=e.target.closest('[data-test]');if(b)selectTest(b.dataset.test);});
 $('json-export').onclick=()=>download('json');$('csv-export').onclick=()=>download('csv');
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
-const visibleSections=new Set();const allSections=[...document.querySelectorAll('main>section')];const sectionObserver=new IntersectionObserver(entries=>{entries.forEach(e=>{if(e.isIntersecting)visibleSections.add(e.target.id);else visibleSections.delete(e.target.id);});const activeId=(allSections.find(s=>visibleSections.has(s.id))||allSections[0])?.id;if(activeId)document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='#'+activeId));},{rootMargin:'-10% 0px -65% 0px'});allSections.forEach(s=>sectionObserver.observe(s));
+
 window.addEventListener('resize',()=>{if(state)drawMap();});
 refresh();
+
+
+// Release 2 & 3: Hash router, size classes, Help/Export dialogs, and Overview renderer
+const VIEW_TITLES = {overview:'Overview',map:'Map',nodes:'Nodes',network:'Network',tests:'Tests',power:'Power',readiness:'Readiness',planning:'Planning'};
+const OLD_ANCHOR_MAP = {'#overview':'#/overview','#geography':'#/map','#explorer':'#/nodes','#reliability':'#/nodes','#history':'#/tests','#power':'#/power','#readiness':'#/readiness','#exports':'#/tests?export=1'};
+let currentView = 'overview', lastRefreshEpoch = 0;
+const scrollByView = new Map();
+
+function updateSizeClass(){
+  const w = window.innerWidth || 820;
+  document.body.classList.toggle('phone', w < 600);
+  document.body.classList.toggle('tablet', w >= 600 && w < 1100);
+  document.body.classList.toggle('desktop', w >= 1100);
+}
+window.addEventListener('resize', updateSizeClass);
+updateSizeClass();
+
+function renderOverviewTilesAndRecent(){
+  if(!state) return;
+  if(state.station_pill_display && $('connection')){
+    $('connection').textContent = state.station_pill_display;
+  }
+  if(state.station_row_display && $('station-row-summary')){
+    $('station-row-summary').textContent = state.station_row_display;
+  }
+  if(Array.isArray(state.overview_tiles) && $('metrics')){
+    $('metrics').innerHTML = state.overview_tiles.map(t => `<a class="metric metric-tile" id="${esc(t.id)}" href="${esc(t.href)}"><span>${esc(t.label)}</span><strong>${esc(t.value)}</strong><p>${esc(t.qualifier||'')}</p></a>`).join('');
+  }
+  if($('recent-list')){
+    const evs = state.recent_events || [];
+    $('recent-list').innerHTML = evs.length ? evs.map(e => `<a class="recent-row" href="${esc(e.href||'#/overview')}"><span class="recent-time">${esc(e.time_display||'')}</span><span>${esc(e.text||'')}</span></a>`).join('') : '<p class="caption">No recent activity in this window.</p>';
+  }
+}
+
+async function loadNetworkAndPlanningPanes(){
+  try {
+    if(currentView === 'network'){
+      const incGw = $('net-include-gw')?.checked ? 'true' : 'false';
+      const [lkRes, gwRes, stRes] = await Promise.all([
+        fetch(`/api/links?days=7&include_gateway_reports=${incGw}`, {cache:'no-store'}),
+        fetch('/api/gateways?days=7', {cache:'no-store'}),
+        fetch('/api/stations', {cache:'no-store'})
+      ]);
+      if(lkRes.ok && $('net-links-content')){
+        const d = await lkRes.json();
+        const lks = d.links || [], crit = d.critical_nodes || [];
+        const critHtml = crit.length ? `<p class="caption"><strong>Critical bridges:</strong> ${crit.map(c => `${esc(nodeName(c.node))} (${c.dependent_count} dependent)`).join(' · ')}</p>` : '';
+        $('net-links-content').innerHTML = critHtml + (lks.length ? `<div class="table-scroll"><table><thead><tr><th>Link</th><th>Direction</th><th>Median signal</th><th>Sightings</th><th>Sources</th></tr></thead><tbody>${lks.map(l => `<tr><td><strong>${esc(nodeName(l.node_a))} ↔ ${esc(nodeName(l.node_b))}</strong></td><td>${esc(l.directionality)}</td><td>${l.median_snr_db!=null?l.median_snr_db.toFixed(1)+' dB':'—'}</td><td>${l.occasion_count}</td><td>${esc((l.sources||[]).join(', '))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="caption">No observed links in this window.</p>');
+      }
+      if(gwRes.ok && stRes.ok && $('net-gateways-content')){
+        const gw = await gwRes.json(), st = await stRes.json();
+        const stRows = st.stations || [], gwRows = gw.gateways || [];
+        $('net-gateways-content').innerHTML = `<h4>Listening posts (${stRows.length})</h4>` + (stRows.length ? `<ul>${stRows.map(x => `<li><strong>${esc(x.label)}</strong> (${esc(x.role)}) · ${x.observation_count} observations · ${x.link_count} links</li>`).join('')}</ul>` : '<p class="caption">No secondary listening posts imported yet.</p>') + `<h4>MQTT gateways (${gwRows.length})</h4>` + (gwRows.length ? `<ul>${gwRows.map(g => `<li><strong>${esc(nodeName(g.gateway_id))}</strong> · ${g.packet_count} envelopes · ${g.direct_link_count} direct / ${g.relay_link_count} relay links (${esc(g.evidence_label)})</li>`).join('')}</ul>` : '<p class="caption">No MQTT gateways observed in this window.</p>');
+      }
+    }
+    if(currentView === 'planning'){
+      const [sRes, gRes, cRes] = await Promise.all([
+        fetch('/api/sites', {cache:'no-store'}),
+        fetch('/api/gaps', {cache:'no-store'}),
+        fetch('/api/census?days=30', {cache:'no-store'})
+      ]);
+      if(sRes.ok && $('planning-sites-content')){
+        const sd = await sRes.json(), sites = sd.sites || [];
+        $('planning-sites-content').innerHTML = sites.length ? `<ul>${sites.map(s => `<li><strong>${esc(s.name)}</strong> · ${esc(s.status)} · ${s.height_m}m · ${esc(s.notes||'no notes')}</li>`).join('')}</ul>` : '<p class="caption">No candidate repeater sites saved yet. Add sites from the terminal with meshdeck sites add.</p>';
+      }
+      if(gRes.ok && $('planning-gaps-content')){
+        const gd = await gRes.json(), gaps = gd.gaps || [];
+        $('planning-gaps-content').innerHTML = gaps.length ? `<ul>${gaps.map(g => `<li><strong>${esc(g.gap_id)}</strong> · ${esc(g.evidence_label)} · ${g.crossing_count} crossing(s) · ${g.total_duration_s}s</li>`).join('')}</ul>` : '<p class="caption">No coverage gaps recorded across drive surveys yet.</p>';
+      }
+      if(cRes.ok && $('planning-census-content')){
+        const cd = await cRes.json();
+        const roles = Object.entries(cd.by_role||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ') || 'none';
+        const srcs = Object.entries(cd.by_evidence_source||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ') || 'none';
+        const wpc = cd.well_placed_clients || [];
+        $('planning-census-content').innerHTML = `<p><strong>Active nodes (30d):</strong> ${cd.active_node_count||0}</p><p class="caption"><strong>By role:</strong> ${roles}</p><p class="caption"><strong>By how known:</strong> ${srcs}</p><h4>Well-placed client nodes</h4>` + (wpc.length ? `<ul>${wpc.map(w => `<li><strong>${esc(w.name)}</strong> · ${w.measured_link_count} measured links · median SNR ${w.median_snr_db!=null?w.median_snr_db.toFixed(1)+' dB':'—'}</li>`).join('')}</ul>` : '<p class="caption">No client nodes with multiple measured links yet.</p>');
+      }
+    }
+  } catch {}
+}
+
+function applyRouteFromHash(){
+  const raw = window.location.hash || '#/overview';
+  if(OLD_ANCHOR_MAP[raw]){
+    window.history.replaceState(null, '', OLD_ANCHOR_MAP[raw]);
+  }
+  const h = (OLD_ANCHOR_MAP[raw] || raw).replace(/^#\/?/, '');
+  const [pathPart, queryPart] = h.split('?');
+  const parts = pathPart.split('/').filter(Boolean);
+  let view = parts[0] || 'overview';
+  const sub = parts[1] || '';
+  if(!VIEW_TITLES[view]) view = 'overview';
+
+  scrollByView.set(currentView, window.scrollY || 0);
+  const changed = view !== currentView;
+  currentView = view;
+  document.body.classList.remove('nav-open');
+  $('more-sheet')?.classList.add('hidden');
+
+  document.querySelectorAll('main > section.view').forEach(sec => {
+    sec.classList.toggle('hidden', sec.dataset.view !== view);
+  });
+  document.querySelectorAll('[data-nav]').forEach(a => {
+    a.classList.toggle('active', a.dataset.nav === view);
+  });
+  if($('view-title')) $('view-title').textContent = VIEW_TITLES[view] || 'Overview';
+  if($('open-export-btn')) $('open-export-btn').classList.toggle('hidden', !['tests','power'].includes(view));
+  if($('window-wrap')) $('window-wrap').classList.toggle('hidden', !['overview','nodes'].includes(view));
+
+  if(view === 'nodes' && sub.startsWith('!')){
+    selectNode(sub);
+  }
+  if(view === 'network'){
+    const activeSub = ['links','reach','hours','stations'].includes(sub) ? sub : 'links';
+    document.querySelectorAll('[data-subtab]').forEach(t => t.classList.toggle('active', t.dataset.subtab === activeSub));
+    document.querySelectorAll('[data-subpane]').forEach(p => p.classList.toggle('hidden', p.dataset.subpane !== activeSub));
+    loadNetworkAndPlanningPanes();
+  }
+  if(view === 'tests'){
+    const activeT = sub === 'testers' ? 'testers' : 'routes';
+    document.querySelectorAll('[data-testtab]').forEach(t => t.classList.toggle('active', t.dataset.testtab === activeT));
+    $('tests-routes-pane')?.classList.toggle('hidden', activeT !== 'routes');
+    $('tests-testers-pane')?.classList.toggle('hidden', activeT !== 'testers');
+  }
+  if(view === 'planning'){
+    const activeP = ['sites','gaps','census'].includes(sub) ? sub : 'sites';
+    document.querySelectorAll('[data-plantab]').forEach(t => t.classList.toggle('active', t.dataset.plantab === activeP));
+    $('plan-sites-pane')?.classList.toggle('hidden', activeP !== 'sites');
+    $('plan-gaps-pane')?.classList.toggle('hidden', activeP !== 'gaps');
+    $('plan-census-pane')?.classList.toggle('hidden', activeP !== 'census');
+    loadNetworkAndPlanningPanes();
+  }
+  if(queryPart && queryPart.includes('export=1')){
+    $('exports')?.classList.remove('hidden');
+  }
+  if(view === 'map'){
+    setTimeout(() => drawMap(), 50);
+  }
+  if(changed) window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', applyRouteFromHash);
+if($('nav-toggle')) $('nav-toggle').onclick = () => {
+  const open = document.body.classList.toggle('nav-open');
+  $('nav-toggle').setAttribute('aria-expanded', String(open));
+};
+if($('more-nav-btn')) $('more-nav-btn').onclick = () => {
+  const sh = $('more-sheet');
+  const hidden = sh.classList.toggle('hidden');
+  $('more-nav-btn').setAttribute('aria-expanded', String(!hidden));
+};
+if($('help-btn')) $('help-btn').onclick = () => $('help-panel')?.classList.remove('hidden');
+if($('close-help-btn')) $('close-help-btn').onclick = () => $('help-panel')?.classList.add('hidden');
+if($('open-export-btn')) $('open-export-btn').onclick = () => $('exports')?.classList.remove('hidden');
+if($('close-export-btn')) $('close-export-btn').onclick = () => $('exports')?.classList.add('hidden');
+if($('net-include-gw')) $('net-include-gw').onchange = loadNetworkAndPlanningPanes;
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape'){
+    $('help-panel')?.classList.add('hidden');
+    $('exports')?.classList.add('hidden');
+    $('more-sheet')?.classList.add('hidden');
+    document.body.classList.remove('nav-open');
+  }
+});
+setInterval(() => {
+  if(lastRefreshEpoch > 0 && $('updated')){
+    $('updated').classList.toggle('stale', (Date.now()/1000 - lastRefreshEpoch) > 120);
+  }
+}, 10000);
+applyRouteFromHash();

@@ -51,6 +51,272 @@ from meshdeck.terrain import (
 )
 
 
+def _build_recent_events_and_tiles(
+    history_store, scope: str | None, result: dict, now: float
+) -> None:
+    from meshdeck.ui_format import (
+        configured_tz_name,
+        fmt_age,
+        fmt_count_of,
+        fmt_distance,
+        fmt_percent,
+        fmt_time,
+        fmt_voltage,
+        message_word,
+        node_display_name,
+    )
+
+    tz_name = result.get("timezone") or configured_tz_name()
+    nodes = result.get("nodes") or []
+    node_map = {n["id"]: n for n in nodes if isinstance(n, dict) and n.get("id")}
+
+    def _nname(nid: str | None) -> str:
+        if not nid:
+            return "Unknown"
+        rec = node_map.get(nid)
+        return node_display_name(rec) if rec else str(nid)
+
+    local_node = next((n for n in nodes if n.get("local")), None) or {}
+    local_m = local_node.get("metrics") or {}
+    s = result.get("summary") or {}
+
+    # Backbone, critical, reach, and queue summaries for the 8 Mesh Now tiles
+    bb_count = 0
+    crit_count = 0
+    far_dist_disp = "—"
+    far_qual = "no round trips yet"
+    q_waiting = 0
+    q_qual = "none queued"
+    if scope:
+        try:
+            lrep = history_store.links_report(scope, now=now)
+            bb_count = len(lrep.get("backbone") or [])
+            crit_count = len(lrep.get("critical_nodes") or [])
+        except Exception:
+            pass
+        try:
+            from meshdeck.reach import confirmed_reach
+
+            cr = confirmed_reach(nodes, result.get("history") or [], now=now)
+            far = cr.get("overall_farthest")
+            if far:
+                far_dist_disp = fmt_distance(far.get("distance_km"))
+                fh = far.get("forward_hops")
+                hops_lbl = f"{fh} hop{'' if fh == 1 else 's'}" if isinstance(fh, int) else "? hops"
+                far_qual = f"{far.get('sector') or ''} · {hops_lbl}".strip(" ·")
+        except Exception:
+            pass
+        try:
+            qsum = history_store.queue_summary(scope, now=now)
+            q_waiting = int(qsum.get("queued") or 0)
+            w_reasons = qsum.get("waiting_reasons") or {}
+            top_r = next((k for k, v in w_reasons.items() if v > 0), "")
+            q_qual = (
+                top_r
+                if (q_waiting > 0 and top_r)
+                else (f"{qsum.get('delivered', 0)} delivered" if qsum.get("delivered") else "")
+            )
+        except Exception:
+            pass
+
+    sw = result.get("sweep") or {}
+    sw_state = str(sw.get("state") or "idle").lower()
+    sw_done = int(sw.get("completed") or 0)
+    sw_tot = int(sw.get("total") or 0)
+    sw_qual = f"last: {sw_done} of {sw_tot}" if sw_tot > 0 else "no sweeps run"
+
+    ch_disp = fmt_percent(local_m.get("channelUtilization"))
+    tx_disp = fmt_percent(local_m.get("airUtilTx"))
+    volt_disp = fmt_voltage(local_m.get("voltage"))
+    pwr_qual = (
+        "external"
+        if (local_node.get("local") or local_m.get("batteryLevel") == 101)
+        else (
+            fmt_percent(local_m.get("batteryLevel"))
+            if isinstance(local_m.get("batteryLevel"), (int, float))
+            else "no telemetry"
+        )
+    )
+    up_sec = local_m.get("uptimeSeconds")
+    uptime_disp = fmt_age(up_sec) if isinstance(up_sec, (int, float)) and up_sec > 0 else "—"
+
+    short_lbl = local_node.get("short_name") or local_node.get("name") or "STATION"
+    status_word = (
+        "online"
+        if result.get("connected")
+        else ("cached" if result.get("daemon_available") else "offline")
+    )
+    result["station_pill_display"] = (
+        f"● {short_lbl} {status_word} · {s.get('recent', 0)} heard this hour · channel {ch_disp}"
+    )
+    result["station_row_display"] = (
+        f"{node_display_name(local_node)} · {local_node.get('hardware') or 'Meshtastic'} · "
+        f"uptime {uptime_disp} · {result.get('total_observations', 0)} observations stored"
+    )
+    result["overview_tiles"] = [
+        {
+            "id": "tile-heard",
+            "label": "Heard 1h",
+            "value": str(s.get("recent", 0)),
+            "qualifier": f"of {s.get('known', 0)}",
+            "href": "#/nodes",
+        },
+        {
+            "id": "tile-answering",
+            "label": "Answering",
+            "value": f"{s.get('responding_nodes', 0)} node{'' if s.get('responding_nodes') == 1 else 's'}",  # noqa: E501
+            "qualifier": fmt_count_of(s.get("responses"), s.get("tests")),
+            "href": "#/tests",
+        },
+        {
+            "id": "tile-backbone",
+            "label": "Backbone",
+            "value": f"{bb_count} link{'' if bb_count == 1 else 's'}",
+            "qualifier": f"{crit_count} critical",
+            "href": "#/network/links",
+        },
+        {
+            "id": "tile-farthest",
+            "label": "Farthest",
+            "value": far_dist_disp,
+            "qualifier": far_qual,
+            "href": "#/network/reach",
+        },
+        {
+            "id": "tile-channel",
+            "label": "Channel",
+            "value": ch_disp,
+            "qualifier": f"TX {tx_disp}",
+            "href": "#/network/hours",
+        },
+        {
+            "id": "tile-power",
+            "label": "Base power",
+            "value": volt_disp,
+            "qualifier": pwr_qual,
+            "href": "#/power",
+        },
+        {
+            "id": "tile-queue",
+            "label": "Queue",
+            "value": f"{q_waiting} waiting",
+            "qualifier": q_qual,
+            "href": "#/network/hours",
+        },
+        {
+            "id": "tile-sweep",
+            "label": "Sweep",
+            "value": sw_state,
+            "qualifier": sw_qual,
+            "href": "#/tests",
+        },
+    ]
+
+    # Build merged newest-first Recent activity list (last 15 events, NEVER message text)
+    events = []
+    for h in (result.get("history") or [])[:30]:
+        if h.get("state") in {"responded", "late-response"}:
+            t_ev = float(h.get("response_time") or h.get("requested") or 0)
+            el = h.get("elapsed")
+            el_s = f" in {round(float(el))}s" if isinstance(el, (int, float)) else ""
+            events.append(
+                {
+                    "time": t_ev,
+                    "time_display": fmt_time(t_ev, now=now, tz_name=tz_name),
+                    "kind": "test",
+                    "text": f"Route test to {_nname(h.get('destination'))} answered{el_s}",
+                    "href": "#/tests",
+                    "target_id": h.get("ident"),
+                }
+            )
+    if scope:
+        try:
+            for tr in history_store.tester_reports(scope, limit=15):
+                t_ev = float(tr.get("observed") or 0)
+                hs, hl = tr.get("hop_start"), tr.get("hop_limit")
+                hops_used = (
+                    (hs - hl)
+                    if (isinstance(hs, int) and isinstance(hl, int) and hs >= hl)
+                    else None
+                )
+                arr_w = (
+                    "heard over internet"
+                    if tr.get("transport") == "MQTT-assisted"
+                    else (
+                        "heard direct"
+                        if hops_used == 0
+                        else f"heard relayed, {hops_used} hop{'' if hops_used == 1 else 's'}"
+                        if hops_used is not None
+                        else "heard over radio"
+                    )
+                )
+                rt_w = (
+                    " · round trip answered"
+                    if tr.get("roundtrip_outcome") == "roundtrip_replied"
+                    else ""
+                )
+                events.append(
+                    {
+                        "time": t_ev,
+                        "time_display": fmt_time(t_ev, now=now, tz_name=tz_name),
+                        "kind": "tester",
+                        "text": f"{_nname(tr.get('sender'))} tested · {arr_w}{rt_w}",
+                        "href": "#/tests/testers",
+                        "target_id": tr.get("sender"),
+                    }
+                )
+        except Exception:
+            pass
+        try:
+            with history_store.lock:
+                msg_rows = history_store.db.execute(
+                    "SELECT m.packet_id, m.sender, m.target, m.direction, m.status, m.time, meta.snr "  # noqa: E501
+                    "FROM messages m LEFT JOIN message_metadata meta ON m.scope=meta.scope "
+                    "AND m.packet_id=meta.packet_id AND m.sender=meta.sender "
+                    "WHERE m.scope=? ORDER BY m.time DESC LIMIT 15",
+                    (scope,),
+                ).fetchall()
+            for mr in msg_rows:
+                t_ev = float(mr["time"] or 0)
+                if mr["direction"] == "out":
+                    who = "channel" if mr["target"] == "^all" else _nname(mr["target"])
+                    mw = message_word(mr["status"])["word"]
+                    txt = f"Message sent to {who} · {mw}"
+                else:
+                    arr = "heard over radio" if mr["snr"] is not None else "heard over internet"
+                    txt = f"Message from {_nname(mr['sender'])} · {arr}"
+                events.append(
+                    {
+                        "time": t_ev,
+                        "time_display": fmt_time(t_ev, now=now, tz_name=tz_name),
+                        "kind": "message",
+                        "text": txt,
+                        "href": f"#/nodes/{mr['sender'] if mr['direction'] == 'in' else mr['target']}",  # noqa: E501
+                        "target_id": str(mr["packet_id"]),
+                    }
+                )
+        except Exception:
+            pass
+    for n in nodes:
+        if n.get("local") or not n.get("recent"):
+            continue
+        obs = n.get("observation") or {}
+        t_ev = float(obs.get("observed_at") or n.get("last_heard") or 0)
+        if t_ev > 0 and n.get("reception_display") in {"heard direct", "heard relayed"}:
+            events.append(
+                {
+                    "time": t_ev,
+                    "time_display": fmt_time(t_ev, now=now, tz_name=tz_name),
+                    "kind": "node",
+                    "text": f"Node heard over radio: {n.get('display_name') or n.get('name')} · {n.get('reception_display')}",  # noqa: E501
+                    "href": f"#/nodes/{n['id']}",
+                    "target_id": n["id"],
+                }
+            )
+    events.sort(key=lambda x: -float(x.get("time") or 0))
+    result["recent_events"] = events[:15]
+
+
 def _enrich_state_display(result: dict, now: float) -> dict:
     from meshdeck.ui_format import (
         arrival_word,
@@ -435,6 +701,7 @@ class ObservatoryData:
                 observation_limit=500,
             )
             _enrich_state_display(result, now)
+            _build_recent_events_and_tiles(self.history, scope, result, now)
             self.cached[window_minutes] = result
             return result
 

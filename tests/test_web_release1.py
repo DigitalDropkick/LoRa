@@ -219,3 +219,76 @@ def test_web_assets_contain_no_external_urls():
                 continue
             violations.append(f"{f.name}: {url}")
     assert violations == []
+
+
+def test_release2_and_3_app_shell_and_overview_payload(tmp_path):
+    from meshdeck.storage import Store
+    from meshdeck.web_data import ObservatoryData
+
+    assets_dir = Path(__file__).resolve().parents[1] / "src" / "meshdeck" / "web_assets"
+    html = (assets_dir / "index.html").read_text(encoding="utf-8")
+    for view in ("overview", "map", "nodes", "network", "tests", "power", "readiness", "planning"):
+        assert f'data-view="{view}"' in html
+        assert f'data-nav="{view}"' in html
+    assert 'id="help-panel"' in html
+    assert 'id="exports"' in html
+    assert "See the network." not in html
+    assert "01 / AT A GLANCE" not in html
+    assert "Private · read-only" in html
+
+    db_path = tmp_path / "history.sqlite3"
+    st = Store(tmp_path)
+    scope = "radio:!10000001"
+    st.record(
+        scope,
+        {
+            "kind": "message",
+            "packet_id": 77,
+            "sender": "!10000002",
+            "target": "!10000001",
+            "channel": 0,
+            "text": "SECRET_DM_TEXT_DO_NOT_LEAK",
+            "direction": "in",
+            "status": "received",
+            "time": 1794440000.0,
+            "snr": 6.0,
+        },
+    )
+    st.close()
+
+    snap = {
+        "observatory_version": 1,
+        "scope": scope,
+        "local_id": "!10000001",
+        "connected": True,
+        "snapshot_at": 1794440010.0,
+        "nodes": [
+            {
+                "id": "!10000001",
+                "name": "Rook Base",
+                "short_name": "ROOK",
+                "local": True,
+                "hardware": "HELTEC_MESH_NODE_T114",
+                "metrics": {
+                    "voltage": 4.41,
+                    "batteryLevel": 101,
+                    "channelUtilization": 3.4,
+                    "airUtilTx": 0.7,
+                    "uptimeSeconds": 7200,
+                },
+            },
+            {
+                "id": "!10000002",
+                "name": "Mobile One",
+                "short_name": "DDM1",
+                "last_heard": 1794440005.0,
+            },
+        ],
+    }
+    data = ObservatoryData(db_path, tmp_path / "sock", snapshot_reader=lambda _p: snap)
+    state = data.state()
+    data.close()
+    assert len(state["overview_tiles"]) == 8
+    assert "ROOK online" in state["station_pill_display"]
+    assert "SECRET_DM_TEXT_DO_NOT_LEAK" not in str(state["recent_events"])
+    assert any("Message from" in ev["text"] for ev in state["recent_events"])
