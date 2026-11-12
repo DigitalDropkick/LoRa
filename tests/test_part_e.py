@@ -11,10 +11,7 @@ from pathlib import Path
 from meshtastic.protobuf import mqtt_pb2, portnums_pb2
 
 from meshdeck.advisor import next_actions
-from meshdeck.links import (
-    GATEWAY_EVIDENCE_LABEL,
-    source_counts,
-)
+from meshdeck.links import GATEWAY_EVIDENCE_LABEL, source_counts
 from meshdeck.radio import parse_mqtt_service_envelope
 from meshdeck.storage import Store
 
@@ -63,17 +60,15 @@ def test_e1_parse_service_envelope_allowlist_and_map_report():
     assert ev["rx_snr"] == 6.5
     assert ev["rx_rssi"] == -70
     assert ev["evidence_label"] == GATEWAY_EVIDENCE_LABEL
-    # Verify message text is NEVER stored or exposed in the parsed event
     assert "PRIVATE_DM_BODY_DO_NOT_READ" not in json.dumps(ev)
     assert "text" not in ev
 
-    # Verify opt-in MAP_REPORT_APP extraction
     mr = mqtt_pb2.MapReport()
     mr.role = 2
     mr.hw_model = 43
     mr.firmware_version = "2.7.26"
-    mr.latitude_i = 382133028
-    mr.longitude_i = -845499130
+    mr.latitude_i = 380000000
+    mr.longitude_i = -840000000
     mr.altitude = 265
     raw_mr = _make_envelope_bytes(
         packet_id=1002,
@@ -93,7 +88,6 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     st = Store(tmp_path)
     scope = "radio:!10000077"
     now = 1794440000.0
-    # 1. Measure a real RF link first so we can check duplicates_measured
     st.record_link(
         scope,
         event_id="tr-1",
@@ -103,7 +97,6 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
         snr=8.0,
         observed=now - 100,
     )
-    # 2. Record a direct gateway-report envelope (hop_start == hop_limit == 3)
     ev1 = parse_mqtt_service_envelope(
         "msh/US/2/e/LongFast/!10000030",
         _make_envelope_bytes(
@@ -119,11 +112,9 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     r1 = st.record_mqtt_envelope(scope, ev1)
     assert r1["recorded"] is True
     assert r1["links_added"] == 1
-    # Duplicate packet_id from same gateway is ignored
     r_dup = st.record_mqtt_envelope(scope, ev1)
     assert r_dup["recorded"] is False and r_dup["reason"] == "duplicate"
 
-    # Another packet from same sender to same gateway within 10 minutes updates rollup median SNR without adding a second mesh_links row  # noqa: E501
     ev2 = parse_mqtt_service_envelope(
         "msh/US/2/e/LongFast/!10000030",
         _make_envelope_bytes(
@@ -140,7 +131,6 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     assert r2["recorded"] is True
     assert r2["links_added"] == 0
 
-    # 3. 1-hop relay gateway link: sender !10000008 relayed via !1000001c (low byte 0x1c == 28) to gateway !10000030  # noqa: E501
     ev_relay = parse_mqtt_service_envelope(
         "msh/US/2/e/LongFast/!10000030",
         _make_envelope_bytes(
@@ -158,14 +148,12 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     assert r_rel["recorded"] is True
     assert r_rel["links_added"] >= 1
 
-    # Verify gateway-reported links are OFF by default in link_summary, backbone, and critical_nodes
     rep_default = st.links_report(scope, now=now + 200)
     assert rep_default["include_gateway_reports"] is False
     assert len(rep_default["links"]) == 1
     assert rep_default["links"][0]["sources"] == ["traceroute"]
     assert rep_default["links"][0]["evidence_label"] == "measured"
 
-    # Verify include_gateway_reports=True includes them and marks unverified links clearly
     rep_incl = st.links_report(scope, now=now + 200, include_gateway_reports=True)
     assert rep_incl["include_gateway_reports"] is True
     assert len(rep_incl["links"]) >= 2
@@ -173,7 +161,6 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     assert len(gw_only) >= 1
     assert gw_only[0]["verified"] is False
 
-    # Verify gateways_report tracks populated_fields and duplicates_measured_count
     gw_rep = st.gateways_report(scope, now=now + 200)
     assert gw_rep["gateway_count"] == 1
     assert gw_rep["duplicates_measured_count"] == 1
@@ -202,19 +189,45 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
     st_rem.close()
 
     repo_root = Path(__file__).resolve().parents[1]
-    mesh_bin = (
-        Path("/home/ddropkick/.local/bin/mesh")
-        if Path("/home/ddropkick/.local/bin/mesh").exists()
-        else (Path(sys.executable).parent / "mesh")
+    # Resolve the meshdeck entry point from the active environment (or create a clean wrapper to python -m meshdeck.cli)  # noqa: E501
+    venv_meshdeck = Path(sys.executable).parent / "meshdeck"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    if (
+        venv_meshdeck.is_file()
+        and (Path(sys.executable).parent.parent / "pyvenv.cfg").exists()
+        and "staging" not in str(venv_meshdeck)
+    ):
+        meshdeck_bin = str(venv_meshdeck)
+    else:
+        wrapper = bin_dir / "meshdeck"
+        wrapper.write_text(
+            f'#!/usr/bin/env bash\nexec "{sys.executable}" -m meshdeck.cli "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        meshdeck_bin = str(wrapper)
+
+    # 1. Verify missing MESHDECK_BIN fails with exit 127 and a one-line message naming MESHDECK_BIN
+    bad_res = subprocess.run(
+        ["bash", str(repo_root / "scripts/sync-observations.sh")],
+        env={**os.environ, "MESHDECK_BIN": "/nonexistent/meshdeck-missing"},
+        capture_output=True,
+        text=True,
     )
+    assert bad_res.returncode == 127
+    assert "MESHDECK_BIN" in bad_res.stderr
+
+    # 2. Run sync-observations.sh using the clean meshdeck entry point
     env_exp = {
         **os.environ,
+        "PATH": f"{Path(meshdeck_bin).parent}:{os.environ.get('PATH', '')}",
         "MESHDECK_SYNC_DIR": str(sync_dir),
-        "MESHDECK_STATION_LABEL": "mtsterling",
+        "MESHDECK_STATION_LABEL": "remote2",
         "MESHDECK_SCOPE": rem_scope,
         "MESHDECK_DATA_DIR": str(db1),
-        "MESHDECK_BIN": str(mesh_bin),
     }
+    env_exp.pop("MESHDECK_BIN", None)
     out_exp = subprocess.check_output(
         ["bash", str(repo_root / "scripts/sync-observations.sh")], env=env_exp, text=True
     )
@@ -223,15 +236,15 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
     spool_file = Path(exp_res["file"])
     assert spool_file.is_file()
 
-    # Move spool file into primary station's inbox and run import-observations.sh
     dest_file = inbox_dir / spool_file.name
     spool_file.rename(dest_file)
     env_imp = {
         **os.environ,
+        "PATH": f"{Path(meshdeck_bin).parent}:{os.environ.get('PATH', '')}",
         "MESHDECK_SYNC_DIR": str(sync_dir),
         "MESHDECK_DATA_DIR": str(db2),
-        "MESHDECK_BIN": str(mesh_bin),
     }
+    env_imp.pop("MESHDECK_BIN", None)
     out_imp = subprocess.check_output(
         ["bash", str(repo_root / "scripts/import-observations.sh")], env=env_imp, text=True
     )
@@ -243,7 +256,7 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
     st_pri = Store(db2)
     summary = st_pri.stations_summary(primary_scope="radio:!10000077")
     assert summary["secondary_count"] == 1
-    sec = [s for s in summary["stations"] if s["scope"] == "station:mtsterling"][0]
+    sec = [s for s in summary["stations"] if s["scope"] == "station:remote2"][0]
     assert sec["link_count"] == 1
     st_pri.close()
 
@@ -258,18 +271,16 @@ def test_e3_neighbor_reports_do_next_and_source_counts(tmp_path, monkeypatch):
     monkeypatch.setenv("MESHDECK_STATION_CONFIG", str(cfg_file))
     now = 1794440000.0
     nodes = [
-        {"id": "!10000077", "name": "DD Rook Radio", "local": True},
-        {"id": "!10000030", "name": "DDropkick Solar"},
+        {"id": "!10000077", "name": "Base Station", "local": True},
+        {"id": "!10000030", "name": "Relay Node"},
     ]
-    # When !10000077 reported neighbors within 24h but !10000030 did not, Do Next flags !10000030
     obs = [{"kind": "neighborinfo", "node": "!10000077", "observed": now - 3600}]
     res = next_actions(nodes, [], observations=obs, link_rows=[], scope="radio:!10000077", now=now)
     nb_actions = [a for a in res["actions"] if a["category"] == "neighbor_info"]
     assert len(nb_actions) == 1
     assert nb_actions[0]["target"] == "!10000030"
-    assert "Neighbor Info appears off on DDropkick Solar (!10000030)" in nb_actions[0]["summary"]
+    assert "Neighbor Info appears off on Relay Node (!10000030)" in nb_actions[0]["summary"]
 
-    # Verify source_counts breaks down links by source
     rows = [
         {
             "scope": "radio:!10000077",
@@ -286,7 +297,7 @@ def test_e3_neighbor_reports_do_next_and_source_counts(tmp_path, monkeypatch):
             "observed": now - 10,
         },
         {
-            "scope": "station:mtsterling",
+            "scope": "station:remote2",
             "from_node": "!c",
             "to_node": "!d",
             "source_kind": "direct",
