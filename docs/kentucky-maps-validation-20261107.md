@@ -6,8 +6,8 @@ Status: **deployed and live acceptance passed on 2026-11-07**.
 
 The web branch retains the terminal owner's `5d6a1b2` changes to relayed
 observations, responder behavior, the 120-second traceroute timeout and remote
-PKI helpers. The terminal `main` branch and `/home/ddropkick/LoRa` remain separate
-from `/home/ddropkick/LoRa-web` and `feat/meshdeck-web-observatory`.
+PKI helpers. The terminal `main` branch and `~/LoRa` remain separate
+from `~/LoRa-web` and `feat/meshdeck-web-observatory`.
 Implementation work is on `feat/kentucky-offline-maps`.
 
 The map catalog, bounded authenticated archive reads, locally bundled renderer,
@@ -78,7 +78,7 @@ parent tiles when rendering.
 ## Deployment and rollback
 
 Pre-release source archives and a consistent SQLite backup are retained privately
-on SER3D at `/home/ddropkick/mesh-bridge-backups/kentucky-maps-20261107-182820`.
+on SER3D at `~/mesh-bridge-backups/kentucky-maps-20261107-182820`.
 The SQLite backup passed its integrity check. Its baseline records 138 diagnostic
 request IDs, terminal/web commits, sweep states, daemon PID and protected
 configuration hashes. No credentials are copied into source archives.
@@ -92,8 +92,8 @@ Runtime deployment commit: `727500a5b9ba6b61a5d546a8a4e6eec4b6cce114`.
 The subsequent release-record commit changes documentation only; the production
 web checkout is fast-forwarded to that same published commit without another restart.
 
-Installed map pointer: `/home/ddropkick/.local/share/meshdeck/maps`, pointing to
-`/home/ddropkick/.local/share/meshdeck/map-releases/kentucky-20261107`.
+Installed map pointer: `~/.local/share/meshdeck/maps`, pointing to
+`~/.local/share/meshdeck/map-releases/kentucky-20261107`.
 The nine immutable archives were hard-linked from validated staging on the same
 filesystem, avoiding another 116.56 GB copy. Raw inputs and staged archives remain
 available. Approximately 179 GiB was free after installation.
@@ -130,7 +130,7 @@ Rollback switches only the clean web checkout to its recorded rollback branch
 and restarts `meshdeck-web.service`:
 
 ```sh
-cd /home/ddropkick/LoRa-web
+cd ~/LoRa-web
 git status --short  # Stop and preserve any new local work before proceeding.
 git switch rollback/kentucky-maps-20261107
 sudo systemctl restart meshdeck-web.service

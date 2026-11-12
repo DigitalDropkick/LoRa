@@ -1,7 +1,7 @@
 # MeshDeck Web — private observatory
 
 The web interface lives on **`feat/meshdeck-web-observatory`**, separate from the
-terminal's `main` branch. It uses an independent `/home/ddropkick/LoRa-web` checkout
+terminal's `main` branch. It uses an independent `~/LoRa-web` checkout
 and `meshdeck-web.service`. The existing `meshdeck.service` remains the only radio
 owner. Stopping the web service has no effect on terminal operation, the shell
 bridge or radio ownership. There is no dependency from the daemon to the web app.
@@ -122,8 +122,8 @@ Production configuration is a private, host-only JSON file outside Git:
 
 ```json
 {
-  "database": "/home/ddropkick/.local/share/meshdeck/history.sqlite3",
-  "socket": "/home/ddropkick/.local/state/meshdeck/meshdeck.sock",
+  "database": "~/.local/share/meshdeck/history.sqlite3",
+  "socket": "~/.local/state/meshdeck/meshdeck.sock",
   "port": 8765,
   "serve_host": "YOUR-HOST.YOUR-TAILNET.ts.net:8443",
   "allowed_logins": ["YOUR-OWNER-LOGIN"],
@@ -131,7 +131,7 @@ Production configuration is a private, host-only JSON file outside Git:
 }
 ```
 
-Install from the pushed web branch in `/home/ddropkick/LoRa-web`, with a frozen
+Install from the pushed web branch in `~/LoRa-web`, with a frozen
 `web` environment. The example systemd unit in `deploy/meshdeck-web.service`
 restricts filesystem writes, device access, privileges, memory and process count.
 Install/enable it only after checking current listeners, Serve mappings, policy,

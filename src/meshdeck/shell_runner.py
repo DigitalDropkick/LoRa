@@ -14,9 +14,11 @@ import importlib.util
 import json
 import math
 import os
+import pwd
 import re
 import resource
 import selectors
+import shlex
 import signal
 import stat
 import subprocess
@@ -470,10 +472,11 @@ def probe() -> tuple[bool, str]:
     available, reason = _available()
     if not available:
         return available, reason
+    home_q = shlex.quote(pwd.getpwuid(os.getuid()).pw_dir)
     result = run(
         "test ! -e /run/user && test ! -e /dev/ttyACM0 && "
-        "test ! -e /home/ddropkick && test ! -e /etc/shadow && "
-        "test ! -e /proc/1/root/home/ddropkick && "
+        f"test ! -e {home_q} && test ! -e /etc/shadow && "
+        f"test ! -e /proc/1/root{home_q} && "
         'test "$(hostname)" = meshdeck-worker && '
         "grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status && printf sandbox-ready",
         timeout=5,

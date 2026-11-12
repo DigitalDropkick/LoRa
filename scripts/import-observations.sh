@@ -5,7 +5,12 @@ set -euo pipefail
 STATE_DIR="${MESHDECK_SYNC_DIR:-$HOME/.local/state/meshdeck/sync}"
 INBOX_DIR="${MESHDECK_INBOX_DIR:-$STATE_DIR/inbox}"
 ARCHIVE_DIR="${MESHDECK_ARCHIVE_DIR:-$STATE_DIR/archive}"
-MESH_BIN="${MESHDECK_BIN:-mesh}"
+MESH_BIN="${MESHDECK_BIN:-meshdeck}"
+
+if ! command -v "$MESH_BIN" >/dev/null 2>&1 && [[ ! -x "$MESH_BIN" ]]; then
+  printf 'meshdeck: command not found: MESHDECK_BIN=%s (install meshdeck or set MESHDECK_BIN)\n' "$MESH_BIN" >&2
+  exit 127
+fi
 
 mkdir -p "$INBOX_DIR" "$ARCHIVE_DIR"
 chmod 700 "$STATE_DIR" "$INBOX_DIR" "$ARCHIVE_DIR"

@@ -61,7 +61,7 @@ enrollment or radio configuration changes were made.
 ## Recovery
 
 Private on-host source archives and consistent SQLite backup:
-`/home/ddropkick/mesh-bridge-backups/telemetry-collection-20261106-211533`.
+`~/mesh-bridge-backups/telemetry-collection-20261106-211533`.
 This directory also retains the release bundle and migration validation record.
 Both production repositories have `rollback/telemetry-20261106` pointing to their
 previous commits (`a7501bd` core and `4d183b2` web).

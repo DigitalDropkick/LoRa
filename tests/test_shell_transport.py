@@ -13,14 +13,14 @@ from meshdeck.shell_transport import AUDITED_FIRMWARE, call, receive
 
 def fixture():
     raw = mesh_pb2.MeshPacket(
-        to=0xCBA00F77,
+        to=0x10000077,
         id=123,
         pki_encrypted=True,
         public_key=b"k" * 32,
         rx_time=int(time.time()),
         transport_mechanism=1,
     )
-    setattr(raw, "from", 0xBD63D91C)
+    setattr(raw, "from", 0x1000001C)
     raw.decoded.payload = b"!sh uptime"
     raw.decoded.portnum = 1
     iface = SimpleNamespace(
@@ -45,7 +45,7 @@ def test_exact_packet_evidence_not_nodedb():
     assert event["firmware_verified"] is True
     assert event["reply_policy_safe"] is True
     assert event["transport_mechanism"] == 1
-    assert event["sender"] == "!bd63d91c" and event["target"] == "!cba00f77"
+    assert event["sender"] == "!1000001c" and event["target"] == "!10000077"
     iface.metadata.firmware_version = "new-unaudited"
     assert receive({"raw": raw}, spec, iface)["firmware_verified"] is False
 
@@ -75,14 +75,14 @@ def test_replies_force_pki_and_bound_encoded_bytes():
     radio = SimpleNamespace(iface=iface, spec=spec)
     args = {
         "text": "é" * 90,
-        "to": "!bd63d91c",
+        "to": "!1000001c",
         "key": base64.b64encode(b"k" * 32).decode(),
         "reply_id": 123,
     }
     call(radio, "shell_send", args)
     kw = iface.sendData.call_args.kwargs
     assert kw["pkiEncrypted"] is True and kw["publicKey"] == b"k" * 32
-    assert kw["destinationId"] == 0xBD63D91C and kw["wantAck"] is False
+    assert kw["destinationId"] == 0x1000001C and kw["wantAck"] is False
     assert kw["channelIndex"] == 0
     for bad in (
         {"to": "!ffffffff"},
@@ -113,7 +113,7 @@ def test_daemon_reserves_shell_before_broadcast():
     from meshdeck.daemon import RadioDaemon
 
     daemon = RadioDaemon.__new__(RadioDaemon)
-    daemon.session = SimpleNamespace(snapshot={"local_id": "!cba00f77"})
+    daemon.session = SimpleNamespace(snapshot={"local_id": "!10000077"})
     daemon.shell_bridge = Mock()
     daemon.shell_bridge.consume.return_value = True
     daemon._broadcast({"text": "!sh malformed"})  # No clients_lock accessed.

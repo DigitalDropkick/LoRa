@@ -66,11 +66,11 @@ def test_pin_badge_requires_node_and_full_key_match(tmp_path):
     key = bytes(range(32))
     path = tmp_path / "shell-bridge.json"
     st_toml = tmp_path / "station.toml"
-    st_toml.write_text('[station]\nlocal_node_id = "!cba00f77"\npinned_node_id = "!bd63d91c"\n')
+    st_toml.write_text('[station]\nlocal_node_id = "!10000077"\npinned_node_id = "!1000001c"\n')
     st_toml.chmod(0o600)
     save_config(path, dict(DEFAULTS, public_key=base64.b64encode(key).decode()))
     bridge = SimpleNamespace(path=path, status=lambda: {"fingerprint_prefix": "unused"})
-    matching = {"id": "!bd63d91c", **public_identity({"publicKey": base64.b64encode(key).decode()})}
+    matching = {"id": "!1000001c", **public_identity({"publicKey": base64.b64encode(key).decode()})}
     nodes = [
         matching,
         dict(matching, id="!12345678"),
@@ -154,18 +154,18 @@ def test_reserved_request_sees_fresh_signal_without_persisting_command(tmp_path)
         store,
         lambda event: snapshots.append(dict(session.snapshot["nodes"][0])),
     )
-    session.snapshot = {"nodes": [{"id": "!bd63d91c", "last_heard": 1}]}
+    session.snapshot = {"nodes": [{"id": "!1000001c", "last_heard": 1}]}
     session._event(
         {
             "kind": "message",
             "direction": "in",
             "text": "!sh .mesh",
-            "sender": "!bd63d91c",
+            "sender": "!1000001c",
             "rx_time": 100,
             "snr": 3.5,
             "rssi": -90,
         }
     )
-    assert snapshots == [{"id": "!bd63d91c", "last_heard": 100, "snr": 3.5, "rssi": -90}]
+    assert snapshots == [{"id": "!1000001c", "last_heard": 100, "snr": 3.5, "rssi": -90}]
     assert store.history("anything") == []
     store.close()

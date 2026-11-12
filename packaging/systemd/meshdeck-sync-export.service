@@ -3,4 +3,6 @@ Description=MeshDeck Second Listening Post Observation Export
 
 [Service]
 Type=oneshot
-ExecStart=%h/LoRa/scripts/sync-observations.sh
+Environment=MESHDECK_BIN=meshdeck
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env bash %h/.local/share/meshdeck/scripts/sync-observations.sh

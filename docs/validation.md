@@ -46,10 +46,10 @@ in this record. These checks only print device metadata and counts.
 The isolated environment is retained at:
 
 ```text
-/home/ddropkick/.local/share/meshdeck-test-__4pjo6v/.venv
+~/.local/share/meshdeck-test-__4pjo6v/.venv
 ```
 
-`/home/ddropkick/.local/bin/meshdeck` points to its executable. The saved
+`~/.local/bin/meshdeck` points to its executable. The saved
 `Frankenstein` profile selects the radio's stable `/dev/serial/by-id/` path.
 Neither a system service nor an AI provider is needed. Frank's agent setup was
 not modified.
@@ -57,7 +57,7 @@ not modified.
 From the development computer:
 
 ```bash
-ssh -t frank '/home/ddropkick/.local/bin/meshdeck --profile Frankenstein'
+ssh -t frank '~/.local/bin/meshdeck --profile Frankenstein'
 ```
 
 From a shell already on Frankenstein:

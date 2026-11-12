@@ -76,9 +76,9 @@ Tailscale service after installation, with all three regional aerial layers load
 
 ## Release and rollback
 
-Staging: `/home/ddropkick/meshdeck-map-expansion-20261107`.
+Staging: `~/meshdeck-map-expansion-20261107`.
 Private source/database backups:
-`/home/ddropkick/mesh-bridge-backups/kentucky-expansion-20261107-2117`.
+`~/mesh-bridge-backups/kentucky-expansion-20261107-2117`.
 The consistent SQLite backup and the fresh
 `history-preinstall-20261107-222141.sqlite3` both passed integrity checks and
 retained all 138 baseline diagnostic IDs. No active/paused sweep or unexpired
@@ -114,7 +114,7 @@ Rollback requires a clean web checkout. Preserve any new owner changes before
 switching branches. On SER3D:
 
 ```sh
-cd /home/ddropkick/LoRa-web
+cd ~/LoRa-web
 git status --short  # Stop if this lists any local changes.
 git switch rollback/kentucky-expansion-20261107
 python3 - <<'PY'

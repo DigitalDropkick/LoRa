@@ -172,6 +172,11 @@ def parser() -> argparse.ArgumentParser:
         help="Preview non-responders from last sweep at hop limit 5",
     )
     sweep.add_argument(
+        "--include-mqtt-only",
+        action="store_true",
+        help="Include nodes without LoRa reception evidence in the last 30 days",
+    )
+    sweep.add_argument(
         "--dry-run", action="store_true", help="Preview ordered node list without transmitting"
     )
     survey_p = sub.add_parser(
@@ -531,6 +536,8 @@ def execute(args, store, output=emit) -> int:
             sweep_argv.extend(["--frontier", str(args.frontier)])
         if getattr(args, "escalate", False):
             sweep_argv.append("--escalate")
+        if getattr(args, "include_mqtt_only", False):
+            sweep_argv.append("--include-mqtt-only")
         for target in args.target or []:
             sweep_argv.extend(["--target", target])
         if args.dry_run:
@@ -1213,3 +1220,7 @@ def main(argv=None):
     else:
         print(f"MeshDeck: {message}", file=sys.stderr)
     return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

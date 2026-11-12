@@ -78,7 +78,7 @@ def test_starters_receive_host_snapshot_and_fit_one_chunk():
                 "failed_count": 0,
             },
             "mesh": {
-                "local_id": "!cba00f77",
+                "local_id": "!10000077",
                 "connected": True,
                 "node_count": 12,
                 "heard_1h": 5,

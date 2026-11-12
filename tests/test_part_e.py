@@ -20,8 +20,8 @@ from meshdeck.storage import Store
 
 
 def _make_envelope_bytes(
-    gateway_id: str = "!b4cb0e30",
-    sender_num: int = 0xBD63D91C,
+    gateway_id: str = "!10000030",
+    sender_num: int = 0x1000001C,
     packet_id: int = 1001,
     hop_start: int = 3,
     hop_limit: int = 3,
@@ -52,11 +52,11 @@ def _make_envelope_bytes(
 
 def test_e1_parse_service_envelope_allowlist_and_map_report():
     raw = _make_envelope_bytes(payload=b"PRIVATE_DM_BODY_DO_NOT_READ")
-    ev = parse_mqtt_service_envelope("msh/US/2/e/LongFast/!b4cb0e30", raw, observed_at=1000.0)
+    ev = parse_mqtt_service_envelope("msh/US/2/e/LongFast/!10000030", raw, observed_at=1000.0)
     assert ev is not None
     assert ev["kind"] == "mqtt_envelope"
-    assert ev["gateway_id"] == "!b4cb0e30"
-    assert ev["sender"] == "!bd63d91c"
+    assert ev["gateway_id"] == "!10000030"
+    assert ev["sender"] == "!1000001c"
     assert ev["packet_id"] == 1001
     assert ev["hop_start"] == 3
     assert ev["hop_limit"] == 3
@@ -80,7 +80,7 @@ def test_e1_parse_service_envelope_allowlist_and_map_report():
         portnum=int(portnums_pb2.PortNum.MAP_REPORT_APP),
         payload=mr.SerializeToString(),
     )
-    ev_mr = parse_mqtt_service_envelope("msh/US/2/e/LongFast/!b4cb0e30", raw_mr, observed_at=1005.0)
+    ev_mr = parse_mqtt_service_envelope("msh/US/2/e/LongFast/!10000030", raw_mr, observed_at=1005.0)
     assert ev_mr is not None
     assert "map_report" in ev_mr["populated_fields"]
     assert ev_mr["map_report"]["firmware_version"] == "2.7.26"
@@ -91,24 +91,24 @@ def test_e1_parse_service_envelope_allowlist_and_map_report():
 
 def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     st = Store(tmp_path)
-    scope = "radio:!cba00f77"
+    scope = "radio:!10000077"
     now = 1794440000.0
     # 1. Measure a real RF link first so we can check duplicates_measured
     st.record_link(
         scope,
         event_id="tr-1",
-        from_node="!bd63d91c",
-        to_node="!b4cb0e30",
+        from_node="!1000001c",
+        to_node="!10000030",
         source_kind="traceroute",
         snr=8.0,
         observed=now - 100,
     )
     # 2. Record a direct gateway-report envelope (hop_start == hop_limit == 3)
     ev1 = parse_mqtt_service_envelope(
-        "msh/US/2/e/LongFast/!b4cb0e30",
+        "msh/US/2/e/LongFast/!10000030",
         _make_envelope_bytes(
-            gateway_id="!b4cb0e30",
-            sender_num=0xBD63D91C,
+            gateway_id="!10000030",
+            sender_num=0x1000001C,
             packet_id=5001,
             hop_start=3,
             hop_limit=3,
@@ -125,10 +125,10 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
 
     # Another packet from same sender to same gateway within 10 minutes updates rollup median SNR without adding a second mesh_links row  # noqa: E501
     ev2 = parse_mqtt_service_envelope(
-        "msh/US/2/e/LongFast/!b4cb0e30",
+        "msh/US/2/e/LongFast/!10000030",
         _make_envelope_bytes(
-            gateway_id="!b4cb0e30",
-            sender_num=0xBD63D91C,
+            gateway_id="!10000030",
+            sender_num=0x1000001C,
             packet_id=5002,
             hop_start=3,
             hop_limit=3,
@@ -140,12 +140,12 @@ def test_e1_gateway_links_dedup_rate_limit_relay_and_separation(tmp_path):
     assert r2["recorded"] is True
     assert r2["links_added"] == 0
 
-    # 3. 1-hop relay gateway link: sender !8f692808 relayed via !bd63d91c (low byte 0x1c == 28) to gateway !b4cb0e30  # noqa: E501
+    # 3. 1-hop relay gateway link: sender !10000008 relayed via !1000001c (low byte 0x1c == 28) to gateway !10000030  # noqa: E501
     ev_relay = parse_mqtt_service_envelope(
-        "msh/US/2/e/LongFast/!b4cb0e30",
+        "msh/US/2/e/LongFast/!10000030",
         _make_envelope_bytes(
-            gateway_id="!b4cb0e30",
-            sender_num=0x8F692808,
+            gateway_id="!10000030",
+            sender_num=0x10000008,
             packet_id=5003,
             hop_start=3,
             hop_limit=2,
@@ -189,12 +189,12 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
     inbox_dir.mkdir(parents=True, exist_ok=True)
 
     st_rem = Store(db1)
-    rem_scope = "radio:!8f692808"
+    rem_scope = "radio:!10000008"
     st_rem.record_link(
         rem_scope,
         event_id="rem-lk-1",
-        from_node="!bd63d91c",
-        to_node="!8f692808",
+        from_node="!1000001c",
+        to_node="!10000008",
         source_kind="direct",
         snr=7.5,
         observed=1794440000.0,
@@ -241,7 +241,7 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
     assert (sync_dir / "archive" / spool_file.name).is_file()
 
     st_pri = Store(db2)
-    summary = st_pri.stations_summary(primary_scope="radio:!cba00f77")
+    summary = st_pri.stations_summary(primary_scope="radio:!10000077")
     assert summary["secondary_count"] == 1
     sec = [s for s in summary["stations"] if s["scope"] == "station:mtsterling"][0]
     assert sec["link_count"] == 1
@@ -251,35 +251,35 @@ def test_e2_second_station_scripts_and_stations_summary(tmp_path):
 def test_e3_neighbor_reports_do_next_and_source_counts(tmp_path, monkeypatch):
     cfg_file = tmp_path / "station.toml"
     cfg_file.write_text(
-        'local_node_id = "!cba00f77"\nown_node_ids = ["!cba00f77", "!b4cb0e30"]\n',
+        'local_node_id = "!10000077"\nown_node_ids = ["!10000077", "!10000030"]\n',
         encoding="utf-8",
     )
     cfg_file.chmod(0o600)
     monkeypatch.setenv("MESHDECK_STATION_CONFIG", str(cfg_file))
     now = 1794440000.0
     nodes = [
-        {"id": "!cba00f77", "name": "DD Rook Radio", "local": True},
-        {"id": "!b4cb0e30", "name": "DDropkick Solar"},
+        {"id": "!10000077", "name": "DD Rook Radio", "local": True},
+        {"id": "!10000030", "name": "DDropkick Solar"},
     ]
-    # When !cba00f77 reported neighbors within 24h but !b4cb0e30 did not, Do Next flags !b4cb0e30
-    obs = [{"kind": "neighborinfo", "node": "!cba00f77", "observed": now - 3600}]
-    res = next_actions(nodes, [], observations=obs, link_rows=[], scope="radio:!cba00f77", now=now)
+    # When !10000077 reported neighbors within 24h but !10000030 did not, Do Next flags !10000030
+    obs = [{"kind": "neighborinfo", "node": "!10000077", "observed": now - 3600}]
+    res = next_actions(nodes, [], observations=obs, link_rows=[], scope="radio:!10000077", now=now)
     nb_actions = [a for a in res["actions"] if a["category"] == "neighbor_info"]
     assert len(nb_actions) == 1
-    assert nb_actions[0]["target"] == "!b4cb0e30"
-    assert "Neighbor Info appears off on DDropkick Solar (!b4cb0e30)" in nb_actions[0]["summary"]
+    assert nb_actions[0]["target"] == "!10000030"
+    assert "Neighbor Info appears off on DDropkick Solar (!10000030)" in nb_actions[0]["summary"]
 
     # Verify source_counts breaks down links by source
     rows = [
         {
-            "scope": "radio:!cba00f77",
+            "scope": "radio:!10000077",
             "from_node": "!a",
             "to_node": "!b",
             "source_kind": "traceroute",
             "observed": now - 10,
         },
         {
-            "scope": "radio:!cba00f77",
+            "scope": "radio:!10000077",
             "from_node": "!a",
             "to_node": "!b",
             "source_kind": "neighborinfo",
@@ -293,7 +293,7 @@ def test_e3_neighbor_reports_do_next_and_source_counts(tmp_path, monkeypatch):
             "observed": now - 10,
         },
         {
-            "scope": "radio:!cba00f77",
+            "scope": "radio:!10000077",
             "from_node": "!e",
             "to_node": "!f",
             "source_kind": "gateway-report",
@@ -306,3 +306,26 @@ def test_e3_neighbor_reports_do_next_and_source_counts(tmp_path, monkeypatch):
     assert sc["second_station"]["observations"] == 1
     assert sc["gateway-report"]["observations"] == 1
     assert sc["gateway-report"]["evidence_label"] == GATEWAY_EVIDENCE_LABEL
+
+
+def test_d1_transmitters_doc_matches_code_constants():
+    from meshdeck.daemon import FOLLOWUP_COOLDOWN, RESPONDER_PUBLIC_FLOOR, RESPONDER_SENDER_COOLDOWN
+    from meshdeck.delivery import MIN_ATTEMPT_INTERVAL
+    from meshdeck.diagnostics import COOLDOWN
+    from meshdeck.sweeps import CHANNEL_HOLD, MIN_INTERVAL, TX_HOLD
+
+    doc_path = Path(__file__).resolve().parents[1] / "docs" / "transmitters.md"
+    text = doc_path.read_text(encoding="utf-8")
+    assert f"COOLDOWN = {COOLDOWN}" in text
+    assert f"{COOLDOWN}s" in text and "station trace cooldown" in text
+    assert f"CHANNEL_HOLD = {CHANNEL_HOLD}" in text
+    assert f"channelUtilization >= {CHANNEL_HOLD}%" in text
+    assert f"TX_HOLD = {TX_HOLD}" in text
+    assert f"airUtilTx >= {TX_HOLD}%" in text
+    assert f"MIN_INTERVAL = {MIN_INTERVAL}" in text
+    assert f"MIN_ATTEMPT_INTERVAL = {MIN_ATTEMPT_INTERVAL}" in text
+    assert f"RESPONDER_SENDER_COOLDOWN = {RESPONDER_SENDER_COOLDOWN}" in text
+    assert f"RESPONDER_PUBLIC_FLOOR = {RESPONDER_PUBLIC_FLOOR}" in text
+    assert f"FOLLOWUP_COOLDOWN = {FOLLOWUP_COOLDOWN}" in text
+    assert "airUtilTx >= 8%" not in text
+    assert "(60s station" not in text

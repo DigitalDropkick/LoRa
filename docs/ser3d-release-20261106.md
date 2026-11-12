@@ -23,7 +23,7 @@ for the operator; service and UI checks do not prove an RF round trip.
 ## MQTT credential loading
 
 The previously embedded broker credentials are now loaded from
-`/home/ddropkick/.config/meshdeck/mqtt-proxy.json` when the radio worker starts
+`~/.config/meshdeck/mqtt-proxy.json` when the radio worker starts
 its MQTT proxy, including reconnection. The file contains exactly `username`
 and `password` string fields, must be owned by the service user, and must have
 private permissions (0600). Symlinks and oversized files are rejected. Missing
@@ -41,7 +41,7 @@ commands, issue reports or GitHub.
 
 The private pre-upgrade source archive and SQLite backup on SER3D are in:
 
-`/home/ddropkick/mesh-bridge-backups/network-diagnostics-20261106-164832`
+`~/mesh-bridge-backups/network-diagnostics-20261106-164832`
 
 The SQLite backup was created through SQLite's backup API and passed quick_check.
 The source archive preserves the complete dirty deployment before this upgrade,

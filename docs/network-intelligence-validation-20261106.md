@@ -49,7 +49,7 @@ remain separate. Feature branches are `feat/phase2-network-intelligence` and
 ## Deployment and rollback
 
 Source and consistent SQLite backups are private on SER3D at:
-`/home/ddropkick/mesh-bridge-backups/phase2-20261106-200917`.
+`~/mesh-bridge-backups/phase2-20261106-200917`.
 The original source archives, integration-time database, manifest/config hashes,
 release bundles, migration report and staging/acceptance logs are retained there.
 Both production repositories have `rollback/phase2-20261106` pointing to their
@@ -62,9 +62,9 @@ or shell operation is active. Preserve any new uncommitted work. Then:
 
 ```sh
 sudo systemctl stop meshdeck-web.service
-git -C /home/ddropkick/LoRa switch rollback/phase2-20261106
+git -C ~/LoRa switch rollback/phase2-20261106
 sudo systemctl restart meshdeck.service
-git -C /home/ddropkick/LoRa-web switch rollback/phase2-20261106
+git -C ~/LoRa-web switch rollback/phase2-20261106
 sudo systemctl start meshdeck-web.service
 ```
 

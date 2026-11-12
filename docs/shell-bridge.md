@@ -9,8 +9,8 @@ when malformed or unauthorized. Shell output also bypasses chat history.
 
 Workstation: ddrop-acer-linux, astro, Ubuntu 24.04.5. Actual radio host: ser3d,
 ddropkick, Ubuntu 24.04.5, reachable as `ddropkick@100.107.203.116` (Tailscale
-name argon-box-1). Runtime checkout `/home/ddropkick/LoRa` is editable-installed
-in `/home/ddropkick/.local/share/pipx/venvs/ddk-meshdeck`.
+name argon-box-1). Runtime checkout `~/LoRa` is editable-installed
+in `~/.local/share/pipx/venvs/ddk-meshdeck`.
 
 Window node: Rook Radio / ROOK `!cba00f77`, HELTEC_MESH_NODE_T114,
 firmware **2.7.26.54e0d8d**; USB CDC `/dev/ttyACM0`; stable path
@@ -18,7 +18,7 @@ firmware **2.7.26.54e0d8d**; USB CDC `/dev/ttyACM0`; stable path
 Portable NodeDB entry: DD Mobile 1 / DDM1 `!bd63d91c`, RAK4631.
 Portable firmware was not independently read through its local connection.
 
-Existing `meshdeck.service` runs `/home/ddropkick/.local/bin/mesh daemon` as
+Existing `meshdeck.service` runs `~/.local/bin/mesh daemon` as
 `ddropkick`; its spawned Python radio worker is the sole serial owner. The existing
 OpenClaw/ping routing, MQTT proxy, reconnect watchdog, radio settings and service
 unit are preserved. The pre-existing watchdog retries at a fixed 10-second
@@ -211,7 +211,7 @@ its already selected source snapshot. Create a Python template with:
 ```
 
 You can also drop a standalone `NAME.sh` or `NAME.py` into
-`/home/ddropkick/.local/share/meshdeck/scripts/`. The filename without its extension
+`~/.local/share/meshdeck/scripts/`. The filename without its extension
 is the run word; it starts with a lowercase letter and contains at most 32
 lowercase letters, digits, underscores or hyphens. The folder and files must belong
 to ddropkick and must not be writable by group/others; use directory mode 0700 and

@@ -34,7 +34,7 @@ def test_f1_site_log_crud_search_save_and_what_if(tmp_path):
     tdir = tmp_path / "terrain"
     _write_flat_hgt(tdir, 38, -85, 250)
     st = Store(tmp_path)
-    scope = "radio:!cba00f77"
+    scope = "radio:!10000077"
     now = 1794440000.0
 
     # Verify all required site statuses work
@@ -95,13 +95,13 @@ def test_f1_site_log_crud_search_save_and_what_if(tmp_path):
             "scope": scope,
             "nodes": [
                 {
-                    "id": "!cba00f77",
+                    "id": "!10000077",
                     "name": "Base",
                     "local": True,
                     "position": {"latitude": 38.2133, "longitude": -84.5499},
                 },
                 {
-                    "id": "!bd63d91c",
+                    "id": "!1000001c",
                     "name": "Pocket V2",
                     "position": {"latitude": 38.2300, "longitude": -84.5400},
                 },
@@ -111,8 +111,8 @@ def test_f1_site_log_crud_search_save_and_what_if(tmp_path):
     st.record_link(
         scope,
         event_id="m1",
-        from_node="!bd63d91c",
-        to_node="!cba00f77",
+        from_node="!1000001c",
+        to_node="!10000077",
         source_kind="direct",
         snr=7.0,
         observed=now,
@@ -162,7 +162,7 @@ def test_f2_coverage_gaps_confirmed_vs_unconfirmed_and_suggest(tmp_path):
         ],
         "surveys": [
             {
-                "node": "!bd63d91c",
+                "node": "!1000001c",
                 "no_reception": [
                     {
                         "started": 1100.0,
@@ -193,7 +193,7 @@ def test_f2_coverage_gaps_confirmed_vs_unconfirmed_and_suggest(tmp_path):
     }
     nodes = [
         {
-            "id": "!cba00f77",
+            "id": "!10000077",
             "name": "Base",
             "local": True,
             "position": {"latitude": 38.2133, "longitude": -84.5499},
@@ -211,21 +211,21 @@ def test_f2_coverage_gaps_confirmed_vs_unconfirmed_and_suggest(tmp_path):
 def test_f3_mesh_census_and_private_node_notes_never_exported(tmp_path, monkeypatch):
     cfg_file = tmp_path / "station.toml"
     cfg_file.write_text(
-        'local_node_id = "!cba00f77"\nown_node_ids = ["!cba00f77", "!b4cb0e30"]\n',
+        'local_node_id = "!10000077"\nown_node_ids = ["!10000077", "!10000030"]\n',
         encoding="utf-8",
     )
     cfg_file.chmod(0o600)
     monkeypatch.setenv("MESHDECK_STATION_CONFIG", str(cfg_file))
 
     st = Store(tmp_path)
-    scope = "radio:!cba00f77"
+    scope = "radio:!10000077"
     now = 1794440000.0
     st.sync_node_archive(
         {
             "scope": scope,
             "nodes": [
                 {
-                    "id": "!cba00f77",
+                    "id": "!10000077",
                     "name": "DD Rook Radio",
                     "local": True,
                     "role": "CLIENT",
@@ -234,7 +234,7 @@ def test_f3_mesh_census_and_private_node_notes_never_exported(tmp_path, monkeypa
                     "last_heard": now - 10,
                 },
                 {
-                    "id": "!b4cb0e30",
+                    "id": "!10000030",
                     "name": "DDropkick Solar",
                     "role": "ROUTER_LATE",
                     "firmware_version": "2.6.11",
@@ -256,7 +256,7 @@ def test_f3_mesh_census_and_private_node_notes_never_exported(tmp_path, monkeypa
         scope,
         event_id="lk1",
         from_node="!aabbccdd",
-        to_node="!cba00f77",
+        to_node="!10000077",
         source_kind="direct",
         snr=9.0,
         observed=now - 50,
@@ -265,7 +265,7 @@ def test_f3_mesh_census_and_private_node_notes_never_exported(tmp_path, monkeypa
         scope,
         event_id="lk2",
         from_node="!aabbccdd",
-        to_node="!b4cb0e30",
+        to_node="!10000030",
         source_kind="traceroute",
         snr=7.5,
         observed=now - 40,
@@ -282,7 +282,7 @@ def test_f3_mesh_census_and_private_node_notes_never_exported(tmp_path, monkeypa
     assert crep["well_placed_clients"][0]["measured_link_count"] == 2
     assert crep["well_placed_clients"][0]["note"] == "PRIVATE_OPERATOR_NOTE_ON_HILLTOP"
     assert len(crep["outdated_fleet_nodes"]) == 1
-    assert crep["outdated_fleet_nodes"][0]["node"] == "!b4cb0e30"
+    assert crep["outdated_fleet_nodes"][0]["node"] == "!10000030"
 
     # Verify private node note is NEVER included in export_observations_jsonl
     exported_jsonl = st.export_observations_jsonl(scope, since=0.0)
