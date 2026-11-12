@@ -529,7 +529,8 @@ def census(
     highest_tuple = _parse_fw_tuple(highest_fw) if highest_fw else (0,)
     fleet_audit = []
     for fid in sorted(fleet_ids):
-        f_fw = (fw_by_node.get(fid) or "").split()[0] or None
+        f_parts = (fw_by_node.get(fid) or "").split()
+        f_fw = f_parts[0] if f_parts else None
         outdated = bool(f_fw and highest_fw and _parse_fw_tuple(f_fw) < highest_tuple)
         nrec = node_map.get(fid) or {}
         fleet_audit.append(
