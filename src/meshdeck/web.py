@@ -120,6 +120,29 @@ def create_app(data, access, maps_dir: Path | None = None):
     def stations_route():
         return data.stations()
 
+    @app.get("/api/sites")
+    def sites_route(status: str | None = Query(None, max_length=32)):
+        try:
+            return data.sites(status=status)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/sites/what-if")
+    def sites_what_if_route(names: str = Query(..., max_length=256)):
+        name_list = [x.strip() for x in names.split(",") if x.strip()]
+        try:
+            return data.what_if(name_list)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/gaps")
+    def gaps_route(suggest: bool = False, precise: bool = False):
+        return data.gaps(suggest=suggest, precise=precise)
+
+    @app.get("/api/census")
+    def census_route(days: int = Query(30, ge=1, le=90)):
+        return data.census(days=days)
+
     @app.get("/api/reach")
     def reach():
         return data.reach()

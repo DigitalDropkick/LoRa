@@ -490,6 +490,49 @@ class ObservatoryData:
         state = self.state()
         return self.history.stations_summary(primary_scope=state.get("scope"))
 
+    def sites(self, status: str | None = None):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {"scope": None, "sites": []}
+        return {"scope": scope, "sites": self.history.list_sites(scope, status=status)}
+
+    def what_if(self, site_names: list[str]):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {
+                "scope": None,
+                "sites": [],
+                "measured_unlocked_nodes": [],
+                "gateway_reported_unlocked_nodes": [],
+            }
+        return self.history.what_if_sites(scope, site_names)
+
+    def gaps(self, suggest: bool = False, precise: bool = False):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {"scope": None, "gap_count": 0, "gaps": [], "suggestions": []}
+        priv = "precise" if precise else "generalized"
+        return self.history.gaps_report(scope, suggest=suggest, privacy=priv)
+
+    def census(self, days: float = 30.0):
+        state = self.state()
+        scope = state.get("scope")
+        if not scope:
+            return {
+                "scope": None,
+                "active_node_count": 0,
+                "by_role": {},
+                "by_firmware": {},
+                "by_hardware": {},
+                "by_evidence_source": {},
+                "well_placed_clients": [],
+                "fleet_firmware_audit": [],
+            }
+        return self.history.census_report(scope, window_days=days)
+
     def close(self):
         self.history.close()
 

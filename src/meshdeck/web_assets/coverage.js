@@ -248,3 +248,6 @@
 
 // E1: Gateway-reported, unverified link layer label
 window.MESHDECK_GATEWAY_EVIDENCE_LABEL = 'gateway-reported, unverified';
+
+// F1, F2, F3: Sites layer, gap shading ('seen once, unconfirmed'), and Census card
+window.MESHDECK_GAP_UNCONFIRMED_LABEL = 'seen once, unconfirmed';
