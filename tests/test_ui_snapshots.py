@@ -67,6 +67,7 @@ async def test_ui_baseline_snapshots_ipad_portrait_and_desktop(tmp_path):
                 await pilot.pause(0.1)
                 tabs = app.query_one("#tabs", TabbedContent)
                 for screen_name, tab_id in (
+                    ("home", "home-tab"),
                     ("messages", "messages-tab"),
                     ("nodes", "nodes-tab"),
                     ("channels", "channels-tab"),
@@ -84,3 +85,32 @@ async def test_ui_baseline_snapshots_ipad_portrait_and_desktop(tmp_path):
                     assert baseline_file.is_file(), f"Missing baseline {baseline_file}"
         finally:
             st.close()
+
+
+async def test_ui_starts_and_works_at_50x20_short_compact_and_help_modal(tmp_path):
+    from meshdeck.ui import HelpModal
+
+    st = Store(tmp_path)
+    seed_demo_store(st, now=1794440000.0)
+    app = MeshDeckApp(st, ConnectionSpec("demo"))
+    try:
+        async with app.run_test(size=(50, 20)) as pilot:
+            for _ in range(120):
+                if app.snap and not app.busy:
+                    break
+                await asyncio.sleep(0.05)
+            assert app.snap
+            assert app.size_class == "compact"
+            assert app.root_screen.has_class("compact")
+            assert app.root_screen.has_class("short")
+            await pilot.press("0")
+            await pilot.pause(0.1)
+            assert app.query_one("#tabs", TabbedContent).active == "home-tab"
+            await pilot.press("?")
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, HelpModal)
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            assert not isinstance(app.screen, HelpModal)
+    finally:
+        st.close()

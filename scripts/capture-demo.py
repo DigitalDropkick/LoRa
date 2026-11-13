@@ -22,6 +22,7 @@ DEVICE_SIZES: dict[str, tuple[int, int]] = {
 }
 
 SCREENS: tuple[tuple[str, str], ...] = (
+    ("home", "home-tab"),
     ("messages", "messages-tab"),
     ("nodes", "nodes-tab"),
     ("channels", "channels-tab"),

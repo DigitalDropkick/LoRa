@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import time
@@ -18,7 +19,6 @@ from textual.widgets import (
     Button,
     DataTable,
     Footer,
-    Header,
     Input,
     Label,
     RichLog,
@@ -65,6 +65,50 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class HelpModal(ModalScreen[None]):
+    """Release 2: ? Help overlay listing keys, symbols, colors, and evidence rules."""
+
+    DEFAULT_CSS = """
+    HelpModal { align: center middle; background: $background 75%; }
+    HelpModal > Vertical { width: 76; max-width: 96%; height: auto; max-height: 90%; padding: 1 2;
+        border: round #66e3b0; background: #101e26; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("MeshDeck Help — Keys, Symbols & Evidence Rules", markup=False)
+            yield Static(
+                "Navigation Keys:\n"
+                "  0 / h : Home (Needs you, Mesh now tiles, Recent timeline)\n"
+                "  1     : Messages (Channels, DMs, Send-when-heard queue)\n"
+                "  2     : Nodes (7-day filter, answered-first sort, Node detail)\n"
+                "  4     : Positions / ASCII Map\n"
+                "  8     : Network (Links, Reach, Tests, Sweeps, Terrain, Planning)\n"
+                "  3/5/6/7 : Radio (3 Channels, 5 Settings, 6 Device, 7 Shell)\n"
+                "  /     : Focus filter    m : Message node    r : Trace / Reply\n"
+                "  t     : Telemetry       p : Position req    f : Favorite\n\n"
+                "Symbols & Colors (never color alone):\n"
+                "  ✓ / ● Green  : Good, answered test, delivered DM, heard direct (0 hops)\n"
+                "  ▲     Amber  : Caution, weak signal (-5 to -12 dB), heard relayed, waiting\n"
+                "  ✗     Red    : Problem, failed send, critical alert, or < -12 dB SNR\n"
+                "  ?     Grey   : Unknown, no answer (timed-out / unconfirmed), not tested\n"
+                "  ⌁     Violet : Arrived over the internet (MQTT) or gateway-reported\n\n"
+                "Evidence Rules:\n"
+                "  • Cached NodeDB entries and heard packets show visibility, not reachability.\n"
+                "  • On a channel, an ACK means another node repeated the packet (✓ relayed).\n"
+                "  • A timeout is shown as ? no answer, never as failed.\n"
+                "  • SNR display thresholds (>= -5 dB good, -5..-12 dB weak) are display-only.",
+                markup=False,
+            )
+            yield Button("Close (Esc)", id="close-help", variant="primary")
+
+    def on_button_pressed(self, _event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def key_escape(self) -> None:
+        self.dismiss(None)
+
+
 class MessageInput(Input):
     """Composer-only history bindings; printable keys remain ordinary input."""
 
@@ -84,6 +128,9 @@ class MeshDeckApp(App):
         ("ctrl+q", "quit", "Quit"),
         ("ctrl+r", "refresh", "Refresh"),
         ("ctrl+d", "disconnect", "Disconnect"),
+        ("0", "tab_home", "Home"),
+        ("h", "tab_home", "Home"),
+        ("?", "open_help", "Help"),
         ("1", "tab_messages", "Msg"),
         ("2", "tab_nodes", "Nodes"),
         ("3", "tab_channels", "Channels"),
@@ -135,6 +182,18 @@ class MeshDeckApp(App):
     #shell-content { height: 1fr; }
     #shell-refresh { min-width: 10; }
     #shell-test { width: 1fr; }
+    #header-bar { height: 1; background: #152832; color: #66e3b0; padding: 0 1; }
+    #status { height: 1; width: 1fr; padding: 0 1; color: #66e3b0; }
+    #connection-bar.collapsed { display: none; }
+    #five-nav { height: 1; background: #102029; padding: 0 1; }
+    #five-nav Button, .subnav Button {
+        height: 1; min-width: 8; margin-right: 1; border: none; padding: 0 1;
+    }
+    #home-tiles { height: auto; margin: 1 0; }
+    #home-needs-you, #home-recent {
+        height: auto; border: round #244a54; padding: 0 1; margin-bottom: 1;
+    }
+    Screen.short #home-tiles, Screen.short Footer { display: none; }
     """
 
     def __init__(self, store, spec=None):
@@ -158,6 +217,8 @@ class MeshDeckApp(App):
         self.history_index = None
         self.history_draft = ""
         self.unread_messages = 0
+        self.nodes_7d_only = True
+        self.size_class = "regular"
 
     def activate_tab(self, pane_id):
         tabs = self.view("#tabs", TabbedContent)
@@ -167,6 +228,25 @@ class MeshDeckApp(App):
             self.set_focus(None)
             tabs.active = pane_id
             tabs.get_tab(pane_id).focus()
+
+    def on_resize(self, event) -> None:
+        w, h = event.size.width, event.size.height
+        cls = "compact" if w < 70 else ("regular" if w < 120 else "wide")
+        self.size_class = cls
+        if self.root_screen is not None:
+            self.root_screen.set_class(w < 70, "compact")
+            self.root_screen.set_class(70 <= w < 120, "regular")
+            self.root_screen.set_class(w >= 120, "wide")
+            self.root_screen.set_class(h < 30, "short")
+
+    def action_open_help(self):
+        self.push_screen(HelpModal())
+
+    def action_tab_home(self):
+        self.activate_tab("home-tab")
+
+    def action_tab_radio(self):
+        self.activate_tab("channels-tab")
 
     def action_tab_diagnostics(self):
         self.activate_tab("diagnostics-tab")
@@ -245,7 +325,19 @@ class MeshDeckApp(App):
             )
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        with Horizontal(id="header-bar"):
+            yield Button("Menu", id="menu-btn")
+            yield Static(
+                "Disconnected · Choose a USB port, or select Demo to explore.", id="status"
+            )
+            yield Button("Connection", id="toggle-conn-btn")
+            yield Button("? Help", id="help-btn")
+        with Horizontal(id="five-nav"):
+            yield Button("0 Home", id="nav-home")
+            yield Button("1 Messages", id="nav-messages")
+            yield Button("2 Nodes", id="nav-nodes")
+            yield Button("8 Network", id="nav-network")
+            yield Button("3 Radio", id="nav-radio")
         with Horizontal(id="connection-bar"):
             yield Select(
                 [
@@ -266,8 +358,23 @@ class MeshDeckApp(App):
             )
             yield Button("Connect", variant="success", id="connect")
             yield Button("Disconnect", id="disconnect")
-        yield Static("Disconnected · Choose a USB port, or select Demo to explore.", id="status")
         with TabbedContent(initial="messages-tab", id="tabs"):
+            with TabPane("Home", id="home-tab"):
+                with VerticalScroll(id="home-scroll"):
+                    yield Static(
+                        "NEEDS YOU\nNothing needs you right now.", id="home-needs-you", markup=False
+                    )
+                    yield Static(
+                        "MESH NOW\nConnect to a radio to view live tiles.",
+                        id="home-tiles",
+                        markup=False,
+                    )
+                    with Horizontal(classes="toolbar"):
+                        yield Button("Resume sweep", id="home-resume-sweep")
+                        yield Button("Preview sweep", id="home-preview-sweep")
+                        yield Button("Open Nodes", id="home-open-nodes")
+                        yield Button("Open Network", id="home-open-network")
+                    yield Static("RECENT\nNo recent activity.", id="home-recent", markup=False)
             with TabPane("Messages", id="messages-tab"):
                 with Horizontal(classes="toolbar"):
                     yield Select([], prompt="Connect to choose a conversation", id="conversation")
@@ -284,9 +391,12 @@ class MeshDeckApp(App):
                     yield Button("Send", variant="success", id="send")
                     yield Button("Queue until heard", id="queue-send")
             with TabPane("Nodes", id="nodes-tab"):
-                yield Input(
-                    placeholder="Filter nodes by name or !id (/ to focus)", id="node-filter"
-                )
+                with Horizontal(classes="toolbar"):
+                    yield Input(
+                        placeholder="Filter nodes by name or !id (/ to focus)", id="node-filter"
+                    )
+                    yield Button("Last 7 days", id="nodes-7d-btn")
+                    yield Button("Map (4)", id="nodes-map-btn")
                 yield DataTable(id="nodes-table", cursor_type="row")
                 yield Static("Select a node for details and actions.", id="node-detail")
                 with Horizontal(classes="toolbar"):
@@ -295,6 +405,10 @@ class MeshDeckApp(App):
                     yield Button("Trace", id="traceroute")
                     yield Button("Position", id="position-request")
                     yield Button("Favorite", id="favorite")
+                    yield Input(
+                        placeholder="Private local note for selected node", id="node-note-input"
+                    )
+                    yield Button("Save note", id="node-note-save")
             with TabPane("Channels", id="channels-tab"):
                 yield Static(
                     "Channel keys stay hidden. Select an enabled channel to rename it.",
@@ -705,13 +819,134 @@ class MeshDeckApp(App):
         )
         recent = recently_heard_count(nodes, obs_map, window=3600, now=now)
         own = next((node for node in nodes if node.get("local")), {})
-        local = f"{own.get('short_name') or own.get('name') or ''} {self.snap.get('local_id', '')}"
         armed = "ARMED" if self.shell_state.get("execution_enabled") else "DISABLED"
         mqtt = self.snap.get("mqtt_proxy", "unknown")
+        from meshdeck.ui_format import fmt_percent, fmt_time
+
+        own_m = own.get("metrics") or {}
+        ch_str = fmt_percent(own_m.get("channelUtilization"))
+        short_nm = own.get("short_name") or own.get("name") or self.snap.get("local_id", "RADIO")
+        sh_lbl = "armed" if self.shell_state.get("execution_enabled") else "disabled"
+        mq_lbl = "on" if str(mqtt).lower() in {"connected", "online", "true"} else str(mqtt).lower()
+        t_str = fmt_time(now, now=now)
         self.status(
-            f"{mode} · {local.strip()} · {len(nodes)} total · {recent} <1h · "
-            f"🔒 Shell: {armed} · MQTT: {mqtt}"
+            f"● {short_nm}  {recent}/{len(nodes)} heard  ch {ch_str}  "
+            f"shell {sh_lbl}  mqtt {mq_lbl}  {t_str}  "
+            f"({mode} · {recent} <1h · 🔒 Shell: {armed} · MQTT: {mqtt})"
         )
+        with contextlib.suppress(LookupError, ValueError, TypeError, AttributeError):
+            self.view("#connection-bar").set_class(
+                bool(self.session and self.session.connected), "collapsed"
+            )
+        self.render_home()
+
+    def render_home(self):
+        if not self.view_available() or not self.snap:
+            return
+        from meshdeck.advisor import next_actions
+        from meshdeck.observatory import recently_heard_count
+        from meshdeck.sweeps import load_sweep
+        from meshdeck.ui_format import (
+            fmt_count_of,
+            fmt_percent,
+            fmt_time,
+            fmt_voltage,
+        )
+
+        scope = (
+            (self.session.scope if self.session else None)
+            or self.snap.get("scope")
+            or "radio:local"
+        )
+        nodes = self.snap.get("nodes", [])
+        now = time.time()
+        hist = self.store.diagnostic_history(scope, limit=500) if scope else []
+        obs = self.store.observation_history(scope, limit=500) if scope else []
+        diag_obs = self.store.diagnostic_observations(scope) if scope else {}
+        lks = self.store.link_rows(scope) if scope else []
+        dels = self.store.delivery_tests(scope, limit=200) if scope else []
+        sw = (
+            load_sweep(self.store, scope)
+            if scope
+            else {"state": "idle", "completed": 0, "remaining": 0}
+        )
+        nxt = next_actions(nodes, hist, obs, diag_obs, lks, dels, scope=scope, now=now)
+
+        needs_lines = []
+        if sw.get("state") == "paused":
+            needs_lines.append(
+                f"▸ Sweep paused, {sw.get('remaining', 0)} of {sw.get('total', 0)} left  [Resume] [Cancel]"  # noqa: E501
+            )
+        q_sum = self.store.queue_summary(scope, now=now) if scope else {"queued": 0}
+        if q_sum.get("queued", 0) > 0:
+            needs_lines.append(f"▸ {q_sum['queued']} message(s) waiting in send-when-heard queue")
+        for act in (nxt.get("actions") or [])[:5]:
+            needs_lines.append(
+                f"▸ {act.get('title') or act.get('summary')} — {act.get('reason', '')}"
+            )
+        needs_body = "\n".join(needs_lines[:5]) if needs_lines else "Nothing needs you right now."
+        with contextlib.suppress(LookupError, ValueError, TypeError, AttributeError):
+            self.view("#home-needs-you", Static).update(Text("NEEDS YOU\n" + display(needs_body)))
+
+        own = next((n for n in nodes if n.get("local")), {})
+        own_m = own.get("metrics") or {}
+        rec_cnt = recently_heard_count(nodes, diag_obs, window=3600, now=now)
+        ans_runs = [r for r in hist if r.get("state") in {"responded", "late-response"}]
+        ans_nodes = len({r.get("destination") for r in ans_runs})
+        lrep = (
+            self.store.links_report(scope, now=now)
+            if scope
+            else {"backbone": [], "critical_nodes": []}
+        )
+        bb_cnt = len(lrep.get("backbone") or [])
+        cr_cnt = len(lrep.get("critical_nodes") or [])
+        ch_p = fmt_percent(own_m.get("channelUtilization"))
+        v_str = fmt_voltage(own_m.get("voltage"))
+        pwr_str = (
+            "ext pwr"
+            if (own.get("local") or own_m.get("batteryLevel") == 101)
+            else fmt_percent(own_m.get("batteryLevel"))
+        )
+        tiles_text = (
+            "MESH NOW\n"
+            f"  [Heard 1h: {rec_cnt} of {len(nodes)}]   "
+            f"[Responding: {ans_nodes} nodes ({fmt_count_of(len(ans_runs), len(hist))})]   "
+            f"[Backbone: {bb_cnt} links ({cr_cnt} critical)]\n"
+            f"  [Channel: {ch_p}]   "
+            f"[Battery: {pwr_str} · {v_str}]   "
+            f"[Queue: {q_sum.get('queued', 0)} waiting · Sweep: {sw.get('state', 'idle')}]"
+        )
+        with contextlib.suppress(LookupError, ValueError, TypeError, AttributeError):
+            self.view("#home-tiles", Static).update(Text(display(tiles_text)))
+
+        names = {n["id"]: n.get("name", n["id"]) for n in nodes}
+        rec_events = []
+        for m in self.store.history(scope, limit=10) if scope else []:
+            who = (
+                "You"
+                if m.get("direction") == "out"
+                else names.get(m.get("sender"), m.get("sender"))
+            )
+            rec_events.append(
+                (
+                    float(m.get("time") or 0),
+                    f"{fmt_time(m.get('time'), now=now)}  {who}: {m.get('text', '')[:42]}  ({m.get('status')})",  # noqa: E501
+                )
+            )
+        for r in ans_runs[:8]:
+            t_ev = float(r.get("response_time") or r.get("requested") or 0)
+            rec_events.append(
+                (
+                    t_ev,
+                    f"{fmt_time(t_ev, now=now)}  Route test to {names.get(r.get('destination'), r.get('destination'))} answered",  # noqa: E501
+                )
+            )
+        rec_events.sort(key=lambda x: -x[0])
+        rec_body = (
+            "\n".join(line for _, line in rec_events[:12]) if rec_events else "No recent activity."
+        )
+        with contextlib.suppress(LookupError, ValueError, TypeError, AttributeError):
+            self.view("#home-recent", Static).update(Text("RECENT\n" + display(rec_body)))
 
     def render_nodes(self):
         table = self.view("#nodes-table", DataTable)
@@ -785,18 +1020,25 @@ class MeshDeckApp(App):
                     style="dim",
                 )
             )
+        last_day = None
         for row in rows:
+            dt = datetime.fromtimestamp(row["time"])
+            day_lbl = dt.strftime("%a %b %d")
+            if day_lbl != last_day:
+                last_day = day_lbl
+                log.write(Text(f"── {day_lbl} ──", style="dim"))
             who = "You" if row["direction"] == "out" else names.get(row["sender"], row["sender"])
-            stamp = datetime.fromtimestamp(row["time"]).strftime("%m-%d %H:%M")
+            stamp = dt.strftime("%H:%M")
             log.write(
                 Text(
-                    f"{stamp}  {display(who)}  · {self.message_tags(row)}  · #{row['packet_id']}",
+                    f"{display(who)}  {stamp}  (#{row['packet_id']})",
                     style="#66e3b0" if row["direction"] == "out" else "#80bfff",
                 )
             )
             if row.get("reply_id"):
-                log.write(Text(f"↳ reply to #{row['reply_id']}", style="dim"))
-            log.write(Text(display(row["text"])))
+                log.write(Text(f"  ↳ reply to #{row['reply_id']}", style="dim"))
+            log.write(Text("  " + display(row["text"])))
+            log.write(Text("  " + self.message_tags(row), style="dim"))
             log.write("")
 
     @staticmethod
@@ -819,15 +1061,30 @@ class MeshDeckApp(App):
             if row.get("rssi") is not None:
                 tags.append(f"RSSI:{row['rssi']}dBm")
         state = row.get("status", "")
-        tags.append(
-            "✓ ACK"
-            if state == "acknowledged"
-            else "⏳"
-            if state == "queued"
-            else "✕ " + state
-            if state.startswith("failed") or state == "unconfirmed"
-            else state
-        )
+        if row.get("direction") == "in":
+            snr = row.get("snr")
+            qual = (
+                "good"
+                if (isinstance(snr, (int, float)) and snr >= -5)
+                else ("weak" if (isinstance(snr, (int, float)) and snr >= -12) else "poor")
+            )
+            arr = f"RF direct · {qual}" if isinstance(snr, (int, float)) else "⌁ MQTT"
+            tags.append(arr)
+            if state == "acknowledged":
+                tags.append("✓ ACK")
+        else:
+            is_ch = row.get("target") in (None, "^all")
+            tags.append(
+                ("✓ relayed" if is_ch else "✓ delivered")
+                if state in {"acknowledged", "simulated"}
+                else "⏳ sending"
+                if state == "queued"
+                else "? no answer"
+                if state == "unconfirmed"
+                else f"✕ failed ({state})"
+                if state.startswith("failed")
+                else state
+            )
         return " · ".join(tags)
 
     def update_unread_label(self):
@@ -1053,6 +1310,52 @@ class MeshDeckApp(App):
 
     def on_button_pressed(self, event: Button.Pressed):
         ident = event.button.id
+        if ident == "help-btn":
+            self.action_open_help()
+            return
+        if ident == "menu-btn":
+            self.action_command_palette()
+            return
+        if ident == "toggle-conn-btn":
+            bar = self.view("#connection-bar")
+            bar.set_class(not bar.has_class("collapsed"), "collapsed")
+            return
+        if ident in {
+            "nav-home",
+            "nav-messages",
+            "nav-nodes",
+            "nav-network",
+            "nav-radio",
+            "home-open-nodes",
+            "home-open-network",
+            "nodes-map-btn",
+        }:
+            target_tab = {
+                "nav-home": "home-tab",
+                "nav-messages": "messages-tab",
+                "nav-nodes": "nodes-tab",
+                "nav-network": "diagnostics-tab",
+                "nav-radio": "channels-tab",
+                "home-open-nodes": "nodes-tab",
+                "home-open-network": "diagnostics-tab",
+                "nodes-map-btn": "map-tab",
+            }[ident]
+            self.activate_tab(target_tab)
+            return
+        if ident == "nodes-7d-btn":
+            self.nodes_7d_only = not getattr(self, "nodes_7d_only", True)
+            event.button.label = "Last 7 days" if self.nodes_7d_only else "All nodes"
+            self.render_nodes()
+            return
+        if ident == "node-note-save":
+            if self.selected_node and self.session and self.session.scope:
+                note_txt = self.view("#node-note-input", Input).value
+                self.store.set_node_note(self.session.scope, self.selected_node, note_txt)
+                self.notify(f"Saved local note for {self.selected_node}.")
+            return
+        if ident == "queue-send":
+            self.queue_message()
+            return
         if ident == "connect":
             try:
                 previous = self.initial_spec
