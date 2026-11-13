@@ -292,3 +292,123 @@ def test_release2_and_3_app_shell_and_overview_payload(tmp_path):
     assert "ROOK online" in state["station_pill_display"]
     assert "SECRET_DM_TEXT_DO_NOT_LEAK" not in str(state["recent_events"])
     assert any("Message from" in ev["text"] for ev in state["recent_events"])
+
+
+def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from meshdeck.storage import Store
+    from meshdeck.web import create_app
+    from meshdeck.web_data import ObservatoryData
+
+    class _AllowLocal:
+        def allowed(self, _req):
+            return True
+
+    db_path = tmp_path / "history.sqlite3"
+    st = Store(tmp_path)
+    scope = "demo:frankenstein"
+    now = 1794486184.0
+    st.record_link(
+        scope,
+        event_id="lk1",
+        from_node="!12340002",
+        to_node="!12340001",
+        source_kind="direct",
+        snr=6.5,
+        observed=now - 60,
+    )
+    st.record_tester_report(
+        scope,
+        ident="rep1",
+        sender="!12340002",
+        observed=now - 30,
+        channel=0,
+        transport_str="LoRa reception; full path Unknown",
+        hop_start=3,
+        hop_limit=3,
+        snr=6.5,
+        rssi=-70.0,
+        relay_evidence={"status": "resolved", "node": "!12340002"},
+        position={"latitude": 0.11, "longitude": 0.11},
+        position_age=10.0,
+        outcome="replied",
+    )
+    st.save_site(scope, "demo-hill", 0.105, 0.105, height_m=10.0, status="idea", notes="test")
+    st.close()
+
+    snap = {
+        "observatory_version": 1,
+        "scope": scope,
+        "local_id": "!12340001",
+        "demo": True,
+        "connected": True,
+        "snapshot_at": now,
+        "nodes": [
+            {
+                "id": "!12340001",
+                "name": "Frankenstein (demo)",
+                "short_name": "FRNK",
+                "local": True,
+                "hardware": "SIMULATED",
+                "position": {"latitude": 0.10, "longitude": 0.10},
+                "metrics": {
+                    "voltage": 4.32,
+                    "batteryLevel": 101,
+                    "channelUtilization": 3.4,
+                    "airUtilTx": 0.7,
+                    "uptimeSeconds": 3600,
+                },
+            },
+            {
+                "id": "!12340002",
+                "name": "Trail node (demo)",
+                "short_name": "TRL",
+                "local": False,
+                "last_heard": now - 40,
+                "snr": -4.0,
+                "rssi": -102,
+                "hops": 0,
+                "position": {"latitude": 0.11, "longitude": 0.11},
+                "metrics": {"voltage": 3.98, "batteryLevel": 74},
+            },
+        ],
+    }
+    data = ObservatoryData(db_path, tmp_path / "sock", snapshot_reader=lambda _p: snap)
+    client = TestClient(create_app(data, _AllowLocal(), maps_dir=tmp_path / "maps"))
+
+    for ep in (
+        "/api/state",
+        "/api/intelligence",
+        "/api/next",
+        "/api/reach",
+        "/api/links",
+        "/api/hours",
+        "/api/testers",
+        "/api/survey",
+        "/api/stations",
+        "/api/gateways",
+        "/api/sites",
+        "/api/gaps",
+        "/api/census",
+    ):
+        resp = client.get(ep)
+        assert resp.status_code == 200, f"{ep} returned {resp.status_code}"
+
+    st_json = client.get("/api/state").json()
+    n_base = next(n for n in st_json["nodes"] if n["local"])
+    n_rem = next(n for n in st_json["nodes"] if not n["local"])
+    assert n_base["voltage_display"] == "4.32 V"
+    assert n_base["channel_utilization_display"] == "3.4%"
+    assert n_base["power_display"] == "On external power"
+    assert n_rem["snr_display"] == "-4.0 dB"
+    assert n_rem["rssi_display"] == "-102 dBm"
+    assert n_rem["distance_display"].endswith((" mi", " ft"))
+
+    int_json = client.get("/api/intelligence").json()
+    p_base = next(p for p in int_json["power"] if p["node"] == "!12340001")
+    assert p_base["status_display"] == "On external power"
+
+    tst_json = client.get("/api/testers").json()
+    assert tst_json["testers"][0]["arrival_display"] == "heard direct"
+    data.close()

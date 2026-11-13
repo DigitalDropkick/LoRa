@@ -169,18 +169,47 @@ async function loadNetworkAndPlanningPanes(){
       ]);
       if(sRes.ok && $('planning-sites-content')){
         const sd = await sRes.json(), sites = sd.sites || [];
-        $('planning-sites-content').innerHTML = sites.length ? `<ul>${sites.map(s => `<li><strong>${esc(s.name)}</strong> · ${esc(s.status)} · ${s.height_m}m · ${esc(s.notes||'no notes')}</li>`).join('')}</ul>` : '<p class="caption">No candidate repeater sites saved yet. Add sites from the terminal with meshdeck sites add.</p>';
+        const addCmd = "meshdeck sites add ridge-1 38.2200 -84.5450 --height 10 --status idea --notes 'Candidate site'";
+        let sHtml = `<div class="toolbar" style="justify-content:space-between"><span class="caption">Sites are edited from the terminal (read-only here).</span><button type="button" data-copy-site="${esc(addCmd)}">Copy add command</button></div>`;
+        if(sites.length){
+          sHtml += `<div class="power-cards">${sites.map(s => `<label class="card"><input type="checkbox" class="whatif-check" value="${esc(s.name)}"> <strong>${esc(s.name)}</strong> <span class="state ${s.status==='installed'?'good':s.status==='rejected'?'bad':'warn'}">${esc(s.status)}</span><p class="caption">Height: ${s.height_m} m · ${esc(s.notes||'No notes')}</p></label>`).join('')}</div><div id="whatif-result" class="card"><p class="caption">Select one or more candidate sites above to simulate unlocked nodes.</p></div>`;
+        } else {
+          sHtml += '<p class="caption">No candidate repeater sites saved yet.</p>';
+        }
+        $('planning-sites-content').innerHTML = sHtml;
+        $('planning-sites-content').querySelectorAll('[data-copy-site]').forEach(btn => {
+          btn.onclick = async () => { try { await navigator.clipboard.writeText(btn.dataset.copySite); btn.textContent = 'Copied'; setTimeout(()=>{btn.textContent='Copy add command';},2000); } catch {} };
+        });
+        $('planning-sites-content').querySelectorAll('.whatif-check').forEach(chk => {
+          chk.onchange = async () => {
+            const picked = [...$('planning-sites-content').querySelectorAll('.whatif-check:checked')].map(c=>c.value);
+            const wBox = $('whatif-result');
+            if(!picked.length){ wBox.innerHTML = '<p class="caption">Select one or more candidate sites above to simulate unlocked nodes.</p>'; return; }
+            wBox.innerHTML = '<p class="caption">Simulating terrain line-of-sight…</p>';
+            try {
+              const wr = await fetch(`/api/sites/what-if?names=${encodeURIComponent(picked.join(','))}`, {cache:'no-store'});
+              if(!wr.ok) throw Error();
+              const wd = await wr.json();
+              wBox.innerHTML = `<h4>What-if simulation (${picked.map(esc).join(' + ')})</h4><p><strong>Measured nodes with clear/marginal sightline:</strong> ${wd.measured_unlocked_count||0} · <strong>Frontier reached:</strong> ${(wd.clear_frontier_nodes||[]).length} · <strong>Critical bridges bypassed:</strong> ${(wd.critical_bypass_nodes||[]).length}</p><p class="caption"><strong>Gateway-reported (unverified) nodes:</strong> ${wd.gateway_reported_unlocked_count||0}</p>`;
+            } catch { wBox.innerHTML = '<p class="caption">What-if evaluation unavailable.</p>'; }
+          };
+        });
       }
       if(gRes.ok && $('planning-gaps-content')){
         const gd = await gRes.json(), gaps = gd.gaps || [];
-        $('planning-gaps-content').innerHTML = gaps.length ? `<ul>${gaps.map(g => `<li><strong>${esc(g.gap_id)}</strong> · ${esc(g.evidence_label)} · ${g.crossing_count} crossing(s) · ${g.total_duration_s}s</li>`).join('')}</ul>` : '<p class="caption">No coverage gaps recorded across drive surveys yet.</p>';
+        $('planning-gaps-content').innerHTML = gaps.length ? `<div class="needs-you-list">${gaps.map(g => `<article class="needs-you-card"><div class="needs-you-main"><span class="needs-you-sym ${g.confirmed?'warn':'dim'}">${g.confirmed?'▲':'?'}</span><div class="needs-you-text"><strong>${esc(g.gap_id)} · ${esc(g.evidence_label)}</strong><span>${g.crossing_count} crossing(s) across ${g.survey_window_count} survey(s) · ${g.total_duration_s}s total</span></div></div></article>`).join('')}</div>` : '<p class="caption">No coverage gaps recorded across drive surveys yet.</p>';
       }
       if(cRes.ok && $('planning-census-content')){
         const cd = await cRes.json();
-        const roles = Object.entries(cd.by_role||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ') || 'none';
-        const srcs = Object.entries(cd.by_evidence_source||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ') || 'none';
+        const total = Math.max(1, cd.active_node_count || 1);
+        const mkBars = obj => {
+          const entries = Object.entries(obj || {});
+          if(!entries.length) return '<p class="caption">None recorded.</p>';
+          return `<div class="census-bars">${entries.map(([k,v]) => `<div class="census-bar-row"><span>${esc(k.replaceAll('_',' '))}</span><div class="census-bar-track"><div class="census-bar-fill" style="width:${Math.min(100,Math.round(100*v/total))}%"></div></div><strong>${v}</strong></div>`).join('')}</div>`;
+        };
         const wpc = cd.well_placed_clients || [];
-        $('planning-census-content').innerHTML = `<p><strong>Active nodes (30d):</strong> ${cd.active_node_count||0}</p><p class="caption"><strong>By role:</strong> ${roles}</p><p class="caption"><strong>By how known:</strong> ${srcs}</p><h4>Well-placed client nodes</h4>` + (wpc.length ? `<ul>${wpc.map(w => `<li><strong>${esc(w.name)}</strong> · ${w.measured_link_count} measured links · median SNR ${w.median_snr_db!=null?w.median_snr_db.toFixed(1)+' dB':'—'}</li>`).join('')}</ul>` : '<p class="caption">No client nodes with multiple measured links yet.</p>');
+        const flt = cd.fleet_firmware_audit || [];
+        $('planning-census-content').innerHTML = `<p><strong>Active nodes in last 30 days:</strong> ${cd.active_node_count||0}</p><h4>By role</h4>${mkBars(cd.by_role)}<h4>By how known</h4>${mkBars(cd.by_evidence_source)}<h4>By hardware</h4>${mkBars(cd.by_hardware)}<h4>By firmware</h4>${mkBars(cd.by_firmware)}<h4>Well-placed client nodes</h4>` + (wpc.length ? `<ul>${wpc.map(w => `<li><strong>${esc(w.name)}</strong> · ${w.measured_link_count} measured links · median SNR ${w.median_snr_db!=null?w.median_snr_db.toFixed(1)+' dB':'—'}${w.note?' · note: '+esc(w.note):''}</li>`).join('')}</ul>` : '<p class="caption">No client nodes with multiple measured links yet.</p>') + `<h4>Fleet firmware status</h4>` + (flt.length ? `<ul>${flt.map(f => `<li><strong>${esc(f.name)}</strong> · firmware ${esc(f.firmware_version||'unknown')} ${f.outdated?'<span class="state warn">▲ outdated</span>':'<span class="state good">✓ current</span>'}</li>`).join('')}</ul>` : '<p class="caption">No fleet nodes configured.</p>');
       }
     }
   } catch {}

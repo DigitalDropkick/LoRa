@@ -37,6 +37,7 @@ from meshdeck.observatory import (
     session_comparisons,
     snr_rssi_history,
 )
+from meshdeck.planning import PlanningStore
 from meshdeck.reach import frontier_list, reach_report
 from meshdeck.station_config import hub_node_id
 from meshdeck.survey import SurveyStore
@@ -522,8 +523,10 @@ class ReadOnlyHistory(
     LinkStore,
     DeliveryStore,
     SurveyStore,
+    PlanningStore,
 ):
     def __init__(self, path):
+        self.root = Path(path).resolve().parent
         self.lock = threading.RLock()
         self.db = sqlite3.connect(
             Path(path).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False, timeout=2
