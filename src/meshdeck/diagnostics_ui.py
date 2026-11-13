@@ -172,8 +172,8 @@ class DiagnosticsPane(VerticalScroll):
                     id="diag-status",
                 )
                 yield Select(
-                    [(s, s) for s in ("name", "last heard", "hops", "distance", "status")],
-                    value="name",
+                    [(s, s) for s in ("status", "last heard", "name", "hops", "distance")],
+                    value="status",
                     allow_blank=False,
                     id="diag-sort",
                 )
@@ -508,9 +508,13 @@ class DiagnosticsPane(VerticalScroll):
         self.query_one("#diag-health", Static).update(
             Text(
                 f"Radio cache: battery {power_text(metrics)} · "
-                f"{number(metrics.get('voltage'), ' V')} · "
-                f"Channel {number(metrics.get('channelUtilization'), '%')} · "
-                f"TX airtime {number(metrics.get('airUtilTx'), '%')} · "
+                f"{metrics.get('voltage'):.2f} V · "
+                f"Channel {metrics.get('channelUtilization'):.1f}% · "
+                f"TX airtime {metrics.get('airUtilTx'):.1f}% · "
+                if finite(metrics.get("voltage"))
+                and finite(metrics.get("channelUtilization"))
+                and finite(metrics.get("airUtilTx"))
+                else f"Radio cache: battery {power_text(metrics)} · "
                 f"MQTT {self.app.snap.get('mqtt_proxy', 'Unknown')}"
             )
         )
@@ -591,7 +595,7 @@ class DiagnosticsPane(VerticalScroll):
                 r["reception"],
                 state_text(r["state"]),
                 str(r.get("hops", "?")),
-                number(r["distance"], " km"),
+                f"{r['distance'] * 0.621371:.1f} mi" if finite(r.get("distance")) else "—",
                 number(r.get("snr"), " dB"),
                 number(r.get("rssi"), " dBm"),
                 stamp(success["response_time"]) if success else "—",
