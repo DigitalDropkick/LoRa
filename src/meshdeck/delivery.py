@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import sqlite3
 import time
 import uuid
 from statistics import median
@@ -509,12 +510,15 @@ class DeliveryStore:
             now = time.time()
         else:
             now = float(now)
-        with self.lock, self.db:
-            cur = self.db.execute(
-                "UPDATE outbound_queue SET state='expired' WHERE scope=? AND state='queued' AND expires<=?",  # noqa: E501
-                (scope, now),
-            )
-            changed = cur.rowcount
+        try:
+            with self.lock, self.db:
+                cur = self.db.execute(
+                    "UPDATE outbound_queue SET state='expired' WHERE scope=? AND state='queued' AND expires<=?",  # noqa: E501
+                    (scope, now),
+                )
+                changed = cur.rowcount
+        except sqlite3.OperationalError:
+            return 0
         if changed:
             self._refresh_queued_targets(scope)
         return changed
