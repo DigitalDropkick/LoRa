@@ -37,7 +37,10 @@ select = ["E", "F", "I", "UP", "B"]
 
 [dependency-groups]
 dev = [
+    "cairosvg>=2.9.1",
+    "pillow>=13.0.0",
     "pytest-cov>=7.1.0",
     "pytest-randomly>=5.1.0",
+    "pytest-textual-snapshot>=1.0.0",
     "pytest-timeout>=2.4.0",
 ]
