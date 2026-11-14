@@ -379,6 +379,7 @@ class MeshDeckApp(App):
                 with Horizontal(classes="toolbar"):
                     yield Select([], prompt="Connect to choose a conversation", id="conversation")
                     yield Input(placeholder="Reply packet ID (optional)", id="reply-id")
+                    yield Button("Reply", id="reply-selected-btn")
                 yield RichLog(id="messages-log", wrap=True, markup=False, max_lines=2000)
                 yield Static(
                     "0 / 233 bytes · Acknowledgments are not read receipts.", id="byte-count"
@@ -1352,6 +1353,22 @@ class MeshDeckApp(App):
                 note_txt = self.view("#node-note-input", Input).value
                 self.store.set_node_note(self.session.scope, self.selected_node, note_txt)
                 self.notify(f"Saved local note for {self.selected_node}.")
+            return
+        if ident == "reply-selected-btn":
+            if self.session and self.session.scope:
+                val = self.view("#conversation", Select).value
+                if isinstance(val, str):
+                    rows = self.store.history(
+                        self.session.scope,
+                        channel=int(val[3:]) if val.startswith("ch:") else None,
+                        peer=val if not val.startswith("ch:") else None,
+                        limit=5,
+                    )
+                    if rows:
+                        last_pkt = rows[-1].get("packet_id")
+                        if last_pkt:
+                            self.view("#reply-id", Input).value = str(last_pkt)
+                            self.view("#message", Input).focus()
             return
         if ident == "queue-send":
             self.queue_message()
