@@ -149,6 +149,15 @@ class DiagnosticsPane(VerticalScroll):
     def compose(self):
         yield Static("Connect to inspect diagnostics.", id="diag-summary", markup=False)
         yield Static("", id="diag-health", markup=False)
+        with Horizontal(classes="diag-line", id="diag-subnav"):
+            yield Button("All", id="diag-sub-all", variant="primary")
+            yield Button("Links", id="diag-sub-links")
+            yield Button("Reach", id="diag-sub-reach")
+            yield Button("Tests", id="diag-sub-tests")
+            yield Button("Sweeps", id="diag-sub-sweeps")
+            yield Button("Terrain", id="diag-sub-terrain")
+            yield Button("Planning", id="diag-sub-planning")
+        yield Static("", id="diag-subview-box", markup=False)
         with Collapsible(
             title="Do next · recommended CLI actions", collapsed=True, id="diag-next-panel"
         ):
@@ -319,6 +328,10 @@ class DiagnosticsPane(VerticalScroll):
     def clicked(self, event):
         event.stop()
         session = self.app.session
+        if event.button.id.startswith("diag-sub-"):
+            sub = event.button.id.removeprefix("diag-sub-")
+            self._render_subview(sub)
+            return
         if event.button.id.startswith("diag-expand-"):
             self.expand_panel(event.button.id.removeprefix("diag-expand-"))
             return
@@ -389,6 +402,106 @@ class DiagnosticsPane(VerticalScroll):
                 self.expand_panel("route")
         self.last_signature = None
         self.refresh_data()
+
+    def _render_subview(self, sub: str) -> None:
+        from meshdeck.ui_format import fmt_count_of, fmt_distance, fmt_snr, fmt_time
+
+        session, store = self.app.session, self.app.store
+        if not session or not session.scope:
+            return
+        scope = session.scope
+        now = time.time()
+        nodes = self.app.snap.get("nodes", [])
+        names = {n["id"]: n.get("name", n["id"]) for n in nodes}
+        box = self.query_one("#diag-subview-box", Static)
+        if sub == "all":
+            box.update(Text(""))
+            return
+        if sub == "links":
+            lrep = store.links_report(scope, now=now)
+            st_sum = store.stations_summary(primary_scope=scope)
+            lines = [
+                f"BACKBONE & OBSERVED LINKS ({len(lrep.get('backbone', []))} backbone / {len(lrep.get('links', []))} total · {st_sum.get('station_count', 1)} station(s))"  # noqa: E501
+            ]
+            for c in lrep.get("critical_nodes") or []:
+                lines.append(
+                    f"  ✕ Critical bridge: {names.get(c['node'], c['node'])} ({c['dependent_count']} dependent nodes)"  # noqa: E501
+                )
+            for lk in (lrep.get("links") or [])[:12]:
+                na, nb = (
+                    names.get(lk["node_a"], lk["node_a"]),
+                    names.get(lk["node_b"], lk["node_b"]),
+                )
+                lines.append(
+                    f"  {'↔' if lk['directionality'] == 'two-way' else '→'} {na} / {nb} · {lk['directionality']} · {fmt_snr(lk.get('median_snr_db'))} · {lk['occasion_count']}x · {','.join(lk.get('sources') or [])}"  # noqa: E501
+                )
+            box.update(Text("\n".join(lines)))
+        elif sub == "reach":
+            from meshdeck.reach import reach_report
+
+            hist = store.diagnostic_history(scope, limit=1000)
+            obs = store.observation_history(scope, limit=1000)
+            d_obs = store.diagnostic_observations(scope)
+            rr = reach_report(nodes, hist, obs, d_obs, now=now)
+            cr = rr.get("confirmed_reach") or {}
+            far = cr.get("overall_farthest")
+            adv = rr.get("hop_advisor") or {}
+            lines = [
+                f"CONFIRMED REACH — Farthest: {names.get(far['node'], far['node']) + ' (' + fmt_distance(far.get('distance_km')) + ' ' + str(far.get('sector')) + ')' if far else 'none yet'}"  # noqa: E501
+            ]
+            if adv.get("recommended_hop_limit"):
+                lines.append(
+                    f"  Hop advisor: {adv['recommended_hop_limit']} hops reaches >=95% of answered destinations"  # noqa: E501
+                )
+            for f in (rr.get("frontier") or [])[:8]:
+                wt = " [worth testing]" if f.get("worth_testing") else ""
+                lines.append(
+                    f"  ? Frontier: {f.get('name')} · {fmt_distance(f.get('distance_km'))} {f.get('sector')} · {f.get('hops_when_heard')} hops · heard {fmt_time(f.get('last_heard'), now=now)}{wt}"  # noqa: E501
+                )
+            box.update(Text("\n".join(lines)))
+        elif sub == "tests":
+            reps = store.tester_reports(scope, limit=20)
+            lines = [f"TESTER REPORTS ({len(reps)} recent)"]
+            for r in reps[:10]:
+                lines.append(
+                    f"  • {names.get(r['sender'], r['sender'])} · {fmt_time(r['observed'], now=now)} · {fmt_snr(r.get('snr'))} · {r.get('outcome')}"  # noqa: E501
+                )
+            box.update(Text("\n".join(lines)))
+        elif sub == "sweeps":
+            sw = load_sweep(store, scope)
+            lines = [
+                f"SWEEP STATUS: {sw.get('state', 'idle')} · {fmt_count_of(sw.get('completed', 0), sw.get('total', 0), 'completed')} · {sw.get('remaining', 0)} remaining · {sw.get('skipped', 0)} skipped"  # noqa: E501
+            ]
+            lines.append(f"  Phase: {sw.get('phase', 'No active sweep.')}")
+            box.update(Text("\n".join(lines)))
+        elif sub == "terrain":
+            from meshdeck.terrain import calibrate_terrain
+
+            lrep = store.links_report(scope, now=now)
+            cal = calibrate_terrain(nodes, lrep.get("links") or [])
+            tw, ow = cal.get("two_way_links") or {}, cal.get("one_way_links") or {}
+            lines = [
+                "TERRAIN CALIBRATION (terrain only — does not prove RF coverage)",
+                f"  Two-way links: clear={tw.get('clear', 0)} marginal={tw.get('marginal', 0)} obstructed={tw.get('obstructed', 0)}",  # noqa: E501
+                f"  One-way links: clear={ow.get('clear', 0)} marginal={ow.get('marginal', 0)} obstructed={ow.get('obstructed', 0)}",  # noqa: E501
+            ]
+            box.update(Text("\n".join(lines)))
+        elif sub == "planning":
+            sites = store.list_sites(scope)
+            gaps = store.gaps_report(scope)
+            cen = store.census_report(scope, window_days=30.0)
+            lines = [
+                f"PLANNING — Sites: {len(sites)} saved · Gaps: {gaps.get('gap_count', 0)} ({gaps.get('confirmed_gap_count', 0)} confirmed) · Active 30d nodes: {cen.get('active_node_count', 0)}",  # noqa: E501
+            ]
+            for s in sites[:5]:
+                lines.append(
+                    f"  △ Site {s['name']} ({s['status']}) · {s['height_m']}m · {s.get('notes', '')}"  # noqa: E501
+                )
+            for w in (cen.get("well_placed_clients") or [])[:5]:
+                lines.append(
+                    f"  ★ Well-placed client: {w['name']} · {w['measured_link_count']} measured links ({fmt_snr(w.get('median_snr_db'))})"  # noqa: E501
+                )
+            box.update(Text("\n".join(lines)))
 
     def refresh_data(self):
         if not self.is_mounted or not self.app.session or not self.app.session.scope:
