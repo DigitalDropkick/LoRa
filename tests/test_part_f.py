@@ -288,3 +288,23 @@ def test_f3_mesh_census_and_private_node_notes_never_exported(tmp_path, monkeypa
     exported_jsonl = st.export_observations_jsonl(scope, since=0.0)
     assert "PRIVATE_OPERATOR_NOTE_ON_HILLTOP" not in exported_jsonl
     st.close()
+
+
+def test_planning_reads_saved_station_without_writing_archive(tmp_path):
+    store = Store(tmp_path)
+    scope = "radio:!10000077"
+    now = 1794440000.0
+    try:
+        store.station_heartbeat(
+            {"scope": scope, "nodes": [{"id": "!10000077", "local": True, "last_heard": now}]},
+            True,
+            now,
+        )
+        store.save_site(scope, "hill", 38.1, -84.1)
+        store.db.execute("PRAGMA query_only=ON")
+        assert store.census_report(scope, now=now)["active_node_count"] == 1
+        assert store.gaps_report(scope)["gap_count"] == 0
+        assert store.what_if_sites(scope, ["hill"])["sites"][0]["name"] == "hill"
+        assert store.db.execute("SELECT COUNT(*) FROM node_archive").fetchone()[0] == 0
+    finally:
+        store.close()

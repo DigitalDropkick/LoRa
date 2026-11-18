@@ -345,8 +345,6 @@ def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
         outcome="replied",
     )
     st.save_site(scope, "demo-hill", 0.105, 0.105, height_m=10.0, status="idea", notes="test")
-    st.close()
-
     snap = {
         "observatory_version": 1,
         "scope": scope,
@@ -384,6 +382,8 @@ def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
             },
         ],
     }
+    st.station_heartbeat(snap, True, now)
+    st.close()
     data = ObservatoryData(db_path, tmp_path / "sock", snapshot_reader=lambda _p: snap)
     client = TestClient(create_app(data, _AllowLocal(), maps_dir=tmp_path / "maps"))
 
@@ -399,6 +399,7 @@ def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
         "/api/stations",
         "/api/gateways",
         "/api/sites",
+        "/api/sites/what-if?names=demo-hill",
         "/api/gaps",
         "/api/census",
     ):
