@@ -1,6 +1,7 @@
 import asyncio
+import time
 
-from textual.widgets import Input, Select, TabbedContent
+from textual.widgets import Button, DataTable, Input, Select, Static, TabbedContent
 
 from meshdeck.model import ConnectionSpec
 from meshdeck.storage import Store
@@ -80,3 +81,48 @@ async def test_modal_keeps_event_polling_and_cancel_does_not_write(tmp_path):
         assert not isinstance(app.screen, Confirm)
         assert app.snap["config"]["radio"]["lora"]["hop_limit"] == 3
     store.close()
+
+
+async def test_node_filter_and_note_editor_follow_the_highlight(tmp_path):
+    store = Store(tmp_path)
+    app = MeshDeckApp(store, ConnectionSpec("demo"))
+    try:
+        async with app.run_test(size=(120, 42)) as pilot:
+            await until(lambda: bool(app.snap) and not app.busy)
+            app.action_tab_nodes()
+            local, recent, stale, missing = app.snap["nodes"][:4]
+            app.snap["nodes"] = [local, recent, stale, missing]
+            local["last_heard"] = missing["last_heard"] = None
+            local["metrics"]["batteryLevel"] = 37
+            recent["last_heard"] = time.time() - 60
+            stale["last_heard"] = time.time() - 8 * 86400
+            scope = app.session.scope
+            store.set_node_note(scope, recent["id"], "stored recent note")
+            store.set_node_note(scope, stale["id"], "stored old note")
+            app.render_snapshot()
+            await pilot.pause()
+            table = app.query_one("#nodes-table", DataTable)
+            note = app.query_one("#node-note-input", Input)
+            assert [r.key.value for r in table.ordered_rows] == [local["id"], recent["id"]]
+            assert "37%" in str(app.query_one("#home-tiles", Static).render())
+            table.move_cursor(row=1)
+            await pilot.pause()
+            assert note.value == "stored recent note"
+            note.value = "edited recent note"
+            app.render_nodes()
+            await pilot.pause()
+            assert note.value == "edited recent note"
+            app.query_one("#node-note-save", Button).press()
+            await pilot.pause()
+            app.query_one("#nodes-7d-btn", Button).press()
+            await pilot.pause()
+            assert table.row_count == 4
+            table.move_cursor(row=2)
+            await pilot.pause()
+            assert note.value == "stored old note"
+            assert store.node_notes(scope)[recent["id"]]["note"] == "edited recent note"
+            app.query_one("#node-filter", Input).value = "no such node"
+            await pilot.pause()
+            assert table.row_count == 0 and note.disabled and note.value == ""
+    finally:
+        store.close()

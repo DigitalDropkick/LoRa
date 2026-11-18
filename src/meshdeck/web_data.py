@@ -23,6 +23,7 @@ from meshdeck.links import (
     best_paths,
     critical_nodes,
     link_summary,
+    tester_arrival_class,
     tester_summary,
 )
 from meshdeck.monitoring_storage import MonitoringStore
@@ -33,6 +34,7 @@ from meshdeck.observatory import (
     node_rows,
     overview,
     per_radio_statistics,
+    power_state,
     safe_snapshot,
     session_comparisons,
     snr_rssi_history,
@@ -56,6 +58,7 @@ def _build_recent_events_and_tiles(
     history_store, scope: str | None, result: dict, now: float
 ) -> None:
     from meshdeck.ui_format import (
+        arrival_word,
         configured_tz_name,
         fmt_age,
         fmt_count_of,
@@ -129,17 +132,16 @@ def _build_recent_events_and_tiles(
     ch_disp = fmt_percent(local_m.get("channelUtilization"))
     tx_disp = fmt_percent(local_m.get("airUtilTx"))
     volt_disp = fmt_voltage(local_m.get("voltage"))
+    power = power_state(local_m)
     pwr_qual = (
         "external"
-        if (local_node.get("local") or local_m.get("batteryLevel") == 101)
-        else (
-            fmt_percent(local_m.get("batteryLevel"))
-            if isinstance(local_m.get("batteryLevel"), (int, float))
-            else "no telemetry"
-        )
+        if power["external_power"]
+        else fmt_percent(power["battery_percent"])
+        if power["battery_percent"] is not None
+        else "no telemetry"
     )
     up_sec = local_m.get("uptimeSeconds")
-    uptime_disp = fmt_age(up_sec) if isinstance(up_sec, (int, float)) and up_sec > 0 else "—"
+    uptime_disp = fmt_age(up_sec) if isinstance(up_sec, (int, float)) and up_sec >= 0 else "—"
 
     short_lbl = local_node.get("short_name") or local_node.get("name") or "STATION"
     status_word = (
@@ -235,22 +237,13 @@ def _build_recent_events_and_tiles(
             for tr in history_store.tester_reports(scope, limit=15):
                 t_ev = float(tr.get("observed") or 0)
                 hs, hl = tr.get("hop_start"), tr.get("hop_limit")
-                hops_used = (
-                    (hs - hl)
-                    if (isinstance(hs, int) and isinstance(hl, int) and hs >= hl)
-                    else None
-                )
+                _, arrival = tester_arrival_class(tr.get("transport"), hs, hl)
                 arr_w = (
-                    "heard over internet"
-                    if tr.get("transport") == "MQTT-assisted"
-                    else (
-                        "heard direct"
-                        if hops_used == 0
-                        else f"heard relayed, {hops_used} hop{'' if hops_used == 1 else 's'}"
-                        if hops_used is not None
-                        else "heard over radio"
-                    )
+                    arrival_word(arrival)["word"] if arrival != "Unknown" else "transport unknown"
                 )
+                if arrival == "RF relayed":
+                    hops = hs - hl
+                    arr_w += f", {hops} hop{'' if hops == 1 else 's'}"
                 rt_w = (
                     " · round trip answered"
                     if tr.get("roundtrip_outcome") == "roundtrip_replied"
@@ -271,10 +264,8 @@ def _build_recent_events_and_tiles(
         try:
             with history_store.lock:
                 msg_rows = history_store.db.execute(
-                    "SELECT m.packet_id, m.sender, m.target, m.direction, m.status, m.time, meta.snr "  # noqa: E501
-                    "FROM messages m LEFT JOIN message_metadata meta ON m.scope=meta.scope "
-                    "AND m.packet_id=meta.packet_id AND m.sender=meta.sender "
-                    "WHERE m.scope=? ORDER BY m.time DESC LIMIT 15",
+                    "SELECT packet_id, sender, target, direction, status, time "
+                    "FROM messages WHERE scope=? ORDER BY time DESC, rowid DESC LIMIT 15",
                     (scope,),
                 ).fetchall()
             for mr in msg_rows:
@@ -284,8 +275,8 @@ def _build_recent_events_and_tiles(
                     mw = message_word(mr["status"])["word"]
                     txt = f"Message sent to {who} · {mw}"
                 else:
-                    arr = "heard over radio" if mr["snr"] is not None else "heard over internet"
-                    txt = f"Message from {_nname(mr['sender'])} · {arr}"
+                    # Message history has no per-packet transport evidence.
+                    txt = f"Message from {_nname(mr['sender'])}"
                 events.append(
                     {
                         "time": t_ev,
@@ -373,10 +364,12 @@ def _enrich_state_display(result: dict, now: float) -> dict:
         n["voltage_display"] = fmt_voltage(m.get("voltage"))
         n["channel_utilization_display"] = fmt_percent(m.get("channelUtilization"))
         n["air_util_tx_display"] = fmt_percent(m.get("airUtilTx"))
-        if is_loc or m.get("batteryLevel") == 101:
+        n["uptime_display"] = fmt_age(m.get("uptimeSeconds"))
+        power = power_state(m)
+        if power["external_power"]:
             n["power_display"] = "On external power"
-        elif isinstance(m.get("batteryLevel"), (int, float)) and 0 <= m["batteryLevel"] <= 100:
-            n["power_display"] = fmt_percent(m["batteryLevel"])
+        elif power["battery_percent"] is not None:
+            n["power_display"] = fmt_percent(power["battery_percent"])
         else:
             n["power_display"] = "No telemetry yet"
 
@@ -430,7 +423,6 @@ def _enrich_analysis_display(value: dict, now: float, local_id: str | None = Non
     value["timezone"] = tz_name
     value["generated_at_display"] = fmt_time(now, now=now, tz_name=tz_name)
     for p in value.get("power") or []:
-        is_loc = bool(p.get("node") == local_id)
         p["voltage_display"] = fmt_voltage(p.get("voltage")) if p.get("voltage") is not None else ""
         p["percent_display"] = (
             fmt_percent(p.get("reported_percent")) if p.get("reported_percent") is not None else ""
@@ -444,7 +436,7 @@ def _enrich_analysis_display(value: dict, now: float, local_id: str | None = Non
         p["measurement_at_display"] = fmt_time(
             p.get("measurement_at"), detail=True, now=now, tz_name=tz_name
         )
-        if is_loc or p.get("external_power"):
+        if p.get("external_power"):
             p["status_display"] = "On external power"
             p["status_tone"] = "good"
             p["status_symbol"] = "●"
@@ -480,6 +472,7 @@ def _enrich_analysis_display(value: dict, now: float, local_id: str | None = Non
             h["state_tone"] = tw["tone"]
             h["state_symbol"] = tw["symbol"]
 
+    power_labels = {p["node"]: p["status_display"] for p in value.get("power") or []}
     for h in value.get("health") or []:
         is_loc = bool(h.get("local") or h.get("node") == local_id)
         h["last_observation_display"] = (
@@ -494,7 +487,7 @@ def _enrich_analysis_display(value: dict, now: float, local_id: str | None = Non
         if is_loc:
             h["state_display"] = "this station · online"
             h["state_tone"] = "good"
-            h["power_status_display"] = "On external power"
+            h["power_status_display"] = power_labels.get(h.get("node"), "No telemetry yet")
         else:
             tw = test_word(h.get("state"))
             h["state_display"] = tw["word"]
@@ -785,7 +778,12 @@ class ObservatoryData:
             it["last_seen_display"] = fmt_time(it.get("last_seen"), now=now_t)
             it["distance_display"] = fmt_distance(it.get("distance_km"))
             it["best_snr_display"] = fmt_snr(it.get("best_snr_db"))
-            it["arrival_display"] = arrival_word(it.get("best_arrival_class"))["word"]
+            arrival = it.get("best_arrival_class")
+            it["arrival_display"] = (
+                arrival_word(arrival)["word"]
+                if arrival and arrival != "Unknown"
+                else "transport unknown"
+            )
         return {"scope": scope, "days": days, "privacy": priv, "testers": items}
 
     def next(self) -> dict:

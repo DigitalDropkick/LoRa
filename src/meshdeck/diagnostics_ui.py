@@ -126,7 +126,8 @@ class DiagnosticsPane(VerticalScroll):
     DiagnosticsPane.compact #diag-panels { min-height: 10; }
     DiagnosticsPane.expanded #diag-summary, DiagnosticsPane.expanded #diag-health,
     DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status,
-    DiagnosticsPane.expanded #diag-monitoring, DiagnosticsPane.expanded #diag-next-panel {
+    DiagnosticsPane.expanded #diag-monitoring, DiagnosticsPane.expanded #diag-next-panel,
+    DiagnosticsPane.expanded #diag-subnav, DiagnosticsPane.expanded #diag-subview-box {
         display: none;
     }
     DiagnosticsPane.expanded #diag-panels { min-height: 5; }

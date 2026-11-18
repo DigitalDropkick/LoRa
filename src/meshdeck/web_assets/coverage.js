@@ -1,5 +1,10 @@
 'use strict';
 (() => {
+ function tooltipText(value) {
+  const label = document.createElement('span');
+  label.textContent = value;
+  return label;
+ }
  const map=L.map('map',{zoomControl:false,attributionControl:true,worldCopyJump:true,maxZoom:22}).setView([38.05,-84.55],9);
  map.attributionControl.setPrefix('<a href="/assets/vendor/leaflet/LICENSE">Leaflet 1.9.4</a> · private coordinate grid');
  const Grid=L.GridLayer.extend({createTile(coords){const tile=document.createElement('canvas');tile.width=tile.height=256;const c=tile.getContext('2d');c.fillStyle='#0e1924';c.fillRect(0,0,256,256);c.strokeStyle='#243344';c.strokeRect(0,0,256,256);const p=map.unproject(L.point(coords.x*256,coords.y*256),coords.z);c.fillStyle='#70879b';c.font='11px system-ui';c.fillText(`${p.lat.toFixed(3)}°, ${p.lng.toFixed(3)}°`,10,20);return tile;}});
@@ -67,7 +72,7 @@
    if(!r.position||!finite(r.position.latitude)||!finite(r.position.longitude))continue;
    const col=r.best_arrival_class==='RF direct'?'#ffcf69':r.best_arrival_class==='RF relayed'?'#4ade80':r.best_arrival_class==='MQTT only'?'#c29df2':'#55ded1';
    const m=L.circleMarker([r.position.latitude,r.position.longitude],{radius:7,color:'#ffffff',fillColor:col,fillOpacity:0.9,weight:2}).addTo(testersLayer);
-   m.bindTooltip(`Tester ${r.name} (${r.sender}) · ${r.test_count} test(s) · ${r.best_arrival_class} · best SNR ${num(r.best_snr_db,' dB')} · follow-up: ${r.followup_responded?'responded':'unconfirmed'}`);
+   m.bindTooltip(tooltipText(`Tester ${r.name} (${r.sender}) · ${r.test_count} test(s) · ${r.best_arrival_class} · best SNR ${num(r.best_snr_db,' dB')} · follow-up: ${r.followup_responded?'responded':'unconfirmed'}`));
   }
  }
  async function loadSurvey(){
@@ -84,7 +89,7 @@
    for(const gap of s.silent_stretches||[]){
     if(gap.start&&gap.end){
      const line=L.polyline([[gap.start.latitude,gap.start.longitude],[gap.end.latitude,gap.end.longitude]],{color:'#8292a2',weight:2,dashArray:'5 7',opacity:0.75}).addTo(surveyLayer);
-     line.bindTooltip(`no_reception stretch · ${Math.round(gap.gap_seconds)}s gap (> ${Math.round(gap.threshold_seconds)}s threshold) · does not prove unreachability`);
+     line.bindTooltip(tooltipText(`no_reception stretch · ${Math.round(gap.gap_seconds)}s gap (> ${Math.round(gap.threshold_seconds)}s threshold) · does not prove unreachability`));
     }
    }
    for(const pt of s.points||[]){
@@ -92,7 +97,7 @@
     const col=hopColor(pt.hops,pt.mqtt_delivered);
     const rad=finite(pt.snr)?Math.max(4,Math.min(9,Math.round(6+pt.snr/4))):5;
     const m=L.circleMarker([pt.position.latitude,pt.position.longitude],{radius:rad,color:'#142330',fillColor:col,fillOpacity:0.88,weight:1.5}).addTo(surveyLayer);
-    m.bindTooltip(`Survey ${pt.node} · ${stamp(pt.observed_time)} · ${pt.mqtt_delivered?'MQTT backhaul (not radio reach)':`LoRa hops: ${pt.hops??'unknown'}`} · SNR ${num(pt.snr,' dB')}`);
+    m.bindTooltip(tooltipText(`Survey ${pt.node} · ${stamp(pt.observed_time)} · ${pt.mqtt_delivered?'MQTT backhaul (not radio reach)':`LoRa hops: ${pt.hops??'unknown'}`} · SNR ${num(pt.snr,' dB')}`));
    }
   }
  }
@@ -150,7 +155,7 @@
     for(const item of (s.nodes_by_verdict?.[verdict]||[])){
      const targetNode=state?.nodes?.find(n=>n.id===item.node);
      if(targetNode&&known(targetNode)){
-      L.polyline([[lat,lng],point(targetNode.position)],{color:col,weight:verdict==='clear'?2.2:1.4,dashArray:verdict==='clear'?null:'4 5',opacity:0.75}).bindTooltip(`terrain only: ${verdict} to ${item.name} (${item.distance_km} km)`).addTo(siteLayer);
+      L.polyline([[lat,lng],point(targetNode.position)],{color:col,weight:verdict==='clear'?2.2:1.4,dashArray:verdict==='clear'?null:'4 5',opacity:0.75}).bindTooltip(tooltipText(`terrain only: ${verdict} to ${item.name} (${item.distance_km} km)`)).addTo(siteLayer);
      }
     }
    }
@@ -177,7 +182,7 @@
   if($('map-outline-toggle')?.checked&&coverage?.rf_hull?.length>=3&&filter!=='mqtt'&&filter!=='field'){
    const hullPts=coverage.rf_hull.map(point);
    const poly=L.polygon(hullPts,{color:'#3b82f6',weight:1.8,dashArray:'6 4',fillColor:'#3b82f6',fillOpacity:0.06}).addTo(hullLayer);
-   poly.bindTooltip(coverage.rf_hull_label||'outline of nodes heard over radio');
+   poly.bindTooltip(tooltipText(coverage.rf_hull_label||'outline of nodes heard over radio'));
   }
 
   if(linkMode!=='none'&&filter!=='mqtt'&&filter!=='field'){
@@ -192,7 +197,7 @@
     const w=edge.position_not_contemporaneous?(isTwoWay?2.0:1.4):(isTwoWay?3.5:2.4);
     const line=L.polyline([a,b],{color:col,weight:w,opacity:op,dashArray:dash}).addTo(links);
     const posNote=edge.position_not_contemporaneous?' · position not contemporaneous':'';
-    line.bindTooltip(`${nodeName(edge.node_a)} ↔ ${nodeName(edge.node_b)} · ${edge.directionality} (${edge.occasion_count} occ) · median SNR ${num(edge.median_snr_db,' dB')} · sources: ${(edge.sources||[]).join(', ')}${posNote}`);
+    line.bindTooltip(tooltipText(`${nodeName(edge.node_a)} ↔ ${nodeName(edge.node_b)} · ${edge.directionality} (${edge.occasion_count} occ) · median SNR ${num(edge.median_snr_db,' dB')} · sources: ${(edge.sources||[]).join(', ')}${posNote}`));
    }
   }
 
@@ -214,7 +219,7 @@
    const hasLink=linkedSet.has(n.id)||n.local;
    const pathStatus=hasLink?'observed link evidence':(n.reception!=='Unknown'?'heard, path not known':'path not known');
    const critNote=isCrit?` · CRITICAL bridge for ${critMap.get(n.id).dependent_count} node(s)`:'';
-   marker.bindTooltip(`${n.name} (${n.id}) · ${n.reception} · ${pathStatus}${critNote}`);
+   marker.bindTooltip(tooltipText(`${n.name} (${n.id}) · ${n.reception} · ${pathStatus}${critNote}`));
    const box=document.createElement('div'),title=document.createElement('strong'),note=document.createElement('p'),button=document.createElement('button');
    title.textContent=`${n.name} (${n.id})`;
    note.textContent=`${n.reception} · ${pathStatus} · ${age(n.age)}${critNote}`;
@@ -240,7 +245,7 @@
  function fit(){if(bounds.length)map.fitBounds(bounds,{padding:[36,36],maxZoom:$('map-precise').checked?17:13});}
  function includes(n){return !$('map-bound-filter').checked||known(n)&&map.getBounds().contains(point(n.position));}
  $('zoom-in').onclick=()=>map.zoomIn();$('zoom-out').onclick=()=>map.zoomOut();$('map-fit').onclick=fit;
- async function loadSiteSearch(){siteSearchLayer.clearLayers();if(!$('map-site-search-layer')?.checked)return;try{const b=map.getBounds();const h=parseFloat($('site-height')?.value||'10')||10;const res=await fetch(`/api/site-search?south=${b.getSouth().toFixed(4)}&west=${b.getWest().toFixed(4)}&north=${b.getNorth().toFixed(4)}&east=${b.getEast().toFixed(4)}&height=${h}&step=1000`,{cache:'no-store'});if(!res.ok)return;const d=await res.json();for(const s of (d.top_sites||[])){const m=L.circleMarker([s.latitude,s.longitude],{radius:8,color:'#ffcf69',fillColor:'#4ade80',fillOpacity:0.85,weight:2}).addTo(siteSearchLayer);m.bindTooltip(`#${s.rank} Candidate site (${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}) · Score ${s.score} · Clear backbone: ${s.clear_backbone_count} · Clear frontier: ${s.clear_frontier_count} · Bypass: ${s.critical_bypass_count}`);}}catch{}}
+ async function loadSiteSearch(){siteSearchLayer.clearLayers();if(!$('map-site-search-layer')?.checked)return;try{const b=map.getBounds();const h=parseFloat($('site-height')?.value||'10')||10;const res=await fetch(`/api/site-search?south=${b.getSouth().toFixed(4)}&west=${b.getWest().toFixed(4)}&north=${b.getNorth().toFixed(4)}&east=${b.getEast().toFixed(4)}&height=${h}&step=1000`,{cache:'no-store'});if(!res.ok)return;const d=await res.json();for(const s of (d.top_sites||[])){const m=L.circleMarker([s.latitude,s.longitude],{radius:8,color:'#ffcf69',fillColor:'#4ade80',fillOpacity:0.85,weight:2}).addTo(siteSearchLayer);m.bindTooltip(tooltipText(`#${s.rank} Candidate site (${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}) · Score ${s.score} · Clear backbone: ${s.clear_backbone_count} · Clear frontier: ${s.clear_frontier_count} · Bypass: ${s.critical_bypass_count}`));}}catch{}}
  ['map-evidence','map-precise','map-link-layer','map-critical','map-relay-size','map-survey-layer','map-testers-layer','map-site-search-layer'].forEach(id=>{if($(id))$(id).onchange=()=>{if(id==='map-precise'){loadSurvey();loadNextAndTesters();}if(id==='map-site-search-layer'){loadSiteSearch();}render();renderNodes();};});
  $('map-bound-filter').onchange=renderNodes;
  map.on('moveend',()=>{if(state&&$('map-bound-filter').checked)renderNodes();});

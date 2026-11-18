@@ -72,6 +72,9 @@ def test_ui_format_shared_rules():
     assert test_word("OBSERVED-NORMAL")["word"] == "normal"
     assert arrival_word("Direct indication")["word"] == "heard direct"
     assert arrival_word("Relayed indication")["word"] == "heard relayed"
+    assert arrival_word("RF unknown hops")["word"] == "heard over radio"
+    assert route_summary_word("Simulated", {"reported": True}, {}) == "Simulated route test."
+    assert "Transport unknown" in route_summary_word("Unknown", {}, {"reported": True})
     assert arrival_word("Unknown")["word"] == "not heard"
     assert arrival_word("MQTT-reported")["tone"] == "internet"
     assert message_word("delivered")["tone"] == "good"
@@ -271,7 +274,7 @@ def test_release2_and_3_app_shell_and_overview_payload(tmp_path):
                 "hardware": "HELTEC_MESH_NODE_T114",
                 "metrics": {
                     "voltage": 4.41,
-                    "batteryLevel": 101,
+                    "batteryLevel": 49,
                     "channelUtilization": 3.4,
                     "airUtilTx": 0.7,
                     "uptimeSeconds": 7200,
@@ -288,6 +291,13 @@ def test_release2_and_3_app_shell_and_overview_payload(tmp_path):
     data = ObservatoryData(db_path, tmp_path / "sock", snapshot_reader=lambda _p: snap)
     state = data.state()
     data.close()
+    local = next(n for n in state["nodes"] if n["local"])
+    assert local["power_display"] == "49%"
+    assert local["uptime_display"] == "2h"
+    tile = next(t for t in state["overview_tiles"] if t["id"] == "tile-power")
+    assert tile["qualifier"] == "49%"
+    messages = [ev for ev in state["recent_events"] if ev["kind"] == "message"]
+    assert len(messages) == 1 and messages[0]["text"] == "Message from DDM1 · Mobile One"
     assert len(state["overview_tiles"]) == 8
     assert "ROOK online" in state["station_pill_display"]
     assert "SECRET_DM_TEXT_DO_NOT_LEAK" not in str(state["recent_events"])

@@ -131,8 +131,10 @@ def arrival_word(raw: str | None, *, local: bool = False) -> dict:
     s = str(raw or "").strip()
     if s in {"Direct indication", "RF direct", "direct_rf", "heard direct"}:
         return {"word": "heard direct", "symbol": "●", "tone": "good"}
-    if s in {"Relayed indication", "RF relayed", "relayed_rf", "heard relayed", "RF unknown hops"}:
+    if s in {"Relayed indication", "RF relayed", "relayed_rf", "heard relayed"}:
         return {"word": "heard relayed", "symbol": "▲", "tone": "warn"}
+    if s == "RF unknown hops":
+        return {"word": "heard over radio", "symbol": "●", "tone": "good"}
     if s in {"MQTT-reported", "MQTT-assisted", "MQTT only", "mqtt_only", "heard over internet"}:
         return {"word": "heard over internet", "symbol": "◆", "tone": "internet"}
     return {"word": "not heard", "symbol": "?", "tone": "dim"}
@@ -204,10 +206,14 @@ def route_summary_word(transport_str: str | None, forward: dict | None, back: di
     tr = str(transport_str or "")
     if tr == "MQTT-assisted":
         return "Arrived over the internet (MQTT)."
+    if tr == "Simulated":
+        return "Simulated route test."
     fwd_rep = bool(isinstance(forward, dict) and forward.get("reported"))
     bck_rep = bool(isinstance(back, dict) and back.get("reported"))
-    if fwd_rep and bck_rep:
-        return "Heard over radio. Route reported in both directions."
-    if tr.startswith("LoRa") or fwd_rep or bck_rep:
+    if tr.startswith("LoRa"):
+        if fwd_rep and bck_rep:
+            return "Heard over radio. Route reported in both directions."
         return "Heard over radio. Route not fully reported."
+    if fwd_rep or bck_rep:
+        return "Route reported. Transport unknown."
     return "Route not reported."
