@@ -328,3 +328,23 @@ def test_f4_sweep_default_excludes_mqtt_only_and_flag_includes():
     )
     assert {t["node"] for t in targets_all} == {"!1000001c", "!10000099"}
     assert clean_all["include_mqtt_only"] is True
+
+
+def test_planning_reads_saved_station_without_writing_archive(tmp_path):
+    store = Store(tmp_path)
+    scope = "radio:!10000077"
+    now = 1794440000.0
+    try:
+        store.station_heartbeat(
+            {"scope": scope, "nodes": [{"id": "!10000077", "local": True, "last_heard": now}]},
+            True,
+            now,
+        )
+        store.save_site(scope, "hill", 38.1, -84.1)
+        store.db.execute("PRAGMA query_only=ON")
+        assert store.census_report(scope, now=now)["active_node_count"] == 1
+        assert store.gaps_report(scope)["gap_count"] == 0
+        assert store.what_if_sites(scope, ["hill"])["sites"][0]["name"] == "hill"
+        assert store.db.execute("SELECT COUNT(*) FROM node_archive").fetchone()[0] == 0
+    finally:
+        store.close()

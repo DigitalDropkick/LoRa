@@ -710,6 +710,12 @@ class PlanningStore:
             )
         return saved
 
+    def station_node_archive(self, scope: str) -> dict:
+        """Read the station snapshot and historical nodes without changing the archive."""
+        stations = self.stations() if hasattr(self, "stations") else []
+        snapshot = next((s["snapshot"] for s in stations if s["scope"] == scope), {})
+        return self.merged_node_archive({"scope": scope, "nodes": snapshot.get("nodes", [])})
+
     def what_if_sites(
         self, scope: str, site_names: list[str], *, terrain_dir: Path | None = None
     ) -> dict:
@@ -724,11 +730,7 @@ class PlanningStore:
                 raise MeshError(f"Unknown saved site {clean!r}.")
             selected.append(all_sites[clean])
 
-        st_rows = (
-            [s for s in self.stations() if s["scope"] == scope] if hasattr(self, "stations") else []
-        )
-        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
-        merged = self.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+        merged = self.station_node_archive(scope)
         nodes = list(merged.get("nodes", []))
         node_map = {n["id"]: n for n in nodes if isinstance(n, dict) and n.get("id")}
 
@@ -882,11 +884,7 @@ class PlanningStore:
         terrain_dir: Path | None = None,
     ) -> dict:
         srep = self.survey_report(scope, privacy="precise")
-        st_rows = (
-            [s for s in self.stations() if s["scope"] == scope] if hasattr(self, "stations") else []
-        )
-        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
-        merged = self.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+        merged = self.station_node_archive(scope)
         nodes = merged.get("nodes", [])
         lrep = self.links_report(scope)
         tdir = Path(terrain_dir) if terrain_dir else default_terrain_dir(self.root)
@@ -949,11 +947,7 @@ class PlanningStore:
     ) -> dict:
         now = time.time() if now is None else float(now)
         since = now - float(window_days) * 86400.0
-        st_rows = (
-            [s for s in self.stations() if s["scope"] == scope] if hasattr(self, "stations") else []
-        )
-        snap_nodes = st_rows[0]["snapshot"].get("nodes", []) if st_rows else []
-        merged = self.sync_node_archive({"scope": scope, "nodes": snap_nodes})
+        merged = self.station_node_archive(scope)
         obs = self.observation_history(scope, limit=20000)
         lks = self.link_rows(scope, since=since)
         gw_rep = self.gateways_report(scope, now=now, window_days=window_days)

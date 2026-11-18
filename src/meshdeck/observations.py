@@ -132,6 +132,10 @@ class ObservationStore:
         ]
 
     def sync_node_archive(self, snapshot: dict | None) -> dict:
+        return self.merged_node_archive(snapshot, persist=True)
+
+    def merged_node_archive(self, snapshot: dict | None, *, persist: bool = False) -> dict:
+        """Combine live, archived and historical nodes, optionally recording the merge."""
         if not isinstance(snapshot, dict):
             return {}
         scope = snapshot.get("scope")
@@ -156,11 +160,12 @@ class ObservationStore:
                     elif k not in merged:
                         merged[k] = v
                 archived_rows[nid] = merged
-                self.db.execute(
-                    "INSERT INTO node_archive VALUES (?,?,?,?) ON CONFLICT(scope,node) "
-                    "DO UPDATE SET record=excluded.record, updated=excluded.updated",
-                    (scope, nid, json.dumps(merged, default=str), now),
-                )
+                if persist:
+                    self.db.execute(
+                        "INSERT INTO node_archive VALUES (?,?,?,?) ON CONFLICT(scope,node) "
+                        "DO UPDATE SET record=excluded.record, updated=excluded.updated",
+                        (scope, nid, json.dumps(merged, default=str), now),
+                    )
             # Backfill any historical nodes from observations/diagnostics not yet in node_archive
             extra_ids = set()
             for (nid,) in self.db.execute(
@@ -195,10 +200,11 @@ class ObservationStore:
                     "archived": True,
                 }
                 archived_rows[nid] = stub
-                self.db.execute(
-                    "INSERT OR IGNORE INTO node_archive VALUES (?,?,?,?)",
-                    (scope, nid, json.dumps(stub, default=str), now),
-                )
+                if persist:
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO node_archive VALUES (?,?,?,?)",
+                        (scope, nid, json.dumps(stub, default=str), now),
+                    )
             # Also enrich from monitor_stations snapshot if present
             for (st_snap,) in self.db.execute(
                 "SELECT snapshot FROM monitor_stations WHERE scope=?", (scope,)
@@ -224,10 +230,11 @@ class ObservationStore:
                         cur["position"] = sn["position"]
                     if not cur.get("last_heard") and sn.get("last_heard"):
                         cur["last_heard"] = sn["last_heard"]
-                    self.db.execute(
-                        "UPDATE node_archive SET record=?, updated=? WHERE scope=? AND node=?",
-                        (json.dumps(cur, default=str), now, scope, nid),
-                    )
+                    if persist:
+                        self.db.execute(
+                            "UPDATE node_archive SET record=?, updated=? WHERE scope=? AND node=?",
+                            (json.dumps(cur, default=str), now, scope, nid),
+                        )
         combined = []
         for nid, live in live_by_id.items():
             combined.append(archived_rows.get(nid, live))
