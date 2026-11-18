@@ -1200,22 +1200,18 @@ class LinkStore:
         }
 
 
-def _arrival_class_rank(
+def tester_arrival_class(
     transport_str: str, hop_start: int | None, hop_limit: int | None
 ) -> tuple[int, str]:
     if transport_str == "MQTT-assisted":
         return (1, "MQTT only")
-    if (
-        isinstance(hop_start, int)
-        and isinstance(hop_limit, int)
-        and 0 <= hop_limit <= hop_start <= 7
-    ):
+    if not str(transport_str).startswith("LoRa"):
+        return (0, "Unknown")
+    if type(hop_start) is int and type(hop_limit) is int and 0 <= hop_limit <= hop_start <= 7:
         if hop_start == hop_limit:
             return (4, "RF direct")
         return (3, "RF relayed")
-    if str(transport_str).startswith("LoRa"):
-        return (2, "RF unknown hops")
-    return (0, "Unknown")
+    return (2, "RF unknown hops")
 
 
 def tester_summary(
@@ -1270,7 +1266,9 @@ def tester_summary(
         best_snr = None
         latest_pos = None
         for r in rows:
-            rk = _arrival_class_rank(r.get("transport", ""), r.get("hop_start"), r.get("hop_limit"))
+            rk = tester_arrival_class(
+                r.get("transport", ""), r.get("hop_start"), r.get("hop_limit")
+            )
             if rk[0] > best_rank[0]:
                 best_rank = rk
             if rk[1] != "MQTT only" and finite(r.get("snr")):

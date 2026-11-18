@@ -187,3 +187,12 @@ def test_b3_do_next_card_actions_and_empty_state():
     cats = {a["category"] for a in res["actions"]}
     assert {"frontier", "weak_backbone", "critical_node", "lopsided_path", "low_delivery"} <= cats
     assert all("meshdeck " in a["command"] for a in res["actions"])
+
+
+def test_tester_hop_fields_need_radio_evidence():
+    from meshdeck.links import tester_arrival_class
+
+    for transport in ("Unknown", "Simulated", ""):
+        assert tester_arrival_class(transport, 3, 3)[1] == "Unknown"
+    assert tester_arrival_class("MQTT-assisted", 3, 3)[1] == "MQTT only"
+    assert tester_arrival_class("LoRa reception; full path Unknown", 9, 3)[1] == "RF unknown hops"

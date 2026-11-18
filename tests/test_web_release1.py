@@ -69,6 +69,9 @@ def test_ui_format_shared_rules():
     assert test_word("OBSERVED-NORMAL")["word"] == "normal"
     assert arrival_word("Direct indication")["word"] == "heard direct"
     assert arrival_word("Relayed indication")["word"] == "heard relayed"
+    assert arrival_word("RF unknown hops")["word"] == "heard over radio"
+    assert route_summary_word("Simulated", {"reported": True}, {}) == "Simulated route test."
+    assert "Transport unknown" in route_summary_word("Unknown", {}, {"reported": True})
     assert arrival_word("Unknown")["word"] == "not heard"
     assert arrival_word("MQTT-reported")["tone"] == "internet"
     assert message_word("delivered")["tone"] == "good"

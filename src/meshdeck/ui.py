@@ -29,8 +29,10 @@ from textual.widgets import (
 )
 
 from meshdeck.connection import Session, prepare_worker_runtime
+from meshdeck.diagnostics import finite
 from meshdeck.diagnostics_ui import DiagnosticsPane
 from meshdeck.model import ConnectionSpec, MeshError, display, terminal_map
+from meshdeck.observatory import power_state
 from meshdeck.presentation import distance_bearing, heard_age
 
 
@@ -205,6 +207,7 @@ class MeshDeckApp(App):
         self.busy = False
         self.generation = 0
         self.selected_node = None
+        self.note_target = None
         self.selected_channel = None
         self.selected_setting = None
         self.last_messages = None
@@ -407,9 +410,12 @@ class MeshDeckApp(App):
                     yield Button("Position", id="position-request")
                     yield Button("Favorite", id="favorite")
                     yield Input(
-                        placeholder="Private local note for selected node", id="node-note-input"
+                        placeholder="Private local note for selected node",
+                        id="node-note-input",
+                        max_length=500,
+                        disabled=True,
                     )
-                    yield Button("Save note", id="node-note-save")
+                    yield Button("Save note", id="node-note-save", disabled=True)
             with TabPane("Channels", id="channels-tab"):
                 yield Static(
                     "Channel keys stay hidden. Select an enabled channel to rename it.",
@@ -704,7 +710,12 @@ class MeshDeckApp(App):
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
         key = event.row_key.value
         if event.data_table.id == "nodes-table":
-            self.selected_node = key
+            table = event.data_table
+            if table.is_valid_row_index(table.cursor_row):
+                # Row highlights can arrive after a filter or snapshot rebuilt the table.
+                self.select_node(
+                    table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+                )
         elif event.data_table.id == "scripts-table":
             self.selected_script = key
             self.view("#shell-test", Button).disabled = not (
@@ -903,11 +914,8 @@ class MeshDeckApp(App):
         cr_cnt = len(lrep.get("critical_nodes") or [])
         ch_p = fmt_percent(own_m.get("channelUtilization"))
         v_str = fmt_voltage(own_m.get("voltage"))
-        pwr_str = (
-            "ext pwr"
-            if (own.get("local") or own_m.get("batteryLevel") == 101)
-            else fmt_percent(own_m.get("batteryLevel"))
-        )
+        power = power_state(own_m)
+        pwr_str = "ext pwr" if power["external_power"] else fmt_percent(power["battery_percent"])
         tiles_text = (
             "MESH NOW\n"
             f"  [Heard 1h: {rec_cnt} of {len(nodes)}]   "
@@ -956,7 +964,12 @@ class MeshDeckApp(App):
         nodes = self.snap.get("nodes", [])
         base = next((node for node in nodes if node.get("local")), {})
         visible = []
+        now = time.time()
         for node in nodes:
+            if self.nodes_7d_only and not node.get("local"):
+                last_heard = node.get("last_heard")
+                if not finite(last_heard) or not 0 <= now - last_heard <= 7 * 86400:
+                    continue
             if query not in f"{node['id']} {node['name']}".lower():
                 continue
             name = ("★ " if node.get("favorite") else "") + node["name"]
@@ -980,8 +993,20 @@ class MeshDeckApp(App):
             visible.append(node["id"])
         if self.selected_node in visible:
             table.move_cursor(row=visible.index(self.selected_node), animate=False, scroll=False)
-        elif self.selected_node not in visible:
-            self.selected_node = None
+        self.select_node(
+            self.selected_node if self.selected_node in visible else next(iter(visible), None)
+        )
+
+    def select_node(self, node):
+        self.selected_node = node
+        scope = self.session.scope if self.session else None
+        target = (scope, node) if scope and node else None
+        if target == self.note_target:
+            return
+        self.note_target = target
+        field = self.view("#node-note-input", Input)
+        field.disabled = self.view("#node-note-save", Button).disabled = target is None
+        field.value = self.store.node_notes(scope).get(node, {}).get("note", "") if target else ""
 
     def render_settings(self):
         table = self.view("#settings-table", DataTable)
@@ -1265,7 +1290,7 @@ class MeshDeckApp(App):
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
         key = event.row_key.value
         if event.data_table.id == "nodes-table":
-            self.selected_node = key
+            self.select_node(key)
             node = next(n for n in self.snap["nodes"] if n["id"] == key)
             self.view("#node-detail", Static).update(
                 Text(
@@ -1344,12 +1369,16 @@ class MeshDeckApp(App):
             self.activate_tab(target_tab)
             return
         if ident == "nodes-7d-btn":
-            self.nodes_7d_only = not getattr(self, "nodes_7d_only", True)
+            self.nodes_7d_only = not self.nodes_7d_only
             event.button.label = "Last 7 days" if self.nodes_7d_only else "All nodes"
             self.render_nodes()
             return
         if ident == "node-note-save":
-            if self.selected_node and self.session and self.session.scope:
+            if (
+                self.note_target
+                and self.session
+                and self.note_target == (self.session.scope, self.selected_node)
+            ):
                 note_txt = self.view("#node-note-input", Input).value
                 self.store.set_node_note(self.session.scope, self.selected_node, note_txt)
                 self.notify(f"Saved local note for {self.selected_node}.")
