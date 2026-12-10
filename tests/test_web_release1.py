@@ -425,6 +425,7 @@ def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
     assert model.status_code == 200
     paths = [p for group in model.json()["nodes_by_verdict"].values() for p in group]
     assert {p["node"] for p in paths} == {n_base["id"], n_rem["id"]}
+    assert all(p["profile_km_ground_m_sight_m"] == [] for p in paths)
     assert all(p["verdict"] == "unknown" for p in paths)  # This fixture has no elevation tiles.
     assert client.get("/api/site", params={**query, "target": "!00000000"}).status_code == 422
 

@@ -48,8 +48,10 @@ from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
 from meshdeck.terrain import (
     default_terrain_dir,
+    display_profile,
     evaluate_site,
     height_values_map,
+    profile,
     resolve_antenna_heights,
     search_sites,
 )
@@ -971,6 +973,13 @@ class ObservatoryData:
         result = evaluate_site(lat, lon, height_m, nodes, sum_links, bb_links, crit, front,
                                terrain_dir=tdir, heights=heights)
         if target:
+            positions = {n["id"]: usable_coordinates(n.get("position")) for n in nodes}
+            for entries in result["nodes_by_verdict"].values():
+                for entry in entries:
+                    points = profile((lat, lon), positions[entry["node"]], terrain_dir=tdir)
+                    entry["profile_km_ground_m_sight_m"] = display_profile(
+                        points, height_m, entry["node_height_m"]
+                    )
             fields = ("candidate", "freq_mhz", "freq_source", "nodes_by_verdict", "counts", "note", "dataset")
             return {key: result[key] for key in fields}
         return result

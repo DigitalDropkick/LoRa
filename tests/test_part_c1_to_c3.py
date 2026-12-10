@@ -249,3 +249,17 @@ def test_profile_reads_each_crossed_tile_once_and_keeps_missing_elevations(tmp_p
     assert [p["elevation_m"] for p in profile] == expected
     assert 247 in expected and None in expected
     assert reads == ["N38W085.hgt", "N38W084.hgt"]
+
+
+def test_display_profile_preserves_ridge_and_both_antenna_heights():
+    from meshdeck.terrain import display_profile
+
+    path = [{"distance_m": i * 10, "elevation_m": 100 + (25 if i == 49 else 0)}
+            for i in range(101)]
+    profile = display_profile(path, 10, 2)
+    assert len(profile) <= 34
+    assert profile[0] == [0, 100, 110]
+    assert profile[-1] == [1, 100, 102]
+    assert any(km == 0.49 and ground > sight for km, ground, sight in profile)
+    path[10]["elevation_m"] = None
+    assert display_profile(path, 10, 2) == []

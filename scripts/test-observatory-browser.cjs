@@ -81,6 +81,8 @@ async function inspect(browser, device, width, height) {
       await p.waitForFunction(()=>document.querySelectorAll('.model-result').length===2,undefined,{timeout:125000});
       assert.equal(await p.locator('.path-leg').count(),4,'both models must return both endpoint states');
       resultClasses=await p.locator('.path-leg strong').allTextContents();
+      const profileCount=await p.locator('.mini-profile svg .ground-line').count();
+      assert.equal(profileCount,resultClasses.filter(v=>v!=='unknown').length,'each modeled leg with terrain gets a profile');
       await p.locator('#plan-outcome').scrollIntoViewIfNeeded();
       await capture('comparison');
     }
