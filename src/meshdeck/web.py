@@ -41,7 +41,7 @@ def create_app(data, access, maps_dir: Path | None = None):
             response = Response(
                 "This private observatory requires an authorized Tailscale device.", status_code=403
             )
-        elif request.method not in {"GET", "HEAD"}:
+        elif request.method not in {"GET", "HEAD", "POST"} or (request.method == "POST" and request.url.path != "/api/action"):
             response = Response(
                 "Read-only interface", status_code=405, headers={"Allow": "GET, HEAD"}
             )
@@ -67,7 +67,7 @@ def create_app(data, access, maps_dir: Path | None = None):
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/assets/{name}")
-    def asset(name: Literal["app.js", "style.css", "intelligence.js", "coverage.js", "basemap.js"]):
+    def asset(name: Literal["app.js", "style.css", "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js"]):
         return FileResponse(ASSETS / name)
 
     @app.get("/assets/vendor/maps/{name:path}")
@@ -93,6 +93,34 @@ def create_app(data, access, maps_dir: Path | None = None):
         }:
             raise HTTPException(404)
         return FileResponse(ASSETS / "vendor" / "leaflet" / name)
+
+
+    @app.get("/manifest.webmanifest")
+    def pwa_manifest():
+        return FileResponse(ASSETS / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/sw.js")
+    def pwa_sw():
+        return FileResponse(ASSETS / "sw.js", media_type="application/javascript")
+
+    @app.get("/api/node-dossier")
+    def node_dossier_route(node: str = Query(..., max_length=32), limit: int = Query(100, ge=1, le=500)):
+        try:
+            return data.node_dossier(node, limit=limit)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/action")
+    async def action_route(request: Request):
+        try:
+            body = await request.json()
+            op = str(body.get("operation") or "")
+            args = body.get("args") or {}
+            if not isinstance(args, dict):
+                raise ValueError("args must be an object")
+            return await run_in_threadpool(data.daemon_action, op, args)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/intelligence")
     def intelligence(days: int = Query(7, ge=1, le=90)):
