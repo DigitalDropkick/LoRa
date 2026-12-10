@@ -191,3 +191,20 @@ check warns that the scheduler may not be running. See
 ## Locally hosted Kentucky maps
 
 The geographic view supports local street, terrain and regional aerial archives, fullscreen viewing, distance/bearing and sampled ground profiles. It preserves existing route evidence and privacy controls. See [Kentucky offline maps](kentucky-offline-maps.md) for sources, limits, installation and rollback.
+
+## Rollback for the December 9 web update
+
+The ser3d deployment retains the original contents of every replaced file, including the operator's existing uncommitted changes. The two private release directories contain SHA-256 manifests and a hash-checking restore helper. Run the following as the service owner **on ser3d** to restore the previous web interface. Restore the profile update first and the main interface update second. The helper stops if a deployed file has been edited since installation.
+
+```bash
+(
+  set -eu
+  cd "$HOME/.local/share/meshdeck-web-releases"
+  python3 20261209-c7657a5/publish.py rollback
+  python3 20261209-37c088fe/publish.py rollback
+  sudo /usr/bin/systemctl restart meshdeck-web.service
+  systemctl is-active meshdeck-web.service
+)
+```
+
+The repository checkpoint for the original web working tree is `afe4de5`. The browser report and the two profile updates deployed from this review culminate at product commit `c7657a5`. A rollback requires no database operation.
