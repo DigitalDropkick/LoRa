@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 from meshdeck.advisor import eligible_do_next_frontier, next_actions
@@ -237,7 +238,7 @@ def test_release2_and_3_app_shell_and_overview_payload(tmp_path):
     assert 'id="exports"' in html
     assert "See the network." not in html
     assert "01 / AT A GLANCE" not in html
-    assert "Private · read-only" in html
+    assert "Private · Tailscale" in html
 
     db_path = tmp_path / "history.sqlite3"
     st = Store(tmp_path)
@@ -318,7 +319,7 @@ def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
     db_path = tmp_path / "history.sqlite3"
     st = Store(tmp_path)
     scope = "demo:frankenstein"
-    now = 1794486184.0
+    now = time.time()
     st.record_link(
         scope,
         event_id="lk1",
@@ -415,6 +416,17 @@ def test_all_view_endpoints_with_demo_fixture_and_display_strings(tmp_path):
     assert n_rem["snr_display"] == "-4.0 dB"
     assert n_rem["rssi_display"] == "-102 dBm"
     assert n_rem["distance_display"].endswith((" mi", " ft"))
+
+    short = client.get("/api/state?window_minutes=15").json()
+    assert next(t for t in short["overview_tiles"] if t["id"] == "tile-heard")["label"] == "Heard 15m"
+    assert "in 15m" in short["station_pill_display"]
+    query = {"lat": 0.105, "lon": 0.105, "height_m": 10, "target": n_rem["id"]}
+    model = client.get("/api/site", params=query)
+    assert model.status_code == 200
+    paths = [p for group in model.json()["nodes_by_verdict"].values() for p in group]
+    assert {p["node"] for p in paths} == {n_base["id"], n_rem["id"]}
+    assert all(p["verdict"] == "unknown" for p in paths)  # This fixture has no elevation tiles.
+    assert client.get("/api/site", params={**query, "target": "!00000000"}).status_code == 422
 
     int_json = client.get("/api/intelligence").json()
     p_base = next(p for p in int_json["power"] if p["node"] == "!12340001")

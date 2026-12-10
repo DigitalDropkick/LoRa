@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -32,7 +34,19 @@ def create_app(data, access, maps_dir: Path | None = None):
         yield
         data.close()
 
+    terrain_slot = BoundedSemaphore(1)
+
+    def terrain_report(fn, *args, **kwargs):
+        if not terrain_slot.acquire(blocking=False):
+            raise HTTPException(429, "A terrain calculation is running. Try again when it finishes.")
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            terrain_slot.release()
+
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    # Bound concurrent report work across browsers; keep workers available for files and access checks.
+    report_slots = asyncio.Semaphore(2)
     app.include_router(map_routes(maps_dir or Path.home() / ".local/share/meshdeck/maps"))
 
     @app.middleware("http")
@@ -45,6 +59,9 @@ def create_app(data, access, maps_dir: Path | None = None):
             response = Response(
                 "Read-only interface", status_code=405, headers={"Allow": "GET, HEAD"}
             )
+        elif request.method == "GET" and request.url.path.startswith("/api/"):
+            async with report_slots:
+                response = await call_next(request)
         else:
             response = await call_next(request)
         response.headers.update(
@@ -67,7 +84,7 @@ def create_app(data, access, maps_dir: Path | None = None):
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/assets/{name}")
-    def asset(name: Literal["app.js", "style.css", "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js"]):
+    def asset(name: Literal["app.js", "reports.js", "planner.js", "style.css", "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js"]):
         return FileResponse(ASSETS / name)
 
     @app.get("/assets/vendor/maps/{name:path}")
@@ -159,13 +176,17 @@ def create_app(data, access, maps_dir: Path | None = None):
     def sites_what_if_route(names: str = Query(..., max_length=256)):
         name_list = [x.strip() for x in names.split(",") if x.strip()]
         try:
-            return data.what_if(name_list)
+            return terrain_report(data.what_if, name_list)
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/gaps")
     def gaps_route(suggest: bool = False, precise: bool = False):
-        return data.gaps(suggest=suggest, precise=precise)
+        if suggest:
+            return terrain_report(data.gaps, suggest=True, precise=precise)
+        return data.gaps(suggest=False, precise=precise)
 
     @app.get("/api/census")
     def census_route(days: int = Query(30, ge=1, le=90)):
@@ -205,7 +226,9 @@ def create_app(data, access, maps_dir: Path | None = None):
         step: float = Query(500.0, ge=30, le=10000),
     ):
         try:
-            return data.site_search(south, west, north, east, height=height, step=step)
+            return terrain_report(data.site_search, south, west, north, east, height=height, step=step)
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -214,8 +237,14 @@ def create_app(data, access, maps_dir: Path | None = None):
         lat: float = Query(..., ge=-90.0, le=90.0),
         lon: float = Query(..., ge=-180.0, le=180.0),
         height_m: float = Query(2.0, ge=0.0, le=500.0),
+        target: str | None = Query(None, pattern=r"^![0-9a-f]{8}$"),
     ):
-        return data.site(lat, lon, height_m)
+        try:
+            if target:
+                return terrain_report(data.site, lat, lon, height_m, target=target)
+            return terrain_report(data.site, lat, lon, height_m)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/intelligence/export.{format}")
     def intelligence_export(
