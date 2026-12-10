@@ -23,7 +23,7 @@ def make_fixture(folder):
         CREATE TABLE association(installation,session,site);
         CREATE TABLE capture_reading(ident,capture);
         CREATE TABLE segment(installation,session,lo,hi,site);
-        CREATE TABLE context(installation,kind,body);
+        CREATE TABLE context(installation,kind,body,ident);
         CREATE TABLE registry_status(installation,protocol,address,status);
         CREATE TABLE expected(installation,site,protocol,address);
         CREATE TABLE refresh(last_success);
@@ -42,7 +42,10 @@ def make_fixture(folder):
         ("familiar_identity", {"protocol": "ble", "addr": "A", "relationship": "My device"}),
         ("familiar_identity", {"protocol": "ble", "addr": "B", "relationship": "My device"}),
     ]
-    db.executemany("INSERT INTO context VALUES('test',?,?)", [(k, json.dumps(v)) for k, v in case])
+    db.executemany(
+        "INSERT INTO context(installation,kind,body) VALUES('test',?,?)",
+        [(k, json.dumps(v)) for k, v in case],
+    )
     base = midnight(date(2026, 12, 9))
     for i, (day, proto, addr, src, samples) in enumerate(
         [
@@ -73,6 +76,15 @@ def make_fixture(folder):
         db.execute(
             "INSERT INTO reading VALUES(?, 'test',?, 'Bluetooth LE',?, 'A',?,?,?, 'one')",
             (i, sid, category, base + offset, base + offset, sig),
+        )
+    db.execute("INSERT INTO association VALUES('test','controlled','home')")
+    for index in range(30):
+        level = -53 if index < 10 or index >= 20 else -78
+        t = base + 120000 + index * 1000
+        db.execute(
+            "INSERT INTO reading VALUES(?, 'test','controlled','Bluetooth LE','advertisement',"
+            "'A',?,?,?, 'one')",
+            (30 + index, t, t, level),
         )
     db.commit()
     db.close()
@@ -120,9 +132,37 @@ def test_controlled_trace_separates_receiver_session_and_site(tmp_path):
     assert later["bins"] == [[base + 1000000, -60, 1]] and later["next"] is None
     with history.open() as db:
         surveys = home_signals.recordings(db, {"id": "4"})
-    assert len(surveys["rows"]) == 1 and surveys["rows"][0]["session"] == "s"
+    assert {r["session"] for r in surveys["rows"]} == {"s", "controlled"}
     for ident in ("6", "7"):
         with history.open() as db, pytest.raises(KeyError):
             home_signals.trace(db, {"id": ident})
     with closing(sqlite3.connect(tmp_path / "history.sqlite3")) as db:
-        assert db.execute("SELECT count(*) FROM reading").fetchone()[0] == 7
+        assert db.execute("SELECT count(*) FROM reading").fetchone()[0] == 37
+
+
+def test_home_classification_does_not_override_a_conflict_and_undo_is_applied(tmp_path):
+    reader = make_fixture(tmp_path)
+
+    def receipt(db, seq, change):
+        key = "inventory-location/v1/" + seq
+        ops = [
+            {"kind": "classification", "key": "home\nble|A", "after": change},
+            {"kind": "classification", "key": "home\nble|B", "after": "Verified owned"},
+        ]
+        doc = json.dumps({"name": key, "row": json.dumps({"changes": ops})})
+        db.execute("INSERT INTO context VALUES('test','receipt',?,?)", (doc, key))
+
+    with closing(sqlite3.connect(tmp_path / "history.sqlite3")) as db:
+        db.execute("DELETE FROM context WHERE kind='familiar_identity'")
+        receipt(db, "01", "Verified owned")
+        db.commit()
+    with reader.open() as db:
+        qualified = home_signals.report(db, {"end": "2026-12-09", "group": "mine"})
+    assert [x["address"] for x in qualified["rows"]] == ["A"]
+    with closing(sqlite3.connect(tmp_path / "history.sqlite3")) as db:
+        receipt(db, "02", "")
+        db.commit()
+    with reader.open() as db:
+        assert (
+            home_signals.report(db, {"end": "2026-12-09", "group": "mine"})["counts"]["mine"] == 0
+        )

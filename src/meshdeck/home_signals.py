@@ -41,7 +41,19 @@ def _site_context(db):
             "SELECT installation,protocol,address FROM expected WHERE site='home'"
         )
     }
-    return assets, links, relations, status, expected
+    # Pocket replays local classification edits in receipt-name order, including undo records.
+    local = {}
+    for inst, body in db.execute(
+        "SELECT installation,body FROM context WHERE kind='receipt' "
+        "AND ident GLOB 'inventory-location/v1/*' AND instr(body,'classification')>0 "
+        "ORDER BY installation,ident"
+    ):
+        for edit in json.loads(json.loads(body)["row"])["changes"]:
+            if edit["kind"] == "classification" and edit["key"].startswith("home\n"):
+                proto, sep, addr = edit["key"][5:].partition("|")
+                if sep and addr:
+                    local[inst, proto, addr.upper()] = edit["after"]
+    return assets, links, relations, status, expected, local
 
 
 def report(db, params):
@@ -93,7 +105,7 @@ def report(db, params):
         "review",
     ):
         raise ValueError("Unknown Home filter")
-    assets, links, relations, statuses, expected = _site_context(db)
+    assets, links, relations, statuses, expected, local = _site_context(db)
     sql = """
         SELECT d.installation,d.protocol,d.address,sum(d.samples) samples,min(d.first_ms) first_ms,
                max(d.last_ms) last_ms,max(d.evidence_id) evidence_id,
@@ -120,7 +132,8 @@ def report(db, params):
                 first_ms=row["first_ms"],
                 evidence_id=0,
                 expected=False,
-                relationships=set(),
+                confirmed_personal=False,
+                local_labels=set(),
                 statuses=set(),
                 assets=set(),
                 names=set(),
@@ -133,8 +146,12 @@ def report(db, params):
         rec["expected"] |= key in expected
         if key in statuses:
             rec["statuses"].add(statuses[key])
-        if key in relations:
-            rec["relationships"].add(relations[key])
+        if local.get(key):
+            rec["local_labels"].add(local[key])
+        if statuses.get(key) == "verified equipment association":
+            rec["confirmed_personal"] |= (
+                relations.get(key) == "My device" or local.get(key) == "Verified owned"
+            )
         if links.get(key):
             asset = (key[0], links[key])
             rec["assets"].add(asset)
@@ -160,8 +177,9 @@ def report(db, params):
             if "operator familiarity" in labels
             else "unclassified"
         )
-        relationships = rec.pop("relationships")
-        rec["mine"] = verified and "My device" in relationships
+        local_labels = rec.pop("local_labels")
+        rec["site_label"] = ", ".join(sorted(local_labels))
+        rec["mine"] = rec.pop("confirmed_personal") and verified
         rec["new"] = rec["first_day"] == selected
         flags = {
             "all": True,
@@ -171,7 +189,12 @@ def report(db, params):
             "verified": verified,
             "mine": rec["mine"],
             "review": conflict
-            or not (verified or rec["expected"] or rec["status"] == "operator familiarity"),
+            or not (
+                verified
+                or rec["expected"]
+                or rec["status"] == "operator familiarity"
+                or "Familiar environmental" in local_labels
+            ),
         }
         for k, yes in flags.items():
             counts[k] += int(yes)
@@ -256,8 +279,8 @@ def trace(db, params):
 def roster(db):
     """Return the reviewed roster even for interfaces with no Wi-Fi/Bluetooth measurements."""
     db.execute("BEGIN")
-    assets, links, relations, statuses, expected = _site_context(db)
-    membership = set(expected) | set(links)
+    assets, links, relations, statuses, expected, local = _site_context(db)
+    membership = set(expected) | set(links) | {k for k, v in local.items() if v}
     activity = {
         (inst, proto, addr): (days, last)
         for inst, proto, addr, days, last in db.execute(
@@ -283,8 +306,9 @@ def roster(db):
                 "expected": key in expected,
                 "days": days,
                 "last_ms": last,
+                "site_label": local.get(key, ""),
                 "mine": status == "verified equipment association"
-                and relations.get(key) == "My device",
+                and (relations.get(key) == "My device" or local.get(key) == "Verified owned"),
             }
         )
     for key, name in assets.items():

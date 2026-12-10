@@ -4,6 +4,7 @@
   const kinds = {wifi:'Wi-Fi access points', ble:'Bluetooth LE', classic:'Bluetooth Classic',
     lora:'LoRa node', network_client:'LAN client', bt_controller:'Bluetooth controller', bt_pairing:'Saved pairing'};
   const stamp = t => new Date(t).toLocaleString('en-US',{timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'});
+  const spotTime = t => new Date(t).toLocaleTimeString('en-US',{timeZone:'America/New_York',timeZoneName:'short',hour12:false});
   const time = t => new Date(t).toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false});
   const dayTitle = (day,opts) => new Date(day+'T12:00:00Z').toLocaleDateString('en-US',{timeZone:'America/New_York',...opts});
   const fmt = n => n.toLocaleString();
@@ -102,7 +103,7 @@
       const context=node('span',row.mine?'Confirmed mine':row.status,'hs-label');
       head.append(title,flags,context);
       const body=node('div',undefined,'hs-reading-body');
-      body.append(note((row.expected?'Expected at Home':'Outside the saved Home expectations')+' · first recorded here '+row.first_day+
+      body.append(note((row.expected?'Expected at Home':'Outside the saved Home expectations')+(row.site_label?' · '+row.site_label:'')+' · first recorded here '+row.first_day+
         ' · '+fmt(row.samples)+' saved readings on this date · '+time(row.first_ms)+'–'+time(row.last_ms)+' ET.'));
       const tools=node('div',undefined,'hs-toolbar'),out=node('div');
       tools.append(button('Compare three stops',()=>recordings(out,row.evidence_id,0)),
@@ -117,18 +118,29 @@
     const root=$('hs-roster-body');if(!root.childNodes.length)root.textContent='Reading equipment…';
     try{
       const data=await read('home-roster');root.replaceChildren(note(fmt(data.expected)+' radio interfaces are explicitly expected at Home. Dates below refer to the three charted radio types.'));
-      for(const asset of data.rows){
-        const item=node('details',undefined,'hs-reading'),title=node('summary');
-        title.append(node('strong',asset.name||asset.interfaces[0]?.address||'Unnamed equipment'),
-          node('span',asset.interfaces.filter(x=>x.expected).length+' / '+asset.interfaces.length+' expected','hs-label'));
-        item.append(title);
-        if(!asset.interfaces.length)item.append(note('No radio interfaces enrolled.'));
-        for(const x of asset.interfaces)item.append(note((kinds[x.protocol]||x.protocol)+' · '+x.address+' · '+x.status+
-          (x.mine?' · confirmed mine':'')+' · '+(x.expected?'expected at Home':'outside Home expectations')+
-          (['wifi','ble','classic'].includes(x.protocol)?' · '+x.days+' recorded Home days':'')));
-        root.append(item);
+      const label=node('label','Equipment filter '),filter=node('select'),list=node('div');
+      for(const [value,text] of [['all','All registered equipment and expectations'],['expected','Expected at Home'],['missing','Verified interfaces outside Home baseline'],['mine','Confirmed mine'],['quiet','No interface enrolled']])filter.add(new Option(text,value));
+      label.append(filter);root.append(label,list);
+      function draw(){
+        list.replaceChildren();
+        for(const asset of data.rows){
+          const selected=asset.interfaces.filter(x=>filter.value==='all'||
+            (filter.value==='expected'&&x.expected)||(filter.value==='missing'&&!x.expected&&x.status==='verified equipment association')||
+            (filter.value==='mine'&&x.mine));
+          if(!selected.length&&!(filter.value==='all'||filter.value==='quiet'&&!asset.interfaces.length))continue;
+          const item=node('details',undefined,'hs-reading'),title=node('summary');
+          title.append(node('strong',asset.name||asset.interfaces[0]?.address||'Unnamed equipment'),
+            node('span',asset.interfaces.filter(x=>x.expected).length+' / '+asset.interfaces.length+' expected','hs-label'));
+          item.append(title);
+          if(!asset.interfaces.length)item.append(note('No radio interfaces enrolled.'));
+          for(const x of selected)item.append(note((kinds[x.protocol]||x.protocol)+' · '+x.address+' · '+x.status+
+            (x.mine?' · confirmed mine':'')+' · '+(x.expected?'expected at Home':'outside Home expectations')+
+            (x.site_label?' · '+x.site_label:'')+(['wifi','ble','classic'].includes(x.protocol)?' · '+x.days+' recorded Home days':'')));
+          list.append(item);
+        }
+        if(!list.childNodes.length)list.append(note('No equipment matches this filter.'));
       }
-      if(!data.rows.length)root.append(note('The station has no synced equipment or expectations.'));
+      filter.onchange=draw;draw();
     }catch(e){root.replaceChildren(note(e.message),button('Retry roster',roster));}
   }
   async function recordings(root,id,page){
@@ -166,7 +178,7 @@
     const f=node('div',undefined,'hs-walk-inputs'),inputs=[];
     for(const label of ['Near','Away','Returned']){
       const wrap=node('label',label),select=node('select');select.add(new Option('Choose time…',''));
-      for(const bin of r.bins)select.add(new Option(time(bin[0]),bin[0]));
+      for(const bin of r.bins)select.add(new Option(spotTime(bin[0]),bin[0]));
       inputs.push(select);wrap.append(select);f.append(wrap);
     }
     const feedback=node('div');feedback.setAttribute('role','status');root.append(f,feedback);

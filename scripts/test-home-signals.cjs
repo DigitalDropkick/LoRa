@@ -29,7 +29,14 @@ const fixture=process.env.HOME_SIGNALS_FIXTURE === '1';
       assert.ok(count>0);
       await page.locator('#hs-roster>summary').click();
       await page.locator('#hs-roster-body details summary').first().waitFor();
-      if(fixture)await page.getByText('Quiet asset',{exact:true}).waitFor();
+      const rosterFilter=page.getByLabel('Equipment filter');
+      await rosterFilter.selectOption('missing');
+      if(fixture){
+        await page.getByText('No equipment matches this filter.').waitFor();
+        await rosterFilter.selectOption('quiet');
+        await page.getByText('Quiet asset',{exact:true}).waitFor();
+      }
+      await rosterFilter.selectOption('all');
       await page.locator('#hs-roster>summary').click();
       if(fixture){
         await page.locator('.hs-day[data-day="2026-12-09"][data-protocol="ble"]').click();
