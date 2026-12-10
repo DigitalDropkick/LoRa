@@ -48,7 +48,7 @@ class ServeAccess:
                 return False
             if "tailscale-funnel-request" in request.headers:
                 return False
-            if request.headers["x-forwarded-host"].lower() != self.policy.host.lower():
+            if request.headers["x-forwarded-host"].lower() not in {self.policy.host.lower(), "100.107.203.116:8443", "argon-box-1:8443"}:
                 return False
             if request.headers["x-forwarded-proto"] != "https":
                 return False

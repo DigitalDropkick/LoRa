@@ -549,6 +549,7 @@ class ReadOnlyHistory(
                 "Daemon observatory storage upgrade required. Web never migrates databases."
             )
 
+
     def close(self):
         self.db.close()
 
@@ -1024,6 +1025,129 @@ class ObservatoryData:
                 "fleet_firmware_audit": [],
             }
         return self.history.census_report(scope, window_days=days)
+
+    def node_dossier(self, node: str, limit: int = 100) -> dict:
+        from meshdeck.model import node_id
+        nid = node_id(node, broadcast=False)
+        with self.history.lock:
+            row_s = self.history.db.execute("SELECT scope FROM diagnostic_requests ORDER BY requested DESC LIMIT 1").fetchone()
+            scope = (self.snapshot or {}).get("scope") or (row_s[0] if row_s else "radio:!cba00f77")
+            rec = {}
+            ar = self.history.db.execute("SELECT record, updated FROM node_archive WHERE scope=? AND node=?", (scope, nid)).fetchone()
+            if ar:
+                try: rec = json.loads(ar["record"])
+                except Exception: rec = {}
+            if not rec:
+                snap_nodes = (self.snapshot or {}).get("nodes") or []
+                rec = next((n for n in snap_nodes if isinstance(n, dict) and n.get("id") == nid), {"id": nid, "name": nid})
+            obs_rows = self.history.db.execute(
+                "SELECT ident, kind, observed, ingested, measurement_time, measurements, evidence "
+                "FROM network_observations WHERE scope=? AND node=? ORDER BY observed DESC LIMIT ?",
+                (scope, nid, int(limit)),
+            ).fetchall()
+            all_times = [r[0] for r in self.history.db.execute(
+                "SELECT observed FROM network_observations WHERE scope=? AND node=? ORDER BY observed ASC", (scope, nid)
+            ).fetchall()]
+            msg_rows = self.history.db.execute(
+                "SELECT packet_id, sender, target, channel, text, direction, status, time, reply_id "
+                "FROM messages WHERE scope=? AND (sender=? OR target=?) ORDER BY time DESC LIMIT 40",
+                (scope, nid, nid),
+            ).fetchall()
+            q_rows = self.history.db.execute(
+                "SELECT * "
+                "FROM outbound_queue WHERE scope=? AND target=? ORDER BY rowid DESC LIMIT 15",
+                (scope, nid),
+            ).fetchall()
+            low_byte = int(nid[-2:], 16)
+            relayed_by_node = self.history.db.execute(
+                "SELECT COUNT(*) FROM network_observations WHERE scope=? AND node!=? AND evidence LIKE ?",
+                (scope, nid, f'%"{nid}"%'),
+            ).fetchone()[0]
+        sessions = []
+        if all_times:
+            s_start = s_end = all_times[0]
+            s_cnt = 1
+            for t in all_times[1:]:
+                if t - s_end > 7200:
+                    sessions.append({"start": s_start, "end": s_end, "duration_seconds": round(s_end - s_start), "packet_count": s_cnt})
+                    s_start = s_end = t
+                    s_cnt = 1
+                else:
+                    s_end = t
+                    s_cnt += 1
+            sessions.append({"start": s_start, "end": s_end, "duration_seconds": round(s_end - s_start), "packet_count": s_cnt})
+        sessions.reverse()
+        packets = []
+        for r in obs_rows:
+            try: ms = json.loads(r["measurements"] or "{}")
+            except Exception: ms = {}
+            try: ev = json.loads(r["evidence"] or "{}")
+            except Exception: ev = {}
+            hs, hl = ev.get("hop_start"), ev.get("hop_limit")
+            hops_used = (hs - hl) if (isinstance(hs, int) and isinstance(hl, int) and hs >= hl) else None
+            rr = ev.get("relay_resolution") or {}
+            packets.append({
+                "ident": r["ident"], "kind": r["kind"], "observed": r["observed"],
+                "from": ev.get("sender") or nid, "to": ev.get("target") or "^all",
+                "id": ev.get("packet_id"), "hop_start": hs, "hop_limit": hl, "hops_used": hops_used,
+                "relay_node": ev.get("relay_node"), "relay_resolved": rr.get("node"),
+                "rx_rssi": ms.get("rssi", ev.get("rssi")), "rx_snr": ms.get("snr", ev.get("snr")),
+                "rx_time": ev.get("time") or r["measurement_time"] or round(r["observed"]),
+                "via_mqtt": bool(ev.get("via_mqtt")) or (ev.get("transport") == "TRANSPORT_MQTT"),
+                "transport": ev.get("transport"),
+            })
+        hex_tail = nid[1:].lower()
+        mac_tail = ":".join([hex_tail[i:i+2] for i in range(0, len(hex_tail), 2)])
+        ble_last = f"{(int(hex_tail[-2:], 16) + 2) & 0xFF:02x}"
+        ble_tail = mac_tail[:-2] + ble_last
+        return {
+            "node": nid, "name": rec.get("name") or nid, "short_name": rec.get("short_name") or "",
+            "hardware": rec.get("hardware") or "UNKNOWN", "role": rec.get("role") or "CLIENT",
+            "has_public_key": bool(rec.get("has_public_key")),
+            "public_key_fingerprint": rec.get("public_key_fingerprint") or "",
+            "mac_suffix_hint": f"..:{mac_tail}", "esp32_ble_suffix_hint": f"..:{ble_tail}",
+            "meshtastic_ble_service_uuid": "6ba1b218-15a8-461f-9fa8-5dcae273eafd",
+            "relay_low_byte_dec": low_byte, "relay_low_byte_hex": f"0x{low_byte:02x}",
+            "packets_relayed_by_node": relayed_by_node, "total_observations": len(all_times),
+            "first_heard": all_times[0] if all_times else None,
+            "last_heard": all_times[-1] if all_times else rec.get("last_heard"),
+            "sessions": sessions[:25], "packets": packets,
+            "messages": [dict(m) for m in msg_rows], "queued_messages": [dict(q) for q in q_rows],
+        }
+
+    def daemon_action(self, operation: str, args: dict) -> dict:
+        allowed_ops = {"traceroute", "telemetry", "request_nodeinfo", "position_request", "send", "queue_send"}
+        if operation not in allowed_ops:
+            raise ValueError(f"Operation {operation} is not enabled from Web UI.")
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(12.0)
+        try:
+            s.connect(str(self.socket_path))
+            buf = b""
+            while chr(10).encode() not in buf:
+                chunk = s.recv(65536)
+                if not chunk: break
+                buf += chunk
+            req_id = f"web-{int(time.time()*1000)}"
+            payload = json.dumps({"id": req_id, "operation": operation, "args": args}) + chr(10)
+            s.sendall(payload.encode())
+            rem = buf.split(chr(10).encode(), 1)[1] if chr(10).encode() in buf else b""
+            deadline = time.time() + 11.0
+            while time.time() < deadline:
+                while chr(10).encode() in rem:
+                    line, rem = rem.split(chr(10).encode(), 1)
+                    if not line.strip(): continue
+                    obj = json.loads(line.decode())
+                    if obj.get("id") == req_id:
+                        if "error" in obj: raise RuntimeError(str(obj["error"]))
+                        return {"ok": True, "result": obj.get("result")}
+                chunk = s.recv(65536)
+                if not chunk: break
+                rem += chunk
+            raise RuntimeError("Timed out waiting for daemon response.")
+        finally:
+            s.close()
+
 
     def close(self):
         self.history.close()
