@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from meshdeck import home_signals
 from meshdeck.maps import map_routes
 from meshdeck.web_auth import AccessPolicy, ServeAccess
 from meshdeck.web_data import (
@@ -86,7 +87,10 @@ def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | No
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/assets/{name}")
-    def asset(name: Literal["app.js", "pocket-history.js", "reports.js", "planner.js", "style.css", "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js"]):
+    def asset(name: Literal[
+        "app.js", "pocket-history.js", "home-signals.js", "reports.js", "planner.js", "style.css",
+        "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js",
+    ]):
         return FileResponse(ASSETS / name)
 
     @app.get("/assets/vendor/maps/{name:path}")
@@ -123,23 +127,45 @@ def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | No
         return FileResponse(ASSETS / "sw.js", media_type="application/javascript")
 
     @app.get("/api/pocket/{kind}")
-    def pocket(kind: Literal["options","explore","record","route","review","surveys","native"],request: Request):
+    def pocket(
+        kind: Literal[
+            "options", "explore", "record", "route", "review", "surveys", "native",
+            "home-signals", "home-trace", "home-roster", "home-recordings",
+        ],
+        request: Request,
+    ):
         import sqlite3
-        p=dict(request.query_params)
+
+        p = dict(request.query_params)
         try:
-            if kind=="options": return history.options()
-            if kind=="record": return history.record(p.get("id",""))
-            if kind=="route": return history.route(p.get("installation",""),p.get("session",""))
-            if kind=="surveys": return history.surveys(p)
-            if kind=="native": return history.native(p)
-            if kind=="review": return history.review(p)
+            if kind in {"home-signals", "home-trace", "home-roster", "home-recordings"}:
+                with history.open() as db:
+                    if kind == "home-trace":
+                        return home_signals.trace(db, p)
+                    if kind == "home-recordings":
+                        return home_signals.recordings(db, p)
+                    if kind == "home-roster":
+                        return home_signals.roster(db)
+                    return home_signals.report(db, p)
+            if kind == "options":
+                return history.options()
+            if kind == "record":
+                return history.record(p.get("id", ""))
+            if kind == "route":
+                return history.route(p.get("installation", ""), p.get("session", ""))
+            if kind == "surveys":
+                return history.surveys(p)
+            if kind == "native":
+                return history.native(p)
+            if kind == "review":
+                return history.review(p)
             return history.explore(p)
         except KeyError:
-            raise HTTPException(404,"Original observation not found.")
+            raise HTTPException(404, "Original observation not found.") from None
         except (ValueError,OverflowError):
-            raise HTTPException(400,"Invalid history filter or unreadable record.")
+            raise HTTPException(400, "Invalid history filter or unreadable record.") from None
         except (OSError,sqlite3.Error):
-            raise HTTPException(503,"Pocket history is temporarily unavailable. Check the station sync status.")
+            raise HTTPException(503, "Pocket history unavailable. Check the station sync.") from None
 
     @app.get("/api/node-dossier")
     def node_dossier_route(node: str = Query(..., max_length=32), limit: int = Query(100, ge=1, le=500)):
