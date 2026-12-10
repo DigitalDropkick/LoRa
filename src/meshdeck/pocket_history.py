@@ -134,10 +134,13 @@ class PocketHistory:
             THEN 'known elsewhere' WHEN i.sessions>1 OR EXISTS(SELECT 1 FROM reading r JOIN association a ON a.installation=r.installation AND a.session=r.session
             WHERE r.installation=i.installation AND r.source=i.source AND r.address=i.address AND r.recorded<i.first AND a.site=? AND '''+MEASURED+''')
             THEN 'seen here before' ELSE 'first recorded here' END status FROM identities i)
-            SELECT * FROM result WHERE status<>'expected' ORDER BY last DESC,address,source LIMIT 41 OFFSET ?'''
+            SELECT result.*,
+              coalesce((SELECT status FROM registry_status rs WHERE rs.installation=result.installation AND rs.protocol=result.protocol AND rs.address=result.address),'unclassified') identity_status,
+              EXISTS(SELECT 1 FROM review_status rs WHERE rs.installation=result.installation AND rs.site=? AND rs.protocol=result.protocol AND rs.address=result.address) reviewed
+            FROM result WHERE status<>'expected' ORDER BY last DESC,address,source LIMIT 41 OFFSET ?'''
         sql=sql.replace('FROM reading r JOIN association a ON a.installation=r.installation AND a.session=r.session',JOIN).replace('AND a.site', 'AND '+SITE)
         with self.open() as db:
-            out=[dict(r) for r in db.execute(sql,(*args,site,site,site,site,page*40))]
+            out=[dict(r) for r in db.execute(sql,(*args,site,site,site,site,site,page*40))]
             return {'rows':out[:40],'more':len(out)>40,'page':page,'site':site}
 
     def surveys(self,p):

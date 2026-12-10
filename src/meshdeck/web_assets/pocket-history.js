@@ -63,7 +63,7 @@
       }
       for(const r of result.rows){const row=el('details');row.className='ph-record';const summary=el('summary');
         summary.append(el('strong',review?r.address:r.source+' · '+r.category),
-          el('span',review?r.status+' · '+r.source+' · '+fmt(r.samples)+' rows · '+r.sessions+' surveys':stamp(r[result.clock])+(r.rssi===null?'':' · '+r.rssi+' dBm')),
+          el('span',review?r.status+' · '+r.identity_status+(r.reviewed?' · reviewed here':'')+' · '+r.source+' · '+fmt(r.samples)+' rows · '+r.sessions+' surveys':stamp(r[result.clock])+(r.rssi===null?'':' · '+r.rssi+' dBm')),
           el('small',review?stamp(r.first)+' — '+stamp(r.last):r.address||r.site||'Open evidence'));
         const detail=el('div');row.append(summary,detail);row.ontoggle=()=>{if(row.open&&!detail.childNodes.length)details(detail,review?r.evidence_id:r.id);};get('ph-records').append(row);}
       if(!result.rows.length)get('ph-records').append(el('p','No matching saved observations.'));

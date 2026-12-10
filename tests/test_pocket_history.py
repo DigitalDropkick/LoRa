@@ -16,6 +16,10 @@ def test_eastern_bounds_and_measured_baseline(tmp_path):
       CREATE TABLE segment(installation,session,lo,hi,site);CREATE TABLE capture_reading(ident,capture);
       CREATE TABLE survey(installation,session,kind,started,ended,receiver,antenna);
       CREATE TABLE expected(installation,site,protocol,address);CREATE TABLE refresh(last_success,outcome,session);
+      CREATE TABLE registry_status(installation,protocol,address,status);
+      CREATE TABLE review_status(installation,site,protocol,address);
+      INSERT INTO registry_status VALUES('i','ble','A','verified equipment association');
+      INSERT INTO review_status VALUES('i','home','ble','B');
       INSERT INTO association VALUES('i','s','home','operator'),('i','other','car','operator');
       INSERT INTO survey VALUES('i','s','field',1,55,'','');""")
     for id,sid,cat,addr,t in [(1,'s','advertisement','A',12),(2,'s','advertisement','B',13),(3,'other','advertisement','A',5),(4,'s','cached','C',14),(5,'s','advertisement','C',50)]:
@@ -27,6 +31,7 @@ def test_eastern_bounds_and_measured_baseline(tmp_path):
     assert data.explore({'session':'s'})['total']==4
     rows=data.review({'site':'home'})['rows']
     assert {x['address']:x['status'] for x in rows}=={'A':'known elsewhere','B':'first recorded here'}
+    assert {x['address']:(x['reviewed'],x['identity_status']) for x in rows}=={'A':(0,'verified equipment association'),'B':(1,'unclassified')}
     assert data.record(rows[0]['evidence_id'])['original']['record_id']=='i/2'
     assert data.explore({'site':'brightview'})['total']==1
 
