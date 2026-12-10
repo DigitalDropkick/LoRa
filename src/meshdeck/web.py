@@ -28,7 +28,9 @@ from meshdeck.web_data import (
 ASSETS = Path(__file__).with_name("web_assets")
 
 
-def create_app(data, access, maps_dir: Path | None = None):
+def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | None = None):
+    from meshdeck.pocket_history import PocketHistory
+    history = PocketHistory(pocket_dir or Path.home()/".local/share/meshdeck/pocket-history")
     @asynccontextmanager
     async def lifespan(app):
         yield
@@ -84,7 +86,7 @@ def create_app(data, access, maps_dir: Path | None = None):
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/assets/{name}")
-    def asset(name: Literal["app.js", "reports.js", "planner.js", "style.css", "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js"]):
+    def asset(name: Literal["app.js", "pocket-history.js", "reports.js", "planner.js", "style.css", "intelligence.js", "coverage.js", "basemap.js", "icon.svg", "manifest.webmanifest", "sw.js"]):
         return FileResponse(ASSETS / name)
 
     @app.get("/assets/vendor/maps/{name:path}")
@@ -119,6 +121,24 @@ def create_app(data, access, maps_dir: Path | None = None):
     @app.get("/sw.js")
     def pwa_sw():
         return FileResponse(ASSETS / "sw.js", media_type="application/javascript")
+
+    @app.get("/api/pocket/{kind}")
+    def pocket(kind: Literal["options","explore","record","route","review","surveys"],request: Request):
+        import sqlite3
+        p=dict(request.query_params)
+        try:
+            if kind=="options": return history.options()
+            if kind=="record": return history.record(p.get("id",""))
+            if kind=="route": return history.route(p.get("installation",""),p.get("session",""))
+            if kind=="surveys": return history.surveys(p)
+            if kind=="review": return history.review(p)
+            return history.explore(p)
+        except KeyError:
+            raise HTTPException(404,"Original observation not found.")
+        except (ValueError,OverflowError):
+            raise HTTPException(400,"Invalid history filter or unreadable record.")
+        except (OSError,sqlite3.Error):
+            raise HTTPException(503,"Pocket history is temporarily unavailable. Check the station sync status.")
 
     @app.get("/api/node-dossier")
     def node_dossier_route(node: str = Query(..., max_length=32), limit: int = Query(100, ge=1, le=500)):
@@ -321,7 +341,7 @@ def main():
         tuple(config.get("allowed_devices", [])),
     )
     data = ObservatoryData(config["database"], config["socket"])
-    app = create_app(data, ServeAccess(policy))
+    app = create_app(data, ServeAccess(policy), pocket_dir=config.get("pocket_history_directory"))
     import uvicorn
 
     # Deliberately no bind-address flag: Serve is the only remote entry point.

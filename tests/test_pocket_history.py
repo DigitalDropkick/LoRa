@@ -1,0 +1,31 @@
+import sqlite3
+from pathlib import Path
+import json
+import zlib
+
+from meshdeck.pocket_history import PocketHistory,midnight,window
+from datetime import date
+
+def test_eastern_bounds_and_measured_baseline(tmp_path):
+    assert midnight(date(2026,3,9))-midnight(date(2026,3,8))==23*3600000
+    assert window({'start':'2026-12-10','end':'2026-12-10'})[1]==[midnight(date(2026,12,10)),midnight(date(2026,12,11))]
+    db=sqlite3.connect(tmp_path/'history.sqlite3')
+    db.executescript("""PRAGMA user_version=1;
+      CREATE TABLE reading(id INTEGER PRIMARY KEY,installation,cursor,source,category,session,address,recorded,event,journal,rssi,receiver,latitude,longitude,accuracy,block,offset);
+      CREATE TABLE block(id PRIMARY KEY,data); CREATE TABLE association(installation,session,site,evidence);
+      CREATE TABLE segment(installation,session,lo,hi,site);CREATE TABLE capture_reading(ident,capture);
+      CREATE TABLE survey(installation,session,kind,started,ended,receiver,antenna);
+      CREATE TABLE expected(installation,site,protocol,address);CREATE TABLE refresh(last_success,outcome,session);
+      INSERT INTO association VALUES('i','s','home','operator'),('i','other','car','operator');
+      INSERT INTO survey VALUES('i','s','field',1,55,'','');""")
+    for id,sid,cat,addr,t in [(1,'s','advertisement','A',12),(2,'s','advertisement','B',13),(3,'other','advertisement','A',5),(4,'s','cached','C',14),(5,'s','advertisement','C',50)]:
+        db.execute('INSERT INTO reading VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(id,'i',id,'Bluetooth LE',cat,sid,addr,t,t,t,-51,'',None,None,None,id,0))
+        db.execute('INSERT INTO block VALUES(?,?)',(id,zlib.compress(json.dumps({'record_id':'i/'+str(id)}).encode())))
+    db.execute("INSERT INTO segment VALUES('i','s',49,51,'brightview')");db.commit();db.close()
+    data=PocketHistory(tmp_path)
+    assert data.explore({'site':'home'})['total']==3
+    assert data.explore({'session':'s'})['total']==4
+    rows=data.review({'site':'home'})['rows']
+    assert {x['address']:x['status'] for x in rows}=={'A':'known elsewhere','B':'first recorded here'}
+    assert data.record(rows[0]['evidence_id'])['original']['record_id']=='i/2'
+    assert data.explore({'site':'brightview'})['total']==1
