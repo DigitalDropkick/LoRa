@@ -88,6 +88,20 @@ window.MeshPlanner = (() => {
   }
 
   const ratings={clear:3,marginal:2,obstructed:1};
+  function terrainChart(path,backhaul) {
+    const data=path?.profile_km_ground_m_sight_m;
+    if (!Array.isArray(data) || data.length<2 || data.some(r=>r.length!==3||!r.every(finite))) {
+      return '<small>Elevation profile unavailable.</small>';
+    }
+    const length=data[data.length-1][0];
+    if (length<=0) return '<small>Endpoints coincide.</small>';
+    const rows=backhaul?[...data].reverse().map(([km,ground,sight])=>[length-km,ground,sight]):data;
+    const heights=rows.flatMap(r=>r.slice(1)),lo=Math.min(...heights),hi=Math.max(...heights);
+    const x=r=>(2+176*r[0]/length).toFixed(2), y=value=>(42-36*(value-lo)/Math.max(1,hi-lo)).toFixed(2);
+    const trace=index=>rows.map(r=>x(r)+','+y(r[index])).join(' ');
+    const desc='Effective terrain and straight antenna sightline over '+num(length,' km')+'. Plotted elevation '+Math.floor(lo)+' to '+Math.ceil(hi)+' metres.';
+    return '<figure class="mini-profile"><svg viewBox="0 0 180 46" preserveAspectRatio="none" role="img" aria-label="'+esc(desc)+'"><polygon class="terrain-fill" points="2,46 '+trace(1)+' 178,46"></polygon><polyline class="ground-line" points="'+trace(1)+'"></polyline><polyline class="sight-line" points="'+trace(2)+'"></polyline></svg><figcaption>'+Math.floor(lo)+'–'+Math.ceil(hi)+' m · '+esc(num(length,' km'))+'</figcaption></figure>';
+  }
   function pathCard(site,data,station,destination) {
     const paths=Object.values(data.nodes_by_verdict||{}).flat();
     const legs=[station,destination].map(id=>paths.find(p=>p.node===id));
@@ -96,9 +110,11 @@ window.MeshPlanner = (() => {
     const descriptions=['Terrain or endpoint position unavailable','Terrain obstructs at least one leg','At least one leg has marginal clearance','Both legs have terrain clearance'];
     const fragments=legs.map((p,i)=>{
       const verdict=Object.hasOwn(ratings,p?.verdict)?p.verdict:'unknown';
-      return '<div class="path-leg '+verdict+'"><span>'+ (i?'Site → target':'Station → site')+'</span><strong>'+esc(verdict)+'</strong><small>'+esc(nodeName(i?destination:station))+' · '+esc(num(p?.distance_km,' km'))+'</small></div>';
+      return '<div class="path-leg '+verdict+'"><span>'+ (i?'Site → target':'Station → site')+'</span><strong>'+esc(verdict)+'</strong><small>'+esc(nodeName(i?destination:station))+' · '+esc(num(p?.distance_km,' km'))+'</small>'+terrainChart(p,i===0)+'</div>';
     });
-    const html='<article class="model-result"><div class="card-head"><h4>'+esc(site.label)+'</h4><span class="model-label">Modeled</span></div><strong>'+descriptions[grade||0]+'</strong><div class="path-legs">'+fragments.join('')+'</div><p class="caption">Site antenna '+esc(num(site.height,' m'))+' above ground · '+esc(num(data.freq_mhz,' MHz'))+' · '+esc(data.freq_source||'frequency source unknown')+'</p></article>';
+    const hasProfile=legs.some(p=>p?.profile_km_ground_m_sight_m?.length>1);
+    const legend=hasProfile?'<p class="profile-key"><i class="ground-swatch"></i> Terrain <i class="sight-swatch"></i> Antenna sightline</p>':'';
+    const html='<article class="model-result"><div class="card-head"><h4>'+esc(site.label)+'</h4><span class="model-label">Modeled</span></div><strong>'+descriptions[grade||0]+'</strong><div class="path-legs">'+fragments.join('')+'</div>'+legend+'<p class="caption">Site antenna '+esc(num(site.height,' m'))+' above ground · '+esc(num(data.freq_mhz,' MHz'))+' · '+esc(data.freq_source||'frequency source unknown')+'</p></article>';
     return {grade,html,label:site.label};
   }
   async function compare(event) {

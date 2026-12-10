@@ -303,6 +303,32 @@ def profile(
     return out
 
 
+def display_profile(points, height_a_m, height_b_m):
+    """Retain the tightest clearance in each of 32 buckets and both endpoints for the plot."""
+    if len(points) < 2 or any(p["elevation_m"] is None for p in points):
+        return []
+    length = points[-1]["distance_m"]
+    if length <= 0:
+        return []
+    start_height = points[0]["elevation_m"] + height_a_m
+    end_height = points[-1]["elevation_m"] + height_b_m
+
+    def values(p):
+        distance = p["distance_m"]
+        ground = p["elevation_m"] + distance * (length - distance) / (2 * EFFECTIVE_EARTH_RADIUS_M)
+        sight = start_height + distance / length * (end_height - start_height)
+        return distance, ground, sight
+
+    step = max(1, math.ceil((len(points) - 2) / 32))
+    sampled = [values(points[0])]
+    for start in range(1, len(points) - 1, step):
+        group = (values(p) for p in points[start:min(start + step, len(points) - 1)])
+        sampled.append(min(group, key=lambda v: v[2] - v[1]))
+    sampled.append(values(points[-1]))
+    return [[round(distance / 1000, 5), round(ground, 2), round(sight, 2)]
+            for distance, ground, sight in sampled]
+
+
 def line_of_sight(
     a: tuple[float, float],
     b: tuple[float, float],
