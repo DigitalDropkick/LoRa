@@ -12,7 +12,7 @@ const badge = s => `<span class="state ${stateClass(s)}">${esc(stateName(s))}</s
 let state = null, selectedNode = null, selectedTest = null, currentTag = '', timer = null, lastPayload = '';
 const svgNS = 'http://www.w3.org/2000/svg';
 function svgElement(tag, attrs={}, text='') { const e=document.createElementNS(svgNS,tag); Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v)); if(text)e.textContent=text;return e; }
-function nodeName(id) { return state.nodes.find(n=>n.id===id)?.name || id || 'Unknown hop'; }
+function nodeName(id) { return state?.nodes?.find(n=>n.id===id)?.name || id || 'Unknown hop'; }
 function testRows() { return state.history.filter(r=>(!selectedNode||r.destination===selectedNode)&&($('session').value==='all'||r.label===$('session').value)); }
 function power(metrics={}) { const n=metrics.batteryLevel;return n===101?'On external power':finite(n)&&n>=0&&n<=100?`${Math.round(n)}%`:'No telemetry yet'; }
 function metric(title, value, note) { return `<div class="metric"><span>${esc(title)}</span><strong>${esc(value)}</strong><p>${esc(note)}</p></div>`; }
@@ -52,7 +52,7 @@ function renderNodeDetail(){const n=state.nodes.find(n=>n.id===selectedNode);if(
  const hops=(typeof ob.hop_start==='number'&&typeof ob.hop_limit==='number')?`${ob.hop_start-ob.hop_limit} hops (${ob.hop_start} → ${ob.hop_limit})`:(finite(n.hops)?`${n.hops} hops`:'Unknown');
  const distMi=n.distance_display||(finite(n.distance)?`${(n.distance*0.621371).toFixed(1)} mi`:'—');
  $('node-detail').innerHTML=`<span class="eyebrow">NODE DOSSIER · ${esc(n.hardware||'MESHTASTIC')}</span><h3>${esc(n.display_name||n.name)}</h3><span class="mono">${esc(n.id)}</span><dl><dt>How heard</dt><dd><strong>${esc(n.reception_display||n.reception)}</strong></dd><dt>RF hop path</dt><dd>${esc(hops)}</dd><dt>Latest SNR / RSSI</dt><dd>${esc(n.snr_display||num(n.snr??ob.snr,' dB'))} / ${esc(n.rssi_display||num(n.rssi??ob.rssi,' dBm'))}</dd><dt>Distance from base</dt><dd>${esc(distMi)}</dd><dt>Latest test</dt><dd>${badge(n.state_display||n.state)}</dd><dt>Last heard</dt><dd>${esc(n.age_display||age(n.age))}</dd><dt>Response history</dt><dd>${replies.length} of ${tests.length} answered</dd><dt>Power / Battery</dt><dd>${esc(n.power_display||power(m))} · ${esc(n.voltage_display||num(m.voltage,' V'))}</dd><dt>Reported uptime</dt><dd>${esc(n.uptime_display||num(m.uptimeSeconds,' s'))}</dd><dt>Telemetry observed</dt><dd>${telemetry?esc(stamp(telemetry.observed)):'No telemetry yet'}</dd></dl><p class="caption">Click "Inspect tests ↓" to view hop-by-hop forward/return route diagrams and SNR sparklines.</p><button id="inspect-node">Inspect tests ↓</button>`;
- $('inspect-node').onclick=()=>$('history').scrollIntoView({behavior:'smooth'});
+ $('inspect-node').onclick=()=>{location.hash='#/tests/routes';};
 }
 function selectNode(id) {
   selectedNode = id;
@@ -103,7 +103,55 @@ function renderRoute(r){const same=$('route-detail').dataset.test===r.ident;$('r
 function selectTest(id){selectedTest=id;const r=state.history.find(r=>r.ident===id);if(!r)return;renderRoute(r);drawMap();$('route-detail').scrollIntoView({behavior:'smooth',block:'start'});}
 function drawMap(){window.meshCoverage?.render();}
 function download(format){const params=new URLSearchParams({identities:$('identities').checked,coordinates:$('coordinates').value});if($('session').value!=='all')params.set('session',$('session').value);const a=document.createElement('a');a.href=`/api/export.${format}?${params}`;a.download=`meshdeck-report.${format}`;document.body.append(a);a.click();a.remove();}
-async function refresh(){clearTimeout(timer);try{const response=await fetch(`/api/state?window_minutes=${$('window').value}`,{cache:'no-store',headers:currentTag?{'If-None-Match':currentTag}:{}});if(response.status===304)return;if(!response.ok)throw new Error(response.status===403?'This device is not authorized for MeshDeck.':'The observatory is temporarily unavailable.');currentTag=response.headers.get('ETag')||'';const data=await response.json();state=data;const payload=JSON.stringify(data);if(payload!==lastPayload){const active=document.activeElement;const focusId=active?.id,focusNode=active?.dataset.node,focusTest=active?.dataset.test;lastPayload=payload;setOptions($('session'),[...new Set([...data.sessions.map(s=>s.label),...data.history.map(r=>r.label)])],'All sessions');renderOverview();renderNodes();renderHistory();drawMap();window.meshIntelligence?.refresh();const restore=focusId?$(focusId):focusNode?document.querySelector(`[data-node="${CSS.escape(focusNode)}"]`):focusTest?document.querySelector(`[data-test="${CSS.escape(focusTest)}"]`):null;restore?.focus({preventScroll:true});}}catch(error){$('notice').textContent=error.message+' Displayed data may be stale.';$('notice').classList.remove('hidden');$('connection').textContent='◌ Connection unavailable';$('connection').classList.add('offline');}finally{timer=setTimeout(refresh,document.hidden?30000:5000);}}
+function renderCurrentView() {
+  if (!state) return;
+  if (currentView === 'nodes') renderNodes();
+  if (currentView === 'tests') renderHistory();
+  if (currentView === 'map') drawMap();
+  if (currentView === 'planning') window.MeshPlanner?.targets();
+}
+
+function manageVisibleReports() {
+  if (document.hidden) return;
+  const sub = location.hash.split('/')[2]?.split('?')[0] || '';
+  window.meshCoverage?.activate(currentView, sub);
+  window.MeshPlanner?.syncMap(currentView);
+  if (['power','readiness','map'].includes(currentView) ||
+      (currentView==='network' && ['reach','stations'].includes(sub)) || (currentView==='nodes' && showReliabilityCol)) window.meshIntelligence?.refresh();
+}
+
+let requestGeneration = 0;
+async function refresh() {
+  const generation = ++requestGeneration;
+  clearTimeout(timer);
+  const control=new AbortController(), timeout=setTimeout(()=>control.abort(),20000);
+  try {
+    const response = await fetch('/api/state?window_minutes='+$('window').value, {
+      cache:'no-store', signal:control.signal, headers:currentTag?{'If-None-Match':currentTag}:{}
+    });
+    if (generation !== requestGeneration) return;
+    if (response.status === 304) { if(state)renderOverview(); manageVisibleReports(); return; }
+    if (!response.ok) throw Error(response.status===403?'This device lacks Observatory access.':'The Observatory could not load station data.');
+    const data = await response.json();
+    if (generation !== requestGeneration) return;
+    state = data;
+    setOptions($('session'),[...new Set([...data.sessions.map(s=>s.label),...data.history.map(r=>r.label)])],'All sessions');
+    renderOverview();
+    renderCurrentView();
+    manageVisibleReports();
+    currentTag = response.headers.get('ETag') || '';
+    $('overview-when').textContent = 'Station snapshot '+stamp(data.snapshot_at)+' · '+data.total_observations.toLocaleString()+' stored observations';
+  } catch (e) {
+    if (generation !== requestGeneration) return;
+    $('notice').textContent = (e.name==='AbortError'?'Station data timed out.':e.message)+' The dashboard will retry.';
+    $('notice').classList.remove('hidden');
+    $('connection').textContent = 'Connection unavailable';
+    $('connection').classList.add('offline');
+  } finally {
+    clearTimeout(timeout);
+    if (generation===requestGeneration) timer=setTimeout(refresh,document.hidden?60000:15000);
+  }
+}
 ['search','status','sort','recent-only','max-hops','max-distance'].forEach(id=>$(id).addEventListener('input',()=>state&&renderNodes()));
 $('window').onchange=()=>{currentTag='';refresh();};$('session').onchange=()=>{selectedTest=null;if(state){renderHistory();drawMap();}};
 $('clear-node').onclick=()=>{selectedNode=null;selectedTest=null;$('node-detail').innerHTML='<h3>All destinations</h3><p class="caption">Select a node to explore its recorded observations.</p>';if(state){renderNodes();renderHistory();drawMap();}};
@@ -112,8 +160,7 @@ $('nodes').onclick=e=>{const b=e.target.closest('[data-node]');if(b)selectNode(b
 $('json-export').onclick=()=>download('json');$('csv-export').onclick=()=>download('csv');
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 
-window.addEventListener('resize',()=>{if(state)drawMap();});
-refresh();
+window.addEventListener('resize',()=>{if(state && currentView==='map')drawMap();});
 
 
 // Release 2 & 3: Hash router, size classes, Help/Export dialogs, and Overview renderer
@@ -133,6 +180,15 @@ updateSizeClass();
 
 function renderOverviewTilesAndRecent(){
   if(!state) return;
+  const groups=[['Direct indication','Direct RF'],['Relayed indication','Relayed RF'],['MQTT-reported','Internet-reported'],['unknown','Other or unknown']];
+  const counts=[0,0,0,0];
+  for(const n of state.nodes){if(n.local)continue;const i=groups.findIndex(g=>g[0]===n.reception);counts[i<0?3:i]++;}
+  const host=$('reception-distribution'),strip=document.createElement('div'),key=document.createElement('div');
+  strip.className='evidence-split';strip.setAttribute('aria-hidden','true');key.className='reception-key';
+  groups.forEach((g,i)=>{const segment=document.createElement('span');segment.style.flexGrow=String(counts[i]);strip.append(segment);
+    const label=document.createElement('span');const value=document.createElement('b');value.textContent=String(counts[i]);label.append(value,' '+g[1]);key.append(label);});
+  const note=document.createElement('p');note.className='caption';note.textContent='Remote radios grouped by available reception evidence in the selected window. The inventory also includes older radios with unknown reception.';
+  host.replaceChildren(strip,key,note);
   if(state.station_pill_display && $('connection')){
     $('connection').textContent = state.station_pill_display;
   }
@@ -148,79 +204,33 @@ function renderOverviewTilesAndRecent(){
   }
 }
 
-async function loadNetworkAndPlanningPanes(){
-  try {
-    if(currentView === 'network'){
-      const incGw = $('net-include-gw')?.checked ? 'true' : 'false';
-      const [lkRes, gwRes, stRes] = await Promise.all([
-        fetch(`/api/links?days=7&include_gateway_reports=${incGw}`, {cache:'no-store'}),
-        fetch('/api/gateways?days=7', {cache:'no-store'}),
-        fetch('/api/stations', {cache:'no-store'})
-      ]);
-      if(lkRes.ok && $('net-links-content')){
-        const d = await lkRes.json();
-        const lks = d.links || [], crit = d.critical_nodes || [];
-        const critHtml = crit.length ? `<p class="caption"><strong>Critical bridges:</strong> ${crit.map(c => `${esc(nodeName(c.node))} (${c.dependent_count} dependent)`).join(' · ')}</p>` : '';
-        $('net-links-content').innerHTML = critHtml + (lks.length ? `<div class="table-scroll"><table><thead><tr><th>Link</th><th>Direction</th><th>Median signal</th><th>Sightings</th><th>Sources</th></tr></thead><tbody>${lks.map(l => `<tr><td><strong>${esc(nodeName(l.node_a))} ↔ ${esc(nodeName(l.node_b))}</strong></td><td>${esc(l.directionality)}</td><td>${l.median_snr_db!=null?l.median_snr_db.toFixed(1)+' dB':'—'}</td><td>${l.occasion_count}</td><td>${esc((l.sources||[]).join(', '))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="caption">No observed links in this window.</p>');
-      }
-      if(gwRes.ok && stRes.ok && $('net-gateways-content')){
-        const gw = await gwRes.json(), st = await stRes.json();
-        const stRows = st.stations || [], gwRows = gw.gateways || [];
-        $('net-gateways-content').innerHTML = `<h4>Listening posts (${stRows.length})</h4>` + (stRows.length ? `<ul>${stRows.map(x => `<li><strong>${esc(x.label)}</strong> (${esc(x.role)}) · ${x.observation_count} observations · ${x.link_count} links</li>`).join('')}</ul>` : '<p class="caption">No secondary listening posts imported yet.</p>') + `<h4>MQTT gateways (${gwRows.length})</h4>` + (gwRows.length ? `<ul>${gwRows.map(g => `<li><strong>${esc(nodeName(g.gateway_id))}</strong> · ${g.packet_count} envelopes · ${g.direct_link_count} direct / ${g.relay_link_count} relay links (${esc(g.evidence_label)})</li>`).join('')}</ul>` : '<p class="caption">No MQTT gateways observed in this window.</p>');
-      }
-    }
-    if(currentView === 'planning'){
-      const [sRes, gRes, cRes] = await Promise.all([
-        fetch('/api/sites', {cache:'no-store'}),
-        fetch('/api/gaps', {cache:'no-store'}),
-        fetch('/api/census?days=30', {cache:'no-store'})
-      ]);
-      if(sRes.ok && $('planning-sites-content')){
-        const sd = await sRes.json(), sites = sd.sites || [];
-        const addCmd = "meshdeck sites add ridge-1 38.2200 -84.5450 --height 10 --status idea --notes 'Candidate site'";
-        let sHtml = `<div class="toolbar" style="justify-content:space-between"><span class="caption">Sites are edited from the terminal (read-only here).</span><button type="button" data-copy-site="${esc(addCmd)}">Copy add command</button></div>`;
-        if(sites.length){
-          sHtml += `<div class="power-cards">${sites.map(s => `<label class="card"><input type="checkbox" class="whatif-check" value="${esc(s.name)}"> <strong>${esc(s.name)}</strong> <span class="state ${s.status==='installed'?'good':s.status==='rejected'?'bad':'warn'}">${esc(s.status)}</span><p class="caption">Height: ${s.height_m} m · ${esc(s.notes||'No notes')}</p></label>`).join('')}</div><div id="whatif-result" class="card"><p class="caption">Select one or more candidate sites above to simulate unlocked nodes.</p></div>`;
-        } else {
-          sHtml += '<p class="caption">No candidate repeater sites saved yet.</p>';
-        }
-        $('planning-sites-content').innerHTML = sHtml;
-        $('planning-sites-content').querySelectorAll('[data-copy-site]').forEach(btn => {
-          btn.onclick = async () => { try { await navigator.clipboard.writeText(btn.dataset.copySite); btn.textContent = 'Copied'; setTimeout(()=>{btn.textContent='Copy add command';},2000); } catch {} };
-        });
-        $('planning-sites-content').querySelectorAll('.whatif-check').forEach(chk => {
-          chk.onchange = async () => {
-            const picked = [...$('planning-sites-content').querySelectorAll('.whatif-check:checked')].map(c=>c.value);
-            const wBox = $('whatif-result');
-            if(!picked.length){ wBox.innerHTML = '<p class="caption">Select one or more candidate sites above to simulate unlocked nodes.</p>'; return; }
-            wBox.innerHTML = '<p class="caption">Simulating terrain line-of-sight…</p>';
-            try {
-              const wr = await fetch(`/api/sites/what-if?names=${encodeURIComponent(picked.join(','))}`, {cache:'no-store'});
-              if(!wr.ok) throw Error();
-              const wd = await wr.json();
-              wBox.innerHTML = `<h4>What-if simulation (${picked.map(esc).join(' + ')})</h4><p><strong>Measured nodes with clear/marginal sightline:</strong> ${wd.measured_unlocked_count||0} · <strong>Frontier reached:</strong> ${(wd.clear_frontier_nodes||[]).length} · <strong>Critical bridges bypassed:</strong> ${(wd.critical_bypass_nodes||[]).length}</p><p class="caption"><strong>Gateway-reported (unverified) nodes:</strong> ${wd.gateway_reported_unlocked_count||0}</p>`;
-            } catch { wBox.innerHTML = '<p class="caption">What-if evaluation unavailable.</p>'; }
-          };
-        });
-      }
-      if(gRes.ok && $('planning-gaps-content')){
-        const gd = await gRes.json(), gaps = gd.gaps || [];
-        $('planning-gaps-content').innerHTML = gaps.length ? `<div class="needs-you-list">${gaps.map(g => `<article class="needs-you-card"><div class="needs-you-main"><span class="needs-you-sym ${g.confirmed?'warn':'dim'}">${g.confirmed?'▲':'?'}</span><div class="needs-you-text"><strong>${esc(g.gap_id)} · ${esc(g.evidence_label)}</strong><span>${g.crossing_count} crossing(s) across ${g.survey_window_count} survey(s) · ${g.total_duration_s}s total</span></div></div></article>`).join('')}</div>` : '<p class="caption">No coverage gaps recorded across drive surveys yet.</p>';
-      }
-      if(cRes.ok && $('planning-census-content')){
-        const cd = await cRes.json();
-        const total = Math.max(1, cd.active_node_count || 1);
-        const mkBars = obj => {
-          const entries = Object.entries(obj || {});
-          if(!entries.length) return '<p class="caption">None recorded.</p>';
-          return `<div class="census-bars">${entries.map(([k,v]) => `<div class="census-bar-row"><span>${esc(k.replaceAll('_',' '))}</span><div class="census-bar-track"><div class="census-bar-fill" style="width:${Math.min(100,Math.round(100*v/total))}%"></div></div><strong>${v}</strong></div>`).join('')}</div>`;
-        };
-        const wpc = cd.well_placed_clients || [];
-        const flt = cd.fleet_firmware_audit || [];
-        $('planning-census-content').innerHTML = `<p><strong>Active nodes in last 30 days:</strong> ${cd.active_node_count||0}</p><h4>By role</h4>${mkBars(cd.by_role)}<h4>By how known</h4>${mkBars(cd.by_evidence_source)}<h4>By hardware</h4>${mkBars(cd.by_hardware)}<h4>By firmware</h4>${mkBars(cd.by_firmware)}<h4>Well-placed client nodes</h4>` + (wpc.length ? `<ul>${wpc.map(w => `<li><strong>${esc(w.name)}</strong> · ${w.measured_link_count} measured links · median SNR ${w.median_snr_db!=null?w.median_snr_db.toFixed(1)+' dB':'—'}${w.note?' · note: '+esc(w.note):''}</li>`).join('')}</ul>` : '<p class="caption">No client nodes with multiple measured links yet.</p>') + `<h4>Fleet firmware status</h4>` + (flt.length ? `<ul>${flt.map(f => `<li><strong>${esc(f.name)}</strong> · firmware ${esc(f.firmware_version||'unknown')} ${f.outdated?'<span class="state warn">▲ outdated</span>':'<span class="state good">✓ current</span>'}</li>`).join('')}</ul>` : '<p class="caption">No fleet nodes configured.</p>');
-      }
-    }
-  } catch {}
+function panelReport(id, path, render) {
+  const host = $(id);
+  return MeshReports.panel(host, path, render);
+}
+
+function loadNetworkAndPlanningPanes(sub) {
+  const section = currentView;
+  if (section === 'network' && sub === 'links') {
+    const gateway = $('net-include-gw').checked;
+    panelReport('net-links-content', '/api/links?days=7&include_gateway_reports='+gateway, d => {
+      const links = d.links || [];
+      const gatewayRows=gateway?(d.gateway_links||[]):[];
+      const gatewayDetail=gateway?'<h4>Gateway-reported links</h4>'+(gatewayRows.length?'<ul>'+gatewayRows.map(l=>'<li>'+esc(nodeName(l.from_node))+' → '+esc(nodeName(l.to_node))+' · '+esc(l.source_kind||'gateway report')+'</li>').join('')+'</ul>':'<p class="caption">No gateway links reported in this window.</p>'):'';
+      const critical = (d.critical_nodes || []).map(c => esc(nodeName(c.node))+' ('+esc(c.dependent_count)+' dependent)').join(' · ');
+      return '<p class="caption">'+links.length+' observed links in the last seven days.'+(critical?' Critical bridges: '+critical+'.':'')+'</p>' +
+        (links.length ? '<div class="table-scroll"><table><thead><tr><th>Link</th><th>Direction</th><th>Median SNR</th><th>Occasions</th><th>Evidence</th></tr></thead><tbody>'+
+          links.map(l=>`<tr><td><strong>${esc(nodeName(l.node_a))} ↔ ${esc(nodeName(l.node_b))}</strong></td><td>${esc(l.directionality)}</td><td>${esc(num(l.median_snr_db,' dB'))}</td><td>${esc(l.occasion_count)}</td><td>${esc((l.sources||[]).join(', '))}</td></tr>`).join('')+'</tbody></table></div>' : '') + gatewayDetail;
+    });
+  } else if (section === 'network' && sub === 'stations') {
+    panelReport('net-posts-content','/api/stations', d => '<h4>Listening stations</h4><div class="station-grid">'+(d.stations||[]).map(s =>
+      `<article><strong>${esc(s.label)}</strong><span>${esc(s.role)}</span><b>${esc(s.observation_count)} <small>observations</small></b><span>${esc(s.link_count)} links · last observation ${esc(stamp(s.last_observed))}</span></article>`).join('')+'</div>' +
+      (!(d.stations||[]).length?'<p>No listening stations recorded.</p>':''));
+    panelReport('net-gateways-content','/api/gateways?days=7', d => '<h4>Internet-reported gateways</h4>'+((d.gateways||[]).length ?
+      '<ul>'+d.gateways.map(g=>`<li><strong>${esc(nodeName(g.gateway_id))}</strong> · ${esc(g.packet_count)} reports · ${esc(g.evidence_label)}</li>`).join('')+'</ul>' : '<p class="caption">No gateway reports in the last seven days.</p>'));
+  } else if (section === 'planning') {
+    window.MeshPlanner?.open(sub);
+  }
 }
 
 function applyRouteFromHash(){
@@ -232,7 +242,8 @@ function applyRouteFromHash(){
   const [pathPart, queryPart] = h.split('?');
   const parts = pathPart.split('/').filter(Boolean);
   let view = parts[0] || 'overview';
-  const sub = parts[1] || '';
+  let sub = parts[1] || '';
+  try { sub=decodeURIComponent(sub); } catch { sub=''; }
   if(!VIEW_TITLES[view]) view = 'overview';
 
   scrollByView.set(currentView, window.scrollY || 0);
@@ -258,7 +269,7 @@ function applyRouteFromHash(){
     const activeSub = ['links','reach','hours','stations'].includes(sub) ? sub : 'links';
     document.querySelectorAll('[data-subtab]').forEach(t => t.classList.toggle('active', t.dataset.subtab === activeSub));
     document.querySelectorAll('[data-subpane]').forEach(p => p.classList.toggle('hidden', p.dataset.subpane !== activeSub));
-    loadNetworkAndPlanningPanes();
+    loadNetworkAndPlanningPanes(activeSub);
   }
   if(view === 'tests'){
     const activeT = sub === 'testers' ? 'testers' : 'routes';
@@ -272,7 +283,7 @@ function applyRouteFromHash(){
     $('plan-sites-pane')?.classList.toggle('hidden', activeP !== 'sites');
     $('plan-gaps-pane')?.classList.toggle('hidden', activeP !== 'gaps');
     $('plan-census-pane')?.classList.toggle('hidden', activeP !== 'census');
-    loadNetworkAndPlanningPanes();
+    loadNetworkAndPlanningPanes(activeP);
   }
   if(queryPart && queryPart.includes('export=1')){
     $('exports')?.classList.remove('hidden');
@@ -280,6 +291,11 @@ function applyRouteFromHash(){
   if(view === 'map'){
     setTimeout(() => drawMap(), 50);
   }
+  document.querySelectorAll('[data-nav]').forEach(a => {
+    if (a.dataset.nav === view) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
+  });
+  if (state) renderCurrentView();
+  manageVisibleReports();
   if(changed) window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', applyRouteFromHash);
@@ -296,7 +312,7 @@ if($('help-btn')) $('help-btn').onclick = () => $('help-panel')?.classList.remov
 if($('close-help-btn')) $('close-help-btn').onclick = () => $('help-panel')?.classList.add('hidden');
 if($('open-export-btn')) $('open-export-btn').onclick = () => $('exports')?.classList.remove('hidden');
 if($('close-export-btn')) $('close-export-btn').onclick = () => $('exports')?.classList.add('hidden');
-if($('net-include-gw')) $('net-include-gw').onchange = loadNetworkAndPlanningPanes;
+if($('net-include-gw')) $('net-include-gw').onchange = () => loadNetworkAndPlanningPanes('links');
 document.addEventListener('keydown', e => {
   if(e.key === 'Escape'){
     $('help-panel')?.classList.add('hidden');
@@ -310,7 +326,8 @@ setInterval(() => {
     $('updated').classList.toggle('stale', (Date.now()/1000 - lastRefreshEpoch) > 120);
   }
 }, 10000);
-applyRouteFromHash();
+// Start after the deferred scripts register all route renderers.
+window.addEventListener("DOMContentLoaded", () => { applyRouteFromHash(); refresh(); });
 
 
 // Releases 4, 5 & 6: Nodes 7d/All/Reliability chips, column sorting, Census default detail, session-grouped tests, and Planning what-if/bars
@@ -320,7 +337,7 @@ function renderDefaultNodeDetailCensus(){
   const box = $('node-detail');
   if(!box || selectedNode) return;
   if(!cachedCensus){
-    fetch('/api/census?days=30',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(d=>{if(d){cachedCensus=d;if(!selectedNode)renderDefaultNodeDetailCensus();}}).catch(()=>{});
+    MeshReports.get('/api/census?days=30').then(d=>{cachedCensus=d;if(!selectedNode && currentView==='nodes')renderDefaultNodeDetailCensus();}).catch(()=>{if(!selectedNode)box.textContent='The census could not load. Reopen Nodes to retry.';});
     box.innerHTML = '<h3>Mesh summary (30 days)</h3><p class="caption">Loading census summary…</p>';
     return;
   }
@@ -456,7 +473,7 @@ renderHistory = function(){
   if(compBody && comparisons.length){
     compBody.innerHTML = comparisons.map(c => {
       const pct = Math.round((c.response_fraction||0)*100);
-      return `<tr><td><strong>${esc(c.label||'Unlabeled')}</strong><small>${esc(nodeName(c.destination))}</small></td><td><span class="frac-bar"><span style="width:${pct}%"></span></span>${esc(c.responses_of_settled_display||(c.responses+' of '+c.settled))} (${esc(c.response_pct_display)})</td><td class="col-desktop">${c.pending}</td><td class="col-desktop">${num(c.median_seconds,' s')}</td><td>${esc(c.median_min_forward_snr_display||num(c.median_min_forward_snr,' dB'))}</td><td class="col-desktop">${num(c.median_forward_links)} / ${num(c.median_return_links)}</td></tr>`;
+      return `<tr><td><strong>${esc(c.label||'Unlabeled')}</strong><small>${esc(nodeName(c.destination))}</small></td><td><meter class="frac-bar" aria-label="Response fraction" min="0" max="100" value="${pct}"></meter>${esc(c.responses_of_settled_display||(c.responses+' of '+c.settled))} (${esc(c.response_pct_display)})</td><td class="col-desktop">${c.pending}</td><td class="col-desktop">${num(c.median_seconds,' s')}</td><td>${esc(c.median_min_forward_snr_display||num(c.median_min_forward_snr,' dB'))}</td><td class="col-desktop">${num(c.median_forward_links)} / ${num(c.median_return_links)}</td></tr>`;
     }).join('');
   }
 };
@@ -513,10 +530,8 @@ async function loadNodeDossier(nodeId) {
   if (!container) return;
   container.innerHTML = '<p class="caption">Loading full packet dossier & session timeline from ser3d…</p>';
   try {
-    const r = await fetch('/api/node-dossier?node=' + encodeURIComponent(nodeId) + '&limit=80', {cache: 'no-store'});
-    if (!r.ok) throw new Error('Dossier request failed');
-    const d = await r.json();
-    if (activeDossierNode !== nodeId) return;
+    const d = await MeshReports.get('/api/node-dossier?node=' + encodeURIComponent(nodeId) + '&limit=80');
+    if (activeDossierNode !== nodeId || !container.isConnected) return;
     latestDossierData = d;
     const fmtTs = ts => ts ? new Date(ts * 1000).toLocaleString() : 'Never';
     const fmtDur = s => s < 60 ? (s + 's') : s < 3600 ? (Math.round(s/60) + 'm') : ((s/3600).toFixed(1) + 'h');
@@ -533,34 +548,34 @@ async function loadNodeDossier(nodeId) {
       '<li>Queued wake-up message: <em>' + esc(q.text) + '</em> (' + esc(q.wait_reason || 'waiting for RF packet') + ')</li>'
     ).join('');
     container.innerHTML =
-      '<div style="margin-top:16px;border-top:1px solid rgba(255,255,255,0.1);padding-top:14px">' +
+      '<div class="dossier-section">' +
       '<span class="eyebrow">ACTIVE COCKPIT CONTROLS (SER3D)</span>' +
-      '<div class="button-row" style="margin:8px 0;flex-wrap:wrap;gap:6px">' +
+      '<div class="control-row button-row">' +
       '<button type="button" id="act-trace-btn" class="primary">⌖ Traceroute Now</button>' +
       '<button type="button" id="act-telem-btn">☀ Poll Telemetry</button>' +
       '<button type="button" id="act-ninfo-btn">◎ Request NodeInfo</button>' +
       '</div>' +
-      '<div style="display:flex;gap:6px;margin:8px 0;flex-wrap:wrap">' +
-      '<input type="text" id="act-msg-input" placeholder="Message or wake-up trap text (under 190 chars)…" maxlength="190" style="flex:1;min-width:180px">' +
+      '<div class="control-row">' +
+      '<input class="grow-input" type="text" id="act-msg-input" placeholder="Message or wake-up trap text (under 190 chars)…" maxlength="190">' +
       '<button type="button" id="act-queue-btn" title="Auto-send the split-second ser3d hears this node on RF">⏳ Queue When Heard</button>' +
       '<button type="button" id="act-send-btn" title="Transmit immediately over RF">➤ Send Now</button>' +
       '</div><p id="act-status-msg" class="caption"></p>' +
-      (qRows ? '<ul style="margin:6px 0">' + qRows + '</ul>' : '') +
+      (qRows ? '<ul class="minor-gap">' + qRows + '</ul>' : '') +
       '</div>' +
-      '<div style="margin-top:14px;border-top:1px solid rgba(255,255,255,0.1);padding-top:14px">' +
+      '<div class="dossier-section">' +
       '<span class="eyebrow">SCANNER & HARDWARE CORRELATION (DD-POCKET)</span><dl>' +
       '<dt>Hardware / Role</dt><dd><strong>' + esc(d.hardware) + '</strong> · ' + esc(d.role) + '</dd>' +
       '<dt>Total observations</dt><dd><strong>' + d.total_observations + '</strong> packets (Relayed others: ' + d.packets_relayed_by_node + ')</dd>' +
       '<dt>First / Last heard</dt><dd>' + esc(fmtTs(d.first_heard)) + ' → ' + esc(fmtTs(d.last_heard)) + '</dd>' +
       '<dt>Wi-Fi / Base MAC tail</dt><dd class="mono">' + esc(d.mac_suffix_hint) + ' (Relay byte: ' + d.relay_low_byte_dec + ' / ' + esc(d.relay_low_byte_hex) + ')</dd>' +
       '<dt>ESP32 BLE MAC tail hint</dt><dd class="mono">' + esc(d.esp32_ble_suffix_hint) + '</dd>' +
-      '<dt>Meshtastic BLE UUID</dt><dd class="mono" style="font-size:11px">' + esc(d.meshtastic_ble_service_uuid) + '</dd>' +
+      '<dt>Meshtastic BLE UUID</dt><dd class="compact-values mono">' + esc(d.meshtastic_ble_service_uuid) + '</dd>' +
       '</dl></div>' +
-      (msgRows ? '<div style="margin-top:14px"><h4>Recorded Text Messages (' + d.messages.length + ')</h4><ul>' + msgRows + '</ul></div>' : '') +
-      '<div style="margin-top:14px"><h4>Power-On Sessions (' + d.sessions.length + ' distinct sessions)</h4>' +
-      '<div class="table-scroll" style="max-height:180px"><table style="font-size:12px"><thead><tr><th>#</th><th>Start</th><th>End</th><th>Duration</th><th>Packets</th></tr></thead><tbody>' + sessRows + '</tbody></table></div></div>' +
-      '<div style="margin-top:14px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><h4 style="margin:0">Raw Packet Inspector (Last ' + Math.min(40, (d.packets||[]).length) + ' of ' + d.total_observations + ')</h4><button type="button" id="copy-raw-pkts-btn" style="font-size:12px;padding:4px 8px">📋 Copy Raw Fields JSON</button></div>' +
-      '<div class="table-scroll" style="max-height:260px"><table style="font-size:12px"><thead><tr><th>Time</th><th>Kind</th><th>Packet ID</th><th>Hops</th><th>Relay</th><th>SNR / RSSI</th><th>Via</th></tr></thead><tbody>' + pktRows + '</tbody></table></div></div>';
+      (msgRows ? '<div class="section-gap"><h4>Recorded Text Messages (' + d.messages.length + ')</h4><ul>' + msgRows + '</ul></div>' : '') +
+      '<div class="section-gap"><h4>Power-On Sessions (' + d.sessions.length + ' distinct sessions)</h4>' +
+      '<div class="short-table table-scroll"><table class="compact-values"><thead><tr><th>#</th><th>Start</th><th>End</th><th>Duration</th><th>Packets</th></tr></thead><tbody>' + sessRows + '</tbody></table></div></div>' +
+      '<div class="section-gap"><div class="inline-heading"><h4 class="flush">Raw Packet Inspector (Last ' + Math.min(40, (d.packets||[]).length) + ' of ' + d.total_observations + ')</h4><button class="compact-action" type="button" id="copy-raw-pkts-btn">📋 Copy Raw Fields JSON</button></div>' +
+      '<div class="packet-table table-scroll"><table class="compact-values"><thead><tr><th>Time</th><th>Kind</th><th>Packet ID</th><th>Hops</th><th>Relay</th><th>SNR / RSSI</th><th>Via</th></tr></thead><tbody>' + pktRows + '</tbody></table></div></div>';
     const stEl = document.getElementById('act-status-msg');
     document.getElementById('act-trace-btn').onclick = () => runMeshAction('traceroute', {to: nodeId, hops: 4, label: 'Mobile App Trace'}, stEl);
     document.getElementById('act-telem-btn').onclick = () => runMeshAction('telemetry', {to: nodeId, kind: 'device_metrics'}, stEl);
@@ -584,18 +599,21 @@ async function loadNodeDossier(nodeId) {
       document.getElementById('copy-raw-pkts-btn').textContent = '✓ Copied!';
     };
   } catch (e) {
-    container.innerHTML = '<p class="caption">Dossier unavailable: ' + esc(e.message || '') + '</p>';
+    if (activeDossierNode===nodeId && container.isConnected) MeshReports.failure(container,e,()=>loadNodeDossier(nodeId));
   }
 }
 const _prevRenderNodeDetail = renderNodeDetail;
 renderNodeDetail = function() {
+  const previous = document.getElementById('deep-dossier-box');
   _prevRenderNodeDetail();
   const box = $('node-detail');
+  if (previous && previous.dataset.node === selectedNode && box && !box.contains(previous)) box.appendChild(previous);
   if (!box || !selectedNode) return;
   let dBox = document.getElementById('deep-dossier-box');
   if (!dBox) {
     dBox = document.createElement('div');
     dBox.id = 'deep-dossier-box';
+    dBox.dataset.node = selectedNode;
     box.appendChild(dBox);
   }
   if (activeDossierNode !== selectedNode || !dBox.innerHTML) {

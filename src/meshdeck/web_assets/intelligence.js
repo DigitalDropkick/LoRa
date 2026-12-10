@@ -1,6 +1,6 @@
 'use strict';
 (() => {
- let report=null, selected=null, polled=0, loading=false, force=false, signature='';
+ let report=null, selected=null, polled=0, pendingDays=null, completedDays=null, signature='';
  const status = s => `<span class="power-state ${esc(s)}">${esc(s)}</span>`;
  const byId = id => report?.power.find(n=>n.node===id);
  function collectionText(n){
@@ -41,8 +41,7 @@
   });
  }
  function renderPower(){
-  if(state.demo){['power','readiness','reliability','geography'].forEach(id=>{const e=$(id).querySelector('.eyebrow');if(!e.textContent.startsWith('SIMULATED'))e.textContent='SIMULATED DATA / '+e.textContent;});}
-  renderCards();renderCollection();const n=byId(selected);if(!n)return;
+  renderCards();renderCollection();const n=byId(selected);if(!n){$('power-count').textContent='No retained telemetry in this window.';$('power-detail').textContent='No radio has reported power measurements in this window.';return;}
   const old=$('power-node').value;
   $('power-node').replaceChildren(...report.power.map(n=>new Option(`${n.name} · ${n.node}`,n.node)));$('power-node').value=selected||old;
   $('power-count').textContent=`${n.total_samples} retained samples in ${report.days===1?'24 hours':report.days+' days'} · ${n.samples.length} plot points`;
@@ -69,19 +68,19 @@
   body.innerHTML=rows.map(h=>`<tr><td><button data-health="${esc(h.node)}"><strong>${esc(h.name)}${h.critical?' ◇':''}</strong>${status(h.state_display||h.state)}</button><small>${esc(h.local?'This station · online':h.reason)}</small></td><td>${esc(h.last_observation_display||stamp(h.last_observation))}</td><td>${esc(h.last_response_display||stamp(h.last_response))}</td><td>${esc(h.responses_of_settled_display||(h.responses+' of '+h.settled))}${h.pending?` · ${h.pending} waiting`:''}</td><td>${num(h.median_seconds,' s')}</td><td>${h.route_changes}</td><td>${esc(h.power_status_display||h.power_status)}</td></tr>`).join('');scroll.scrollTop=top;
   $('stations').innerHTML=report.stations.map(s=>`<div><strong>${esc(s.label)}</strong><span>${s.fresh?(s.connected?'Radio connected':'Radio disconnected'):'Heartbeat stale'} · ${esc(s.age_display||age(report.generated_at-s.last_seen))} · ${esc(s.station_id)}</span></div>`).join('')||'<p class="caption">Awaiting collector heartbeat.</p>';
  }
- async function refresh(){if(!state||loading||(!force&&Date.now()-polled<30000))return;loading=true;force=false;
-  try{const response=await fetch(`/api/intelligence?days=${$('power-window').value}`,{cache:'no-store'});if(!response.ok)throw Error('Monitoring data unavailable. Existing evidence may be stale.');const result=await response.json();polled=Date.now();const next=JSON.stringify(result);report=result;window.meshIntelligence.report=report;if(!selected||!byId(selected))selected=report.power.find(n=>n.policy.solar)?.node||report.power.find(n=>n.policy.critical)?.node||report.power[0]?.node;
-   if(signature!==next){signature=next;renderPower();renderReadiness();renderHealth();window.meshCoverage?.render();}
+ async function refresh(){const days=$('power-window').value;if(!state||pendingDays===days||(completedDays===days&&Date.now()-polled<30000))return;pendingDays=days;
+  try{const result=await MeshReports.get('/api/intelligence?days='+days);if(days!==$('power-window').value)return;polled=Date.now();completedDays=days;const next=JSON.stringify(result);report=result;window.meshIntelligence.report=report;if(!selected||!byId(selected))selected=report.power.find(n=>n.policy.solar)?.node||report.power.find(n=>n.policy.critical)?.node||report.power[0]?.node;
+   if(signature!==next){renderPower();renderReadiness();renderHealth();signature=next;if(currentView==='map')window.meshCoverage?.render();if(currentView==='network')window.meshCoverage?.renderDistance();if(currentView==='nodes')renderNodes();}
    $('intelligence-notice').classList.add('hidden');
-  }catch(error){$('intelligence-notice').textContent=error.message;$('intelligence-notice').classList.remove('hidden');}finally{loading=false;}
+  }catch(error){if(days!==$('power-window').value)return;completedDays=null;MeshReports.failure($('intelligence-notice'),error,refresh);$('intelligence-notice').classList.remove('hidden');}finally{if(pendingDays===days)pendingDays=null;}
  }
  function downloadPower(format){const params=new URLSearchParams({days:$('power-window').value,identities:$('identities').checked,coordinates:$('coordinates').value==='omit'?'omit':'coarse'});if($('session').value!=='all')params.set('session',$('session').value);const a=document.createElement('a');a.href=`/api/intelligence/export.${format}?${params}`;a.download=`meshdeck-power-report.${format}`;document.body.append(a);a.click();a.remove();}
  $('power-cards').onclick=e=>{const b=e.target.closest('[data-power]');if(b){selected=b.dataset.power;renderPower();}};
  $('power-node').onchange=()=>{selected=$('power-node').value;renderPower();};
- $('power-window').onchange=()=>{force=true;refresh();};
+ $('power-window').onchange=()=>refresh();
  $('reliability-table').onclick=e=>{const b=e.target.closest('[data-health]');if(b){selectNode(b.dataset.health);$('history').scrollIntoView({behavior:'smooth'});}};
  $('power-json-export').onclick=()=>downloadPower('json');$('power-csv-export').onclick=()=>downloadPower('csv');
  document.addEventListener('click',e=>{const b=e.target.closest('[data-expand]');if(!b)return;const card=$(b.dataset.expand);card.classList.toggle('maximized');if(card.classList.contains('maximized')){const restore=document.createElement('button');restore.textContent='Restore table · Esc';restore.className='restore-table';restore.onclick=()=>{card.classList.remove('maximized');restore.remove();b.focus();};card.prepend(restore);restore.focus();}else card.querySelector('.restore-table')?.remove();});
  document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.restore-table').forEach(b=>b.click());});
- window.meshIntelligence={refresh,report:null};refresh();
+ window.meshIntelligence={refresh,report:null};
 })();
