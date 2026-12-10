@@ -216,9 +216,36 @@ def report(db, params):
     }
 
 
+def _cycle_sessions(db, installation, session, source):
+    claims = {}
+    for key, body in db.execute(
+        "SELECT ident,body FROM context WHERE installation=? AND kind='receipt' "
+        "AND ident GLOB 'coverage-owner/*'",
+        (installation,),
+    ):
+        parts = key.split("/")
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            continue
+        try:
+            record = json.loads(body)
+            observed_source = json.loads(record["row"])["source"]
+            if record["name"] != key or not isinstance(observed_source, str):
+                observed_source = None
+        except (TypeError, ValueError, KeyError):
+            observed_source = None
+        claims.setdefault(parts[2], set()).add((parts[1], observed_source))
+    selected = claims.get(session, set())
+    if len(selected) != 1 or next(iter(selected))[1] != source:
+        return []
+    return sorted(sid for sid, owners in claims.items() if owners == selected)
+
+
 def trace(db, params):
-    """Use observation time for one exact identity, source, receiver and session."""
+    """One exact identity and receiver, optionally across explicitly linked cycle segments."""
     ident = int(params.get("id", ""))
+    scope = params.get("scope", "session")
+    if scope not in ("session", "cycle"):
+        raise ValueError("Unknown recording scope")
     db.execute("BEGIN")
     row = db.execute(
         "SELECT r.id,r.installation,r.session,r.source,r.address,r.receiver,r.journal,"
@@ -235,21 +262,30 @@ def trace(db, params):
             "last_ms": None,
             "reason": "This record has no timed survey for a controlled comparison.",
         }
+    linked = _cycle_sessions(db, row["installation"], row["session"], row["source"])
+    if scope == "cycle" and not linked:
+        raise ValueError("No unambiguous collection-cycle receipt for this recording")
+    sessions = linked if scope == "cycle" else [row["session"]]
     cond = (
-        "r.installation=? AND r.session=? AND r.source=? AND r.address=? AND r.receiver=?"
-        " AND r.category=? AND r.journal IS NOT NULL AND " + SITE + "='home'"
+        "r.installation=? AND r.session IN (SELECT value FROM json_each(?)) "
+        "AND r.source=? AND r.address=? AND r.receiver=? AND r.category=? "
+        "AND r.journal IS NOT NULL AND " + SITE + "='home'"
     )
-    args = tuple(
-        row[k] for k in ("installation", "session", "source", "address", "receiver", "category")
-    )
-    first, last = db.execute(
-        "SELECT min(r.journal), max(r.journal)" + JOIN + "WHERE " + cond, args
-    ).fetchone()
+    args = (row["installation"], json.dumps(sessions), row["source"], row["address"],
+            row["receiver"], row["category"])
+    segments = [
+        dict(v) for v in db.execute(
+            "SELECT r.session,min(r.journal) first_ms,max(r.journal) last_ms"
+            + JOIN + "WHERE " + cond + " GROUP BY r.session ORDER BY first_ms,r.session", args
+        )
+    ]
     # At most 15 minutes at a time. The operator can page through the original survey.
     requested = int(params.get("at", row["journal"]))
     span = 900_000
-    if first is None:
+    if not segments:
         raise KeyError("Timed readings unavailable")
+    first = segments[0]["first_ms"]
+    last = max(s["last_ms"] for s in segments)
     start = first + max(0, min(requested, last) - first) // span * span
     end = min(last + 1, start + span)
     low, high = (-127, 126) if row["source"].startswith("Bluetooth") else (-160, 0)
@@ -266,6 +302,9 @@ def trace(db, params):
     )
     return {
         "source": row["source"],
+        "scope": scope,
+        "has_cycle_segments": len(linked) > 1,
+        "segments": segments,
         "first_ms": first,
         "last_ms": last,
         "start": start,

@@ -22,6 +22,8 @@ Select a day to review the corresponding interfaces. **Equipment and Home expect
 
 The optional Pocket station writer owns the read-only view's derived daily tables. It refreshes names, confidence and membership on the next successful sync, processes late journal arrivals, and rebuilds the affected installation when site assignments change. The web process never writes registry or survey records. Use the operator-confirmed Pocket workflow to update the registry or Home baseline.
 
+When a collection cycle rotates its BLE recorder, choose **Compare across this collection cycle** in the signal trace. This follows Pocket's explicit cycle membership for the same installation, receiver, source, Home site and exact interface. Expand **Collection cycle** to see the original session IDs and their measurement intervals. Gaps have no dots. A saved cycle comparison retains this scope on reopening. Independent recordings, ambiguous links and receipts for a different source remain separate. Earlier bookmarks continue to open their single recording.
+
 The roster filter **Verified interfaces outside Home baseline** shows individual interfaces that still need a site decision, including quiet devices. **Confirmed mine** requires a verified, undisputed equipment association plus an explicit ownership mark from Pocket's registry or its local Home classification. Home expectations are displayed separately. To exercise the synthetic walk, launch `PYTHONPATH=src python scripts/preview-home-signals.py` in the development environment, then run `HOME_SIGNALS_FIXTURE=1 node scripts/test-home-signals.cjs` with Playwright and Chromium available. The private station browser check uses `MESHDECK_URL` and omits the fixture flag.
 
 ### Station acceptance and rollback

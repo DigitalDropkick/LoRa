@@ -11,7 +11,7 @@ from meshdeck import home_signals
 from meshdeck.pocket_history import PocketHistory, midnight
 
 
-def make_fixture(folder):
+def make_fixture(folder, split_walk=False):
     db = sqlite3.connect(folder / "history.sqlite3")
     db.executescript("""
         PRAGMA user_version=1;
@@ -77,14 +77,21 @@ def make_fixture(folder):
             "INSERT INTO reading VALUES(?, 'test',?, 'Bluetooth LE',?, 'A',?,?,?, 'one')",
             (i, sid, category, base + offset, base + offset, sig),
         )
-    db.execute("INSERT INTO association VALUES('test','controlled','home')")
+    walk_segments = ["controlled", "return"] if split_walk else ["controlled"]
+    for sid in walk_segments:
+        db.execute("INSERT INTO association VALUES('test',?,'home')", (sid,))
+        if split_walk:
+            key = f"coverage-owner/synthetic-walk/{sid}"
+            body = json.dumps({"name": key, "row": json.dumps({"source": "Bluetooth LE"})})
+            db.execute("INSERT INTO context VALUES('test','receipt',?,?)", (body, key))
     for index in range(30):
         level = -53 if index < 10 or index >= 20 else -78
-        t = base + 120000 + index * 1000
+        sid = walk_segments[-1] if index >= 20 else "controlled"
+        t = base + 120000 + index * 1000 + (30000 if split_walk and index >= 20 else 0)
         db.execute(
-            "INSERT INTO reading VALUES(?, 'test','controlled','Bluetooth LE','advertisement',"
+            "INSERT INTO reading VALUES(?, 'test',?,'Bluetooth LE','advertisement',"
             "'A',?,?,?, 'one')",
-            (30 + index, t, t, level),
+            (30 + index, sid, t, t, level),
         )
     db.commit()
     db.close()
@@ -138,6 +145,42 @@ def test_controlled_trace_separates_receiver_session_and_site(tmp_path):
             home_signals.trace(db, {"id": ident})
     with closing(sqlite3.connect(tmp_path / "history.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM reading").fetchone()[0] == 37
+
+
+def test_cycle_trace_uses_explicit_ownership_and_keeps_measurement_gaps(tmp_path):
+    history = make_fixture(tmp_path)
+    base = midnight(date(2026, 12, 9))
+    with closing(sqlite3.connect(tmp_path / "history.sqlite3")) as db:
+        def link(run, sid, source="Bluetooth LE", installation="test"):
+            key = f"coverage-owner/{run}/{sid}"
+            body = json.dumps({"name": key, "row": json.dumps({"source": source})})
+            db.execute("INSERT INTO context VALUES(?,'receipt',?,?)", (installation, body, key))
+
+        for sid in ("s", "next", "ambiguous", "outside"):
+            link("one-cycle", sid)
+        link("other-cycle", "ambiguous")
+        link("other-cycle", "independent")
+        link("one-cycle", "wrong-source", "Bluetooth Classic")
+        link("one-cycle", "other-phone", installation="other")
+        for i, (sid, receiver, level) in enumerate([
+            ("next", "one", -51), ("next", "two", -13), ("unlinked", "one", -10),
+            ("ambiguous", "one", -11), ("independent", "one", -12),
+            ("wrong-source", "one", -14), ("other-phone", "one", -15),
+        ], 100):
+            if sid != "next" or receiver == "one":
+                db.execute("INSERT INTO association VALUES('test',?,'home')", (sid,))
+            t = base + 60000 + i
+            db.execute("INSERT INTO reading VALUES(?,'test',?,'Bluetooth LE','advertisement',"
+                       "'A',?,?,?,?)", (i, sid, t, t, level, receiver))
+        db.commit()
+    with history.open() as db:
+        trace = home_signals.trace(db, {"id": 1, "scope": "cycle"})
+    assert trace["bins"] == [[base, -55, 2], [base + 20000, -80, 1], [base + 60000, -51, 1]]
+    assert {s["session"] for s in trace["segments"]} == {"s", "next"}
+    with history.open() as db:
+        assert home_signals.trace(db, {"id": 1})["bins"] == trace["bins"][:2]
+    with history.open() as db, pytest.raises(ValueError):
+        home_signals.trace(db, {"id": 103, "scope": "cycle"})
 
 
 def test_home_classification_does_not_override_a_conflict_and_undo_is_applied(tmp_path):

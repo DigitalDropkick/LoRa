@@ -18,7 +18,7 @@ if __name__ == "__main__":
         folder = Path(tmp)
         index = folder / "synthetic-pocket"
         index.mkdir()
-        fixture["make_fixture"](index)
+        fixture["make_fixture"](index, split_walk=True)
         snapshot = preview["seed"](folder)
         service = ObservatoryData(
             folder / "history.sqlite3", folder / "unused.sock", snapshot_reader=lambda _: snapshot

@@ -25,13 +25,14 @@
     const raw=['record','at','near','away','returned'].map(k=>query.get(k));
     if(raw.some(x=>!x||!/^\d{1,15}$/.test(x)))return null;
     const [id,at,...times]=raw.map(Number);
-    return id>0&&times[1]-times[0]>=10000&&times[2]-times[1]>=10000?{id,at,times}:null;
+    const scope=query.get('scope')||'session';
+    return ['session','cycle'].includes(scope)&&id>0&&times[1]-times[0]>=10000&&times[2]-times[1]>=10000?{id,at,times,scope}:null;
   }
   async function restoreWalk(saved){
     const root=$('hs-saved-walk');root.hidden=false;root.textContent='Opening the saved receiver comparison…';
-    try{const r=await read('home-trace',{id:saved.id,at:saved.at});
+    try{const r=await read('home-trace',{id:saved.id,at:saved.at,scope:saved.scope});
       if(!active||saved!==savedWalk)return;
-      walk(root,r,at=>restoreWalk(savedWalk={...saved,at,times:[]}),saved.id,saved.times);
+      walk(root,r,(at,scope=saved.scope)=>restoreWalk(savedWalk={...saved,at,scope,times:[]}),saved.id,saved.times);
       root.prepend(node('h3','Saved comparison'));
     }catch(e){if(saved===savedWalk)root.textContent=e.message;}
   }
@@ -150,9 +151,9 @@
       if(!result.rows.length){panel.append(note('No timed Home surveys contain individually measured readings for this address.'));return;}
       const select=node('select');select.setAttribute('aria-label','Recording and receiver');
       for(const r of result.rows)select.add(new Option(stamp(r.first_ms)+' · '+r.source+' · '+fmt(r.samples)+' readings · '+r.session.slice(-8),r.id));
-      const body=node('div'); const open=async at=>{
+      const body=node('div'); const open=async (at,scope='session')=>{
         const t=node('div');body.replaceChildren(t);t.textContent='Loading measured signal…';
-        try{const args={id:select.value};if(at!=null)args.at=at;const trace=await read('home-trace',args);if(t.isConnected)walk(t,trace,open,Number(select.value));}
+        try{const args={id:select.value,scope};if(at!=null)args.at=at;const trace=await read('home-trace',args);if(t.isConnected)walk(t,trace,open,Number(select.value));}
         catch(e){t.textContent=e.message;}
       };
       const toolbar=node('div',undefined,'hs-toolbar');toolbar.append(select);
@@ -167,9 +168,16 @@
     root.replaceChildren();
     if(r.reason){root.append(note(r.reason));return;}
     const nav=node('div',undefined,'hs-toolbar');
-    if(r.previous!=null)nav.append(button('Earlier 15 minutes',()=>open(r.previous)));
-    if(r.next!=null)nav.append(button('Later 15 minutes',()=>open(r.next)));
+    if(r.previous!=null)nav.append(button('Earlier 15 minutes',()=>open(r.previous,r.scope)));
+    if(r.next!=null)nav.append(button('Later 15 minutes',()=>open(r.next,r.scope)));
+    if(r.scope==='cycle')nav.append(button('Show selected recording only',()=>open(r.start,'session')));
+    else if(r.has_cycle_segments)nav.append(button('Compare across this collection cycle',()=>open(r.start,'cycle')));
     root.append(node('h4','Near → away → return'),note(r.source+' · '+stamp(r.start)+' · '+time(r.start)+'–'+time(r.end-1)+' ET'),nav);
+    if(r.scope==='cycle'){
+      const detail=node('details');detail.append(node('summary','Collection cycle · '+r.segments.length+' contributing recording segments'));
+      for(const s of r.segments)detail.append(note(s.session+' · '+stamp(s.first_ms)+' · '+time(s.first_ms)+'–'+time(s.last_ms)+' ET'));
+      root.append(detail);
+    }
     if(!r.bins.length){root.append(note('No usable RSSI measurements in this section of the survey.'));return;}
     const levels=r.bins.map(b=>b[1]);const low=Math.floor(Math.min(...levels)/5)*5, high=Math.max(low+5,Math.ceil(Math.max(...levels)/5)*5);
     const svg=svgEl('svg',{viewBox:'0 0 600 120',class:'hs-trace',role:'img','aria-label':'Measured per-second receiver signal, '+low+' to '+high+' dBm. Gaps have no samples.'});
@@ -191,6 +199,7 @@
       for(let i=0;i<3;i++)feedback.append(note(['Near','Away','Returned'][i]+' · '+med[i]+' dBm median · '+samples[i].length+' measured seconds · '+fmt(samples[i].reduce((sum,b)=>sum+b[2],0))+' readings'));
       const link=node('a','Bookmark this comparison','report-action');
       const params=new URLSearchParams({record:recordId,at:r.start,near:times[0],away:times[1],returned:times[2]});
+      if(r.scope==='cycle')params.set('scope','cycle');
       link.href='#/home-signals?'+params;feedback.append(link);
       if(samples.some(b=>b.length<3||b.at(-1)[0]-b[0][0]<3000)){feedback.append(note('Insufficient coverage. Hold each position longer or repeat with a more frequently advertising interface.'));return;}
       const noise=Math.max(0,...samples.map((b,i)=>median(b.map(x=>Math.abs(x[1]-med[i])))));

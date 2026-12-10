@@ -47,6 +47,9 @@ const fixture=process.env.HOME_SIGNALS_FIXTURE === '1';
         await select.waitFor();
         const value=await select.locator('option').evaluateAll(opts=>opts.find(o=>o.text.includes('controlled')||o.text.includes('ntrolled'))?.value);
         assert.ok(value);await select.selectOption(value);
+        await page.waitForFunction(()=>document.querySelectorAll('.hs-trace circle').length===20);
+        await asset.getByRole('button',{name:'Compare across this collection cycle'}).click();
+        await asset.getByText('Collection cycle · 2 contributing recording segments').waitFor();
         await page.waitForFunction(()=>document.querySelectorAll('.hs-trace circle').length===30);
         const inputs=asset.locator('.hs-walk-inputs select');
         for(const [i,n] of [1,11,21].entries())await inputs.nth(i).selectOption({index:n});
@@ -54,6 +57,7 @@ const fixture=process.env.HOME_SIGNALS_FIXTURE === '1';
         await page.getByRole('link',{name:'Bookmark this comparison'}).click();
         await page.reload({waitUntil:'domcontentloaded'});
         await page.locator('#hs-saved-walk').getByText('Consistent with your near–away–return test',{exact:true}).waitFor();
+        await page.locator('#hs-saved-walk').getByText('Collection cycle · 2 contributing recording segments').waitFor();
       }else{
         await page.locator('#hs-list details summary').first().click();
         await page.getByRole('button',{name:'Compare three stops'}).first().click();
