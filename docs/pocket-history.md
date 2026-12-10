@@ -30,16 +30,19 @@ The roster filter **Verified interfaces outside Home baseline** shows individual
 
 MeshDeck web product `4237f38` and Pocket station writer `4219fe2` were exercised on ser3d. Independent queries of original Home measurements reconciled all three radio lanes. Both the desktop and 393-pixel mobile Chromium layouts opened a real chart, the separate equipment roster, original survey selection and a measured signal trace. A synthetic controlled walk verified the three-stop arithmetic, explicit evidence threshold, and bookmark readback after reload. The MeshDeck suite passed 351 tests and the Pocket Python integration suite passed 23. The unchanged FastAPI test client emits one dependency deprecation warning.
 
-The release preimage is `59dbaa2`. On ser3d, the following reverts the two web updates in order; the helpers first verify the deployed hashes. Use the authorized web-service restart after both helpers complete.
+The owner subsequently performed a near–away–return trial with the stationary OnePlus and one previously enrolled powered BLE radio. The first two stops and the return crossed a Pocket recorder boundary, reproducing the single-recording comparison limit. The original OnePlus receipts independently confirmed a shared cycle. With web product `c00eb21` and station writer `8e03641`, the three occupied-second medians and sample counts reconciled from the phone journal to the station. A new mobile-width Chromium session reopened the real bookmarked comparison. The owner operated the physical radio locally. MeshDeck rendering was tested from the Acer. These tests establish this BLE workflow only. All 352 MeshDeck tests and 24 Pocket integration tests passed. The synthetic browser test also covered the split recording, saved bookmark and gap at desktop and phone widths. Owner-specific readings and the bookmark are kept privately on the Acer.
+
+The release preimage is `59dbaa2`. On ser3d, the following reverts the three Home signals web updates in reverse order. The helpers verify deployed hashes. For the cycle-only rollback, run just the first helper and restart the web service.
 
 ```bash
 (
   set -eu
   cd "$HOME/.local/share/meshdeck-web-releases"
+  python3 20261210-c00eb21/publish.py rollback
   python3 20261210-4237f38/publish.py rollback
   python3 20261210-f2f82db/publish.py rollback
   sudo /usr/bin/systemctl restart meshdeck-web.service
 )
 ```
 
-To roll back the optional Pocket history writer, atomically repoint `~/.local/share/dd-pocket-history-releases/current` to its previous content-addressed release `fbb9379b50670866d67b12940327cd81af045f54f7ebcdab94b19cf9b972849e`. Keep the index in place so newer observations survive. The pre-update private station index backup was checked with SQLite before rollout. The signed Android application and radio-daemon process were unchanged.
+To roll back only cycle receipt synchronization, atomically repoint `~/.local/share/dd-pocket-history-releases/current` to `0db6670b0d22a9ca9c7da9da9c42eadc2bf2abd52c1bd0fa111dfcd5dda856df`. The writer before both Home signals releases is `fbb9379b50670866d67b12940327cd81af045f54f7ebcdab94b19cf9b972849e`. Keep the index in place so newer observations survive. The pre-update private station index backup was checked with SQLite before rollout.
