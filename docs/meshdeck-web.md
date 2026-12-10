@@ -6,6 +6,18 @@ and `meshdeck-web.service`. The existing `meshdeck.service` remains the only rad
 owner. Stopping the web service has no effect on terminal operation, the shell
 bridge or radio ownership. There is no dependency from the daemon to the web app.
 
+## Compare candidate repeater sites
+
+Open **Overview → Compare repeater sites** or tap **Plan** in the phone navigation. Choose the radio you want to reach. Enter a candidate's coordinates, select a saved site, or use **Pick on map**. Enter the antenna height above ground and optionally add a second site. **Evaluate terrain paths** shows one result per leg, from the observing station to the proposed repeater and from the repeater to the selected radio. Trying a map point is temporary and sends no radio traffic.
+
+A clear result means the terrain model found clearance at the displayed frequency and antenna heights. A marginal result has limited clearance. Missing positions or elevation coverage give an unknown result. Trees, buildings, interference and antenna installation can change the real link. When both options have the same weakest-leg rating the planner reports a tie. Check the preferred site with a controlled two-way field test.
+
+Three evidence links above the planner open the measured links, radios heard without a confirmed return path, and repeated survey gaps. In **Network → Reach**, choose **Plan a link out** on a listed frontier radio to carry its identity into the planner. **Planning → Census** shows the sources behind the node count. Site, gap and tester overlays can be toggled in **Map → Layers**. Each report shows its own error and retry control when the station cannot serve it.
+
+### Browser acceptance
+
+Run the loopback synthetic preview with `uv run --extra web python scripts/observatory-preview.py`. The browser check uses Playwright installed on the test machine and Chromium. Run it against the preview with `MESHDECK_URL=http://127.0.0.1:8876 node scripts/test-observatory-browser.cjs`. Set `PLAYWRIGHT_MODULE` and `CHROME_BIN` when using an existing local installation. `CAPTURE_DIR` is optional. Keep screenshots of a private station outside Git. The same check accepts an authorized Tailscale HTTPS origin, uses read-only requests, and exercises all eight views at desktop, tablet and phone sizes. A missing terrain dataset in a preview correctly yields unknown path ratings.
+
 ## Interface
 
 - Overview: known/recent/responding nodes; explicitly unestablished RF-only
@@ -14,8 +26,7 @@ bridge or radio ownership. There is no dependency from the daemon to the web app
   distance filtering/sorting; last test/response and available telemetry.
 - Geographic view: actual reported coordinates on an interactive offline
   geographic grid. Drag/pinch, zoom buttons, node selection and fit-to-nodes work
-  without external tiles, CDNs or location requests. This release has no street
-  basemap. Selected traceroute segments appear only when both adjacent endpoints
+  without external tiles, CDNs or location requests. Local map archives provide optional street, terrain, and aerial layers. Selected traceroute segments appear only when both adjacent endpoints
   have known coordinates. Unknown intermediate positions leave gaps. The map
   uses retained positions from the hour before each historical test for route
   segments. Current cached node markers remain separate. Dashed links represent

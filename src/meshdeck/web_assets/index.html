@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b101b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MeshDeck"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/assets/icon.svg"><title>MeshDeck · Network Observatory</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M5 7L26 5L17 27Z%27 fill=%27none%27 stroke=%27%2355ded1%27 stroke-width=%273%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/assets/vendor/maps/maplibre.css"><link rel="stylesheet" href="/assets/style.css"><script src="/assets/vendor/leaflet/leaflet.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/intelligence.js" defer></script><script src="/assets/vendor/maps/pmtiles.js" defer></script><script src="/assets/basemap.js" defer></script><script src="/assets/coverage.js" defer></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b101b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MeshDeck"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/assets/icon.svg"><title>MeshDeck · Network Observatory</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M5 7L26 5L17 27Z%27 fill=%27none%27 stroke=%27%2355ded1%27 stroke-width=%273%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/assets/vendor/maps/maplibre.css"><link rel="stylesheet" href="/assets/style.css"><script src="/assets/vendor/leaflet/leaflet.js" defer></script><script src="/assets/reports.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/planner.js" defer></script><script src="/assets/intelligence.js" defer></script><script src="/assets/vendor/maps/pmtiles.js" defer></script><script src="/assets/basemap.js" defer></script><script src="/assets/coverage.js" defer></script></head>
 <body class="tablet">
 <aside class="sidebar" id="sidebar" aria-label="Main navigation">
   <a class="brand" href="#/overview" aria-label="MeshDeck overview"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 10 30 8 20 31 8 10 32 27 30 8M20 31 32 27"/><circle cx="8" cy="10" r="3"/><circle cx="30" cy="8" r="3"/><circle cx="20" cy="31" r="3"/><circle cx="32" cy="27" r="3"/></svg><span>MESHDECK</span></a>
@@ -13,20 +13,20 @@
     <a href="#/readiness" data-nav="readiness" title="Readiness"><span class="nav-icon">◇</span><span>Readiness</span></a>
     <a href="#/planning" data-nav="planning" title="Planning"><span class="nav-icon">△</span><span>Planning</span></a>
   </nav>
-  <div class="sidebar-foot">Private · Tailnet App</div>
+  <div class="sidebar-foot">Private · Tailscale</div>
 </aside>
 <nav class="bottom-bar" id="bottom-bar" aria-label="Phone navigation">
   <a href="#/overview" data-nav="overview" class="active"><span class="nav-icon">◈</span><small>Overview</small></a>
   <a href="#/map" data-nav="map"><span class="nav-icon">⌖</span><small>Map</small></a>
   <a href="#/nodes" data-nav="nodes"><span class="nav-icon">◎</span><small>Nodes</small></a>
-  <a href="#/tests" data-nav="tests"><span class="nav-icon">▥</span><small>Tests</small></a>
+  <a href="#/planning" data-nav="planning"><span class="nav-icon">△</span><small>Plan</small></a>
   <button type="button" id="more-nav-btn" aria-expanded="false"><span class="nav-icon">⋯</span><small>More</small></button>
 </nav>
 <div id="more-sheet" class="more-sheet hidden" role="dialog" aria-label="More views">
   <a href="#/network" data-nav="network">⇄ Network (Links, Reach, Hours, Stations)</a>
   <a href="#/power" data-nav="power">☀ Power (Solar & battery)</a>
   <a href="#/readiness" data-nav="readiness">◇ Readiness (Critical nodes & alerts)</a>
-  <a href="#/planning" data-nav="planning">△ Planning (Sites, Gaps, Census)</a>
+  <a href="#/tests" data-nav="tests">▥ Route tests and responders</a>
 </div>
 <main>
 <header class="topbar">
@@ -43,24 +43,30 @@
   </div>
 </header>
 <div id="notice" role="status" class="notice hidden"></div>
+<div id="intelligence-notice" class="notice hidden" role="status"></div>
 
 <!-- VIEW 1: OVERVIEW -->
 <section id="overview" data-view="overview" class="view" aria-label="Overview">
+  <div class="overview-lead">
+    <div><h2>Network at a glance</h2><p id="overview-when" class="caption">Checking the observing station…</p></div>
+    <a class="primary-action" href="#/planning">Compare repeater sites <span aria-hidden="true">↗</span></a>
+  </div>
+  <div class="card" id="reception-evidence"><div class="card-head"><h3>How this station heard the mesh</h3><a class="report-action" href="#/nodes">Inspect radios</a></div><div id="reception-distribution" aria-live="polite"></div></div>
   <div class="overview-block" id="do-next-card">
-    <div class="block-label">NEEDS YOU</div>
+    <div class="block-label">Suggested next checks</div>
     <div id="do-next-list" class="needs-you-list"><div class="card skeleton-line">Loading actions…</div></div>
   </div>
   <div class="overview-block">
-    <div class="block-label">MESH NOW</div>
+    <div class="block-label">Station measurements</div>
     <div class="metrics mesh-now-grid" id="metrics"><div class="metric"><span>Loading…</span><strong>—</strong></div></div>
   </div>
   <div class="overview-block">
-    <div class="block-label">RECENT</div>
+    <div class="block-label">Recent evidence</div>
     <div class="card recent-card" id="recent-list"><p class="caption">Loading recent activity…</p></div>
   </div>
   <details class="card station-summary-row" id="station-summary-card">
     <summary><span id="station-row-summary">Observing station · loading…</span> <span class="tag" id="station-id">Station</span></summary>
-    <div id="health" class="health-values" style="margin-top:12px"></div>
+    <div id="health" class="section-gap health-values"></div>
     <p class="caption" id="snapshot-age"></p>
     <div class="hidden"><span id="sweep-state">Idle</span><div id="sweep-progress"><div class="progress"><span></span></div></div><p id="sweep-note"></p></div>
   </details>
@@ -86,7 +92,7 @@
         <div id="map-layers-panel" class="map-Popover hidden" role="region" aria-label="Map layers">
           <div class="popover-group"><strong>Base map</strong>
             <select id="map-base"><option value="dark">Streets · dark</option><option value="light">Streets · light</option><option value="terrain">Terrain & streets</option><option value="aerial">Aerial & labels</option><option value="grid">Coordinate grid</option></select>
-            <div class="button-row" style="margin-top:6px"><button type="button" id="map-ky">Kentucky</button><button type="button" id="map-bluegrass">Georgetown–Lexington</button></div>
+            <div class="minor-gap button-row"><button type="button" id="map-ky">Kentucky</button><button type="button" id="map-bluegrass">Georgetown–Lexington</button></div>
           </div>
           <div class="popover-group"><strong>Overlays</strong>
             <label class="inline-label">Evidence<select id="map-evidence"><option value="all">All evidence</option><option value="rf">Radio-only round trips</option><option value="mqtt">Heard over internet</option><option value="unknown">Transport unknown</option><option value="field">Field tests only</option></select></label>
@@ -125,8 +131,8 @@
       <div id="map-bounds-list" class="bounds-list"></div>
     </aside>
   </div>
-  <div id="terrain-profile"></div>
-  <div id="site-evaluation" class="card hidden" style="margin-top:10px"></div>
+  <p id="map-report-status" class="caption" role="status"></p><div id="terrain-profile"></div>
+  <div id="site-evaluation" class="section-gap card hidden"></div>
   <p id="map-data-status" class="caption sr-only" role="status">Checking locally stored maps…</p>
   <p id="map-evidence-key" class="caption sr-only"></p>
   <p id="map-caption" class="caption sr-only"></p>
@@ -144,7 +150,7 @@
     </div>
     <button type="button" id="nodes-filters-btn" aria-expanded="false">Filters ▾</button>
   </div>
-  <div id="nodes-filters-drawer" class="toolbar card hidden" style="padding:12px 16px;margin-bottom:14px">
+  <div id="nodes-filters-drawer" class="inset-summary toolbar card hidden">
     <label>Test status <select id="status"><option value="all">All states</option><option value="responded">answered</option><option value="late-response">late answer</option><option value="submitted">waiting</option><option value="acknowledged">acknowledged</option><option value="timed-out">no answer</option><option value="failed">failed</option><option value="Known">not tested</option></select></label>
     <label>How heard <select id="how-heard-filter"><option value="all">Any</option><option value="heard direct">heard direct</option><option value="heard relayed">heard relayed</option><option value="heard over internet">heard over internet</option><option value="not heard">not heard</option></select></label>
     <label>Sort <select id="sort"><option value="answered_recent" selected>Answered & last heard</option><option value="age">Last heard</option><option value="distance">Distance</option><option value="hops">Hops</option><option value="name">Name A–Z</option><option value="state">Test status</option></select></label>
@@ -171,7 +177,7 @@
 
 <!-- VIEW 4: NETWORK -->
 <section id="network" data-view="network" class="view hidden" aria-label="Network">
-  <div class="subtabs" role="tablist" aria-label="Network sections">
+  <div class="subtabs" aria-label="Network sections">
     <a href="#/network/links" data-subtab="links" class="subtab active">Links</a>
     <a href="#/network/reach" data-subtab="reach" class="subtab">Reach</a>
     <a href="#/network/hours" data-subtab="hours" class="subtab">Hours</a>
@@ -180,12 +186,12 @@
   <div id="net-links-pane" data-subpane="links" class="card"><div class="card-head"><h3>Observed links & backbone</h3><label class="check"><input type="checkbox" id="net-include-gw"> Include gateway-reported (unverified)</label></div><div id="net-links-content"><p class="caption">Loading links…</p></div></div>
   <div id="net-reach-pane" data-subpane="reach" class="card hidden"><div class="card-head"><h3>Confirmed round-trip reach & frontier</h3></div><div id="reach-section"></div><div id="actual-vs-predicted"></div><div id="coverage-gaps"></div></div>
   <div id="net-hours-pane" data-subpane="hours" class="card hidden"><div class="card-head"><h3>24-hour utilization & delivery strip</h3></div><div id="hours-strip"><p class="caption">Loading 24-hour history…</p></div></div>
-  <div id="net-stations-pane" data-subpane="stations" class="card hidden"><div class="card-head"><h3>Listening posts & MQTT gateways</h3></div><div id="stations" class="health-values"></div><div id="net-gateways-content" style="margin-top:16px"></div></div>
+  <div id="net-stations-pane" data-subpane="stations" class="card hidden"><div class="card-head"><h3>Listening posts & MQTT gateways</h3></div><div id="stations" class="health-values"></div><div id="net-posts-content"></div><div class="section-gap" id="net-gateways-content"></div></div>
 </section>
 
 <!-- VIEW 5: TESTS -->
 <section id="history" data-view="tests" class="view hidden" aria-label="Tests">
-  <div class="subtabs" role="tablist" aria-label="Test sections">
+  <div class="subtabs" aria-label="Test sections">
     <a href="#/tests/routes" data-testtab="routes" class="subtab active">Route tests</a>
     <a href="#/tests/testers" data-testtab="testers" class="subtab">Testers</a>
   </div>
@@ -193,7 +199,7 @@
     <div class="history-filters"><label>Session<select id="session"><option value="all">All sessions</option></select></label><span id="history-scope" class="caption">All destinations</span><button id="clear-node">All destinations</button></div>
     <div class="analytics-grid"><article class="card"><div class="card-head"><h3>Response history</h3><span class="tag" id="response-count-tag">Actual exchanges</span></div><div id="response-chart" class="response-chart"></div></article><article class="card"><div class="card-head"><h3>Reported signal trend</h3><span class="tag">dB / test</span></div><svg id="signal-chart" viewBox="0 0 600 160" role="img" aria-label="Minimum reported forward SNR per test"></svg><p class="caption" id="signal-caption">Select a destination to compare its minimum reported forward SNR over time.</p></article></div>
     <div class="card table-card"><div class="card-head"><h3>Antenna configuration session comparisons</h3><span class="tag">A/B delta</span></div><div class="table-scroll"><table id="antenna-sessions"><thead><tr><th>Session</th><th>Answered</th><th>Direct / relayed</th><th>Median fwd / back SNR</th><th>Δ SNR vs. baseline</th><th>Passive heard in window</th></tr></thead><tbody></tbody></table></div></div>
-    <div class="card table-card"><div class="card-head"><h3>Per-radio reception & connection topology</h3></div><div id="radio-topology-summary" style="padding:0 20px 18px"></div></div>
+    <div class="card table-card"><div class="card-head"><h3>Per-radio reception & connection topology</h3></div><div class="padded-body" id="radio-topology-summary"></div></div>
     <div class="card table-card"><div class="table-scroll"><table id="comparisons"><thead><tr><th>Session / destination</th><th>Answered</th><th>Waiting</th><th>Median RTT</th><th>Median min. SNR</th><th>Hops out / back</th></tr></thead><tbody></tbody></table></div></div>
     <div class="card table-card"><div class="table-scroll history-scroll"><table id="tests"><thead><tr><th>Time</th><th>Destination / session</th><th>Result</th><th>RTT</th><th>Hops → / ←</th><th>Summary</th></tr></thead><tbody></tbody></table></div></div>
     <article class="card route-card" id="route-detail"><span class="eyebrow">ROUTE INSPECTOR</span><h3>Select a recorded test</h3><p class="caption">Forward and return paths, per-link signal measurements and raw evidence appear here.</p></article>
@@ -204,7 +210,7 @@
 <!-- VIEW 6: POWER -->
 <section id="power" data-view="power" class="view hidden" aria-label="Power">
   <div class="section-head"><label class="inline-label">History<select id="power-window"><option value="1">24 hours</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label></div>
-  <div id="intelligence-notice" class="notice hidden" role="status"></div><div id="power-cards" class="power-cards"><p class="caption">Loading power evidence…</p></div>
+  <div id="power-cards" class="power-cards"><p class="caption">Loading power evidence…</p></div>
   <p class="caption" id="power-collection" role="status">Checking collection status…</p>
   <div class="toolbar"><label class="inline-label">Inspect node<select id="power-node"><option>Loading…</option></select></label><span id="power-count" class="caption"></span></div>
   <div class="card" id="power-detail"><p class="caption">No telemetry yet.</p></div>
@@ -220,12 +226,35 @@
 
 <!-- VIEW 8: PLANNING -->
 <section id="planning" data-view="planning" class="view hidden" aria-label="Planning">
-  <div class="subtabs" role="tablist" aria-label="Planning sections">
-    <a href="#/planning/sites" data-plantab="sites" class="subtab active">Sites</a>
+  <div class="workspace-intro"><h2>Where would another repeater help?</h2><p>Compare the path from your station to a proposed site and from that site to the radio you want to reach.</p></div>
+  <div id="plan-evidence" class="evidence-nav" aria-label="Planning evidence">
+    <a href="#/network/links"><span>Observed links · 7 days</span><strong id="plan-links-count">—</strong><small>Repeated or one-way receptions</small></a>
+    <a href="#/network/reach"><span>Heard without a return path</span><strong id="plan-frontier-count">—</strong><small>Positioned radios to investigate</small></a>
+    <a href="#/planning/gaps"><span>Repeated survey gaps</span><strong id="plan-gaps-count">—</strong><small>Based on survey crossings</small></a>
+  </div>
+  <div class="subtabs" aria-label="Planning sections">
+    <a href="#/planning/sites" data-plantab="sites" class="subtab active">Compare sites</a>
     <a href="#/planning/gaps" data-plantab="gaps" class="subtab">Gaps</a>
     <a href="#/planning/census" data-plantab="census" class="subtab">Census</a>
   </div>
-  <div id="plan-sites-pane" class="card"><div class="card-head"><h3>Candidate repeater sites & what-if</h3></div><div id="planning-sites-content"><p class="caption">Loading saved sites…</p></div></div>
+  <div id="plan-sites-pane">
+    <form id="link-plan" class="card link-plan">
+      <div class="card-head"><h3>Compare a link out</h3><span class="model-label">Terrain model</span></div>
+      <label class="target-field">Radio to reach<select id="plan-target" required><option value="">Choose a positioned radio</option></select></label>
+      <p id="plan-target-note" class="caption">Checking station and target positions…</p>
+      <div class="candidate-grid"><fieldset data-candidate="0"><legend>Site A</legend>
+        <label>Saved site<select class="plan-saved"><option value="">Enter a point</option></select></label>
+        <div class="point-inputs"><label>Latitude<input class="plan-lat" type="number" min="-90" max="90" step="any" inputmode="decimal"></label><label>Longitude<input class="plan-lon" type="number" min="-180" max="180" step="any" inputmode="decimal"></label></div>
+        <div class="point-actions"><label>Antenna height (m)<input class="plan-height" type="number" min="0" max="500" step="any" value="10"></label><button type="button" data-pick="0">Pick on map</button></div>
+      </fieldset><fieldset data-candidate="1"><legend>Site B · optional</legend>
+        <label>Saved site<select class="plan-saved"><option value="">Enter a point</option></select></label>
+        <div class="point-inputs"><label>Latitude<input class="plan-lat" type="number" min="-90" max="90" step="any" inputmode="decimal"></label><label>Longitude<input class="plan-lon" type="number" min="-180" max="180" step="any" inputmode="decimal"></label></div>
+        <div class="point-actions"><label>Antenna height (m)<input class="plan-height" type="number" min="0" max="500" step="any" value="10"></label><button type="button" data-pick="1">Pick on map</button></div>
+      </fieldset></div>
+      <div class="plan-submit"><button class="primary-action" type="submit">Evaluate terrain paths</button><span class="caption">Height above local ground</span></div>
+      <div id="plan-outcome" aria-live="polite"></div>
+    </form>
+    <div class="card"><div class="card-head"><h3>Saved candidate sites</h3></div><div id="planning-sites-content"><p class="caption">Loading saved sites…</p></div></div></div>
   <div id="plan-gaps-pane" class="card hidden"><div class="card-head"><h3>Coverage gaps from drive surveys</h3></div><div id="planning-gaps-content"><p class="caption">Loading survey gaps…</p></div></div>
   <div id="plan-census-pane" class="card hidden"><div class="card-head"><h3>30-day mesh census</h3></div><div id="planning-census-content"><p class="caption">Loading mesh census…</p></div></div>
 </section>

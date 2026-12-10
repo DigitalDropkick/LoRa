@@ -140,3 +140,38 @@ body.phone .power-cards{grid-template-columns:1fr}
 .census-bar-row{display:grid;grid-template-columns:160px 1fr 48px;gap:10px;align-items:center;font-size:12px}
 .census-bar-track{height:8px;background:#1c2a38;border-radius:4px;overflow:hidden}
 .census-bar-fill{height:100%;background:var(--cyan);border-radius:4px}
+
+/* Shared reading and planning surfaces for the private Observatory. */
+:root{--bg:#0a1119;--raised:#172737;--cyan:#70e0cb;--muted:#a1b3c2;--plan-line:#304858}
+.overview-lead,.workspace-intro{margin:10px 0 22px}
+.overview-lead{display:flex;justify-content:space-between;align-items:end;gap:18px}
+.overview-lead h2,.workspace-intro h2{font-size:clamp(1.65rem,3.6vw,2.65rem);letter-spacing:-.045em;line-height:1.12;margin:.3em 0}
+.workspace-intro p,.overview-lead p{margin:.45em 0;color:var(--muted);max-width:65ch}
+.primary-action,.report-action{display:inline-flex;align-items:center;justify-content:center;gap:.65em;min-height:44px;border-radius:9px;padding:10px 16px;font-weight:720}
+.primary-action{background:var(--cyan);border:1px solid var(--cyan);color:#092922}.report-action{background:var(--raised);border:1px solid var(--plan-line)}
+.evidence-nav,.station-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:10px;margin-bottom:20px}
+.evidence-nav a,.station-grid article{background:linear-gradient(145deg,#142936,#121e2b);border:1px solid var(--plan-line);border-radius:12px;display:flex;flex-direction:column;gap:6px;padding:14px 16px}
+.evidence-nav a:hover,.metric-tile:hover{border-color:var(--cyan)}
+.evidence-nav strong{font-size:clamp(1.45rem,3.1vw,2.1rem);line-height:1.1;color:var(--cyan);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.evidence-nav span,.station-grid strong{font-weight:650}.evidence-nav small,.station-grid span,.model-result small,.saved-sites small{color:var(--muted)}
+.model-label{color:#f3cb85;border:1px solid #766243;border-radius:4px;padding:2px 7px;font-size:12px;font-weight:650}
+.link-plan{padding:clamp(14px,2.5vw,28px);margin-bottom:16px}.link-plan h3,.model-result h4{margin:0}
+.link-plan label{display:grid;gap:4px;color:var(--muted);font-size:13px}.link-plan input,.link-plan select{width:100%;min-width:0;font-size:16px;color:var(--text)}
+.target-field{max-width:38rem}.candidate-grid,.comparison-grid,.point-inputs,.path-legs,.point-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.candidate-grid fieldset{min-width:0;border:1px solid var(--plan-line);border-radius:10px;padding:15px;display:grid;gap:12px;margin:4px 0 0}
+.candidate-grid legend{font-weight:700;padding:0 6px}.point-actions{align-items:end}.plan-submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}
+.model-result{border:1px solid var(--plan-line);border-radius:10px;background:#111f2a;padding:16px;margin-top:12px}
+.path-legs{margin:14px 0}.path-leg{display:grid;gap:4px;border-top:3px solid #7e90a0;padding-top:7px}.path-leg strong{text-transform:capitalize}.path-leg.clear{border-color:#72d9a7}.path-leg.marginal{border-color:#eec378}.path-leg.obstructed{border-color:#ec9590}
+.comparison-verdict{border-left:3px solid var(--cyan);padding:8px 12px}.saved-sites{display:flex;flex-wrap:wrap;gap:14px}.saved-sites label{display:block}.saved-sites small{display:block}.gap-row{border-bottom:1px solid var(--line);padding:8px 0}
+.distribution{display:grid;grid-template-columns:minmax(7em,1fr) minmax(35px,1fr) 3em;gap:6px;align-items:center;padding:4px 0}.distribution meter,meter.frac-bar{width:100%;height:12px;accent-color:var(--cyan)}.distribution b{text-align:right;font-variant-numeric:tabular-nums}
+#overview .block-label{color:#c0d2df;font-size:.88rem;letter-spacing:.035em}.needs-you-list .needs-you-actions{flex-wrap:wrap}
+.section-gap,.dossier-section{margin-top:14px}.minor-gap{margin:6px 0}.padded-body{padding:0 20px 18px}.inset-summary{padding:12px 16px;margin-bottom:14px}.inset-note{padding:8px}.control-row,.inline-heading{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}.inline-heading{justify-content:space-between}.grow-input{flex:1;min-width:160px}.dossier-section{border-top:1px solid var(--line);padding-top:14px}.short-table{max-height:180px}.packet-table{max-height:260px}.compact-values,.compact-action{font-size:12px}.flush{margin:0}.hour-bin{display:inline-block;min-width:68px;padding:8px;margin:3px;border:1px solid var(--plan-line);border-radius:6px;font-size:12px;text-align:center}.hour-bin.insufficient{color:var(--muted)}
+.evidence-split{display:flex;min-height:14px;border-radius:5px;overflow:hidden;background:var(--line);margin:8px 0}.evidence-split span:nth-child(1){background:#68dbc1}.evidence-split span:nth-child(2){background:#9aaef7}.evidence-split span:nth-child(3){background:#e4bb74}.evidence-split span:nth-child(4){background:#758493}
+.reception-key{display:flex;gap:8px 22px;flex-wrap:wrap}.reception-key b{font-variant-numeric:tabular-nums}.reception-key a{text-decoration:underline;text-underline-offset:3px}
+@media(max-width:780px){.candidate-grid,.comparison-grid{grid-template-columns:1fr}.overview-lead{align-items:start;flex-direction:column}.evidence-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.evidence-nav a{padding:9px;font-size:12px}.evidence-nav small{font-size:11px}.link-plan{padding:12px}.point-actions{grid-template-columns:minmax(0,1fr) auto}.power-cards>*,.card,.view{min-width:0}.card h3{overflow-wrap:anywhere}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+body.phone nav.bottom-bar{width:100%;max-width:none;gap:0;overflow:visible;padding-bottom:env(safe-area-inset-bottom);height:calc(60px + env(safe-area-inset-bottom))}
+body.phone nav.bottom-bar a,body.phone nav.bottom-bar button{min-width:0}
+body.phone nav.bottom-bar small{font-size:11px}.archive-link{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}
+.hour-bin{vertical-align:top;background:#12212c}.hour-bin strong{font-size:13px}.hour-bin meter{display:block;width:100%;accent-color:var(--cyan);margin:4px 0}.hour-bin.insufficient meter{opacity:.55}

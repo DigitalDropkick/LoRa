@@ -535,7 +535,7 @@
             } else if (terrains.length) {
               new FallbackTileLayer(terrains, "terrain").addTo(fallbackGroup);
               if (aerials.length) new FallbackTileLayer(aerials, "aerial").addTo(fallbackGroup);
-              status("2D Terrain + High-Def Aerial Hybrid Mode · (To enable vector street labels on iPad, disable Lockdown Mode for this site in Safari).");
+              status("2D terrain and aerial map. Vector street labels require WebGL2 in this browser.");
             }
           };
           $("map-base").value = catalog.some(x => x.kind === "aerial") ? "aerial" : "terrain";
