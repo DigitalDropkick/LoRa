@@ -226,3 +226,26 @@ def test_c3_real_antenna_heights_precedence_and_agreement(tmp_path):
     assert res[node_derived] == {"height_m": 14.0, "source": "from reported altitude"}
     assert res[node_disagree] == {"height_m": 2.0, "source": "default 2.0 m"}
     assert res[node_out_of_range] == {"height_m": 2.0, "source": "default 2.0 m"}
+
+
+def test_profile_reads_each_crossed_tile_once_and_keeps_missing_elevations(tmp_path, monkeypatch):
+    from meshdeck import terrain
+
+    a, b = (38.001, -84.01), (38.001, -83.99)
+    _write_flat_hgt_tile(tmp_path, "N38W085.hgt", 247)
+    expected = [
+        terrain.elevation(*terrain._interpolate_point(a, b, i / 50), tmp_path)
+        for i in range(51)
+    ]
+    reads = []
+    original = terrain._read_verified_tile
+
+    def read(directory, name):
+        reads.append(name)
+        return original(directory, name)
+
+    monkeypatch.setattr(terrain, "_read_verified_tile", read)
+    profile = terrain.profile(a, b, terrain_dir=tmp_path, samples=50)
+    assert [p["elevation_m"] for p in profile] == expected
+    assert 247 in expected and None in expected
+    assert reads == ["N38W085.hgt", "N38W084.hgt"]

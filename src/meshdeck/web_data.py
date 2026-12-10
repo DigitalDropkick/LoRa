@@ -40,6 +40,7 @@ from meshdeck.observatory import (
     snr_rssi_history,
 )
 from meshdeck.planning import PlanningStore
+from meshdeck.presentation import _coordinates as usable_coordinates
 from meshdeck.reach import frontier_list, reach_report
 from meshdeck.station_config import hub_node_id
 from meshdeck.survey import SurveyStore
@@ -149,8 +150,15 @@ def _build_recent_events_and_tiles(
         if result.get("connected")
         else ("cached" if result.get("daemon_available") else "offline")
     )
+    window = result.get("window_minutes", 60)
+    if window % 1440 == 0:
+        window_label = f"{window // 1440}d"
+    elif window % 60 == 0:
+        window_label = f"{window // 60}h"
+    else:
+        window_label = f"{window}m"
     result["station_pill_display"] = (
-        f"● {short_lbl} {status_word} · {s.get('recent', 0)} heard this hour · channel {ch_disp}"
+        f"● {short_lbl} {status_word} · {s.get('recent', 0)} heard in {window_label} · channel {ch_disp}"
     )
     result["station_row_display"] = (
         f"{node_display_name(local_node)} · {local_node.get('hardware') or 'Meshtastic'} · "
@@ -159,7 +167,7 @@ def _build_recent_events_and_tiles(
     result["overview_tiles"] = [
         {
             "id": "tile-heard",
-            "label": "Heard 1h",
+            "label": f"Heard {window_label}",
             "value": str(s.get("recent", 0)),
             "qualifier": f"of {s.get('known', 0)}",
             "href": "#/nodes",
@@ -519,13 +527,11 @@ class ReadOnlyHistory(
     PlanningStore,
 ):
     def __init__(self, path):
-        self.root = Path(path).resolve().parent
+        self.path = Path(path).resolve()
+        self.root = self.path.parent
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(
-            Path(path).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False, timeout=2
-        )
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA query_only=ON")
+        self._local = threading.local()
+        self._connections = []
         required = {
             "diagnostic_requests",
             "diagnostic_events",
@@ -544,14 +550,31 @@ class ReadOnlyHistory(
             r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         if not required <= present:
-            self.db.close()
+            self.close()
             raise RuntimeError(
                 "Daemon observatory storage upgrade required. Web never migrates databases."
             )
 
+    @property
+    def db(self):
+        # FastAPI serves reports on worker threads. Give each its own read-only
+        # connection so concurrent cursors and SQLite transactions cannot interleave.
+        conn = getattr(self._local, "connection", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True,
+                                   check_same_thread=False, timeout=2)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            with self.lock:
+                self._connections.append(conn)
+            self._local.connection = conn
+        return conn
 
     def close(self):
-        self.db.close()
+        with self.lock:
+            for conn in self._connections:
+                conn.close()
+            self._connections.clear()
 
 
 def cached_daemon_snapshot(path):
@@ -592,6 +615,7 @@ class ObservatoryData:
         self.last_poll = 0
         self.daemon_available = False
         self.analysis_cache = {}
+        self.analysis_lock = threading.Lock()
 
     def state(self, window_minutes=60):
         with self.lock:
@@ -715,7 +739,7 @@ class ObservatoryData:
 
     def analysis(self, days=7):
         state = self.state()
-        with self.lock:
+        with self.analysis_lock:
             now = time.time()
             key = (state["scope"], days)
             cached = self.analysis_cache.get(key)
@@ -908,35 +932,48 @@ class ObservatoryData:
             link_version=link_ver,
         )
 
-    def site(self, lat: float, lon: float, height_m: float = 2.0):
+    def site(self, lat: float, lon: float, height_m: float = 2.0, target: str | None = None):
         state = self.state()
         scope = state.get("scope")
         nodes = state.get("nodes", [])
-        raw_links = self.history.link_rows(scope) if scope else []
-        sum_links = link_summary(raw_links)
-        bb_links = backbone(raw_links)
         local_id = state.get("local_id") or (
             scope.split(":", 1)[1] if isinstance(scope, str) and ":" in scope else ""
         )
-        crit = critical_nodes(raw_links, local_id) if local_id else []
-        obs = self.history.observation_history(scope, limit=5000) if scope else []
-        diag_obs = self.history.diagnostic_observations(scope) if scope else {}
-        front = frontier_list(nodes, state.get("history", []), obs, diag_obs)
-        db_root = Path(self.history.db.execute("PRAGMA database_list").fetchone()[2]).parent
-        return evaluate_site(
-            lat,
-            lon,
-            height_m,
-            nodes,
-            sum_links,
-            bb_links,
-            crit,
-            front,
-            terrain_dir=default_terrain_dir(db_root),
-            heights=height_values_map(
-                resolve_antenna_heights(nodes, [r for r in obs if r.get("kind") == "position"])
-            ),
-        )
+        tdir = default_terrain_dir(self.history.root)
+        if target:
+            # Evaluate only the two legs of this proposal. Network-wide comparisons
+            # and calibration belong to the unscoped site report.
+            nodes = [node for node in nodes if node.get("id") in {target, local_id}]
+            if not any(n["id"] == target and usable_coordinates(n.get("position")) for n in nodes):
+                raise ValueError("The selected radio has no usable position in this station snapshot.")
+            sum_links, bb_links, crit, front = [], [], [], []
+            with self.history.lock:
+                rows = self.history.db.execute(
+                    "SELECT node, measurements FROM network_observations "
+                    "WHERE scope=? AND kind='position' AND node IN (?, ?) "
+                    "ORDER BY observed DESC LIMIT 5000", (scope, local_id, target)
+                ).fetchall()
+            obs = [
+                {"kind": "position", "node": r["node"], "measurements": json.loads(r["measurements"])}
+                for r in rows
+            ]
+        else:
+            obs = self.history.observation_history(scope, limit=5000) if scope else []
+            raw_links = self.history.link_rows(scope) if scope else []
+            sum_links = link_summary(raw_links)
+            bb_links = backbone(raw_links)
+            crit = critical_nodes(raw_links, local_id) if local_id else []
+            diag_obs = self.history.diagnostic_observations(scope) if scope else {}
+            front = frontier_list(nodes, state.get("history", []), obs, diag_obs)
+        heights = height_values_map(resolve_antenna_heights(
+            nodes, [r for r in obs if r.get("kind") == "position"], terrain_dir=tdir
+        ))
+        result = evaluate_site(lat, lon, height_m, nodes, sum_links, bb_links, crit, front,
+                               terrain_dir=tdir, heights=heights)
+        if target:
+            fields = ("candidate", "freq_mhz", "freq_source", "nodes_by_verdict", "counts", "note", "dataset")
+            return {key: result[key] for key in fields}
+        return result
 
     def links(self, days=7, destination=None, include_gateway_reports: bool = False):
         state = self.state()

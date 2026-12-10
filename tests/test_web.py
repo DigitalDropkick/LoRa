@@ -422,3 +422,28 @@ def test_collection_status_readonly_and_missing_optional_tables(tmp_path):
         "SELECT 1 FROM sqlite_master WHERE name='telemetry_collection'"
     ).fetchone()
     reader.close()
+
+
+def test_concurrent_reports_use_independent_read_only_connections(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    Store(tmp_path).close()
+    reader = ReadOnlyHistory(tmp_path / "history.sqlite3")
+    barrier = Barrier(3, timeout=5)
+
+    def read():
+        db = reader.db
+        barrier.wait()
+        assert reader.db is db
+        assert db.execute("pragma query_only").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            db.execute("CREATE TABLE synthetic_write_attempt (id INTEGER)")
+        return id(db)
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(read) for _ in range(3)]
+            assert len({f.result() for f in futures}) == 3
+    finally:
+        reader.close()
