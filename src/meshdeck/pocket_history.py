@@ -1,6 +1,7 @@
 """Read-only private Pocket history for the existing Observatory. The radio daemon is independent."""
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import sqlite3
 import zlib
@@ -66,6 +67,23 @@ class PocketHistory:
             return {'coverage':grouped,'sites':SITES,'refresh':last,'sync':status,
                     'receivers':[r[0] for r in db.execute("SELECT DISTINCT receiver FROM survey WHERE receiver<>'' ORDER BY 1")],
                     'bounds':list(db.execute('SELECT min(recorded),max(recorded) FROM reading').fetchone())}
+
+    def native(self, params):
+        page=max(0,min(100000,int(params.get('page','0'))))
+        with self.open() as db:
+            if params.get('digest'):
+                digest=params['digest']
+                row=db.execute('SELECT name,bytes FROM native_file WHERE digest=? LIMIT 1',(digest,)).fetchone()
+                if row is None: raise KeyError('Unknown native report')
+                if len(digest)!=64 or any(ch not in '0123456789abcdef' for ch in digest): raise ValueError('Invalid digest')
+                path=self.folder/'native'/digest
+                if path.is_symlink() or path.stat().st_size!=row['bytes'] or row['bytes']>8388608:
+                    raise ValueError('Native metadata changed')
+                body=path.read_bytes()
+                if hashlib.sha256(body).hexdigest()!=digest: raise ValueError('Native metadata failed verification')
+                return {'name':row['name'],'digest':digest,'original':body.decode('utf-8')}
+            rows=[dict(r) for r in db.execute('SELECT capture,name,digest,bytes FROM native_file ORDER BY capture DESC,name LIMIT 41 OFFSET ?',(page*40,))]
+            return {'rows':rows[:40],'more':len(rows)>40}
 
     def explore(self,p):
         cond,args,col=window(p);page=max(0,min(1000000,int(p.get('page','0'))))

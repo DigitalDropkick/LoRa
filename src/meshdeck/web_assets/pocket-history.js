@@ -3,15 +3,16 @@
   const fmt = n => Number(n).toLocaleString();
   const stamp = n => n ? new Date(n).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'medium'})+' ET' : 'Undated';
   const el = (tag, value) => { const node=document.createElement(tag); if(value!==undefined)node.textContent=value; return node; };
-  let generation=0, review=false, page=0, options=false, initialized=false, installation='';
+  let generation=0, review=false, page=0, initialized=false, installation='';
   const request = async(kind,args={}) => {
     const r=await fetch('/api/pocket/'+kind+'?'+new URLSearchParams(args),{cache:'no-store'});
     if(!r.ok) throw Error(r.status===503?'History index unavailable. Check the Pocket sync service.':'History request failed ('+r.status+').');
     return r.json();
   };
   function button(label,fn){const b=el('button',label);b.type='button';b.onclick=fn;return b;}
-  function select(name,pairs){const s=get('ph-form').elements[name];s.replaceChildren();
-    for(const [key,title] of [['','All'],...pairs])s.add(new Option(title,key));}
+  function select(name,pairs){const s=get('ph-form').elements[name],previous=s.value;s.replaceChildren();
+    for(const [key,title] of [['','All'],...pairs])s.add(new Option(title,key));
+    if([...s.options].some(option=>option.value===previous))s.value=previous;}
   function graph(parent,points,markers){
     if(!points.length&&!markers.length)return;
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -78,23 +79,43 @@
   }
   async function surveys(n=0){
     const f=get('ph-form'),params=Object.fromEntries(new FormData(f));const root=get('ph-records');
-    ++generation;get('ph-state').textContent='Saved surveys · start date in Eastern time';
+    const token=++generation;get('ph-state').textContent='Saved surveys · start date in Eastern time';
     for(const label of ['ph-coverage','ph-timeline','ph-route','ph-pages'])get(label).replaceChildren();
-    try{const o=await request('surveys',{...params,page:n});root.replaceChildren();
+    try{const o=await request('surveys',{...params,page:n});if(token!==generation)return;root.replaceChildren();
       for(const row of o.rows){root.append(button(stamp(row.started)+' · '+row.kind+' · '+(row.antenna||row.site||'Unassigned'),()=>{
         f.reset();installation=row.installation;f.elements.session.value=row.session;page=0;
         if(review)location.hash='/pocket/explore';else load();}));}
       if(!o.rows.length)root.append(el('p','No survey summaries started in this interval.'));
       if(n>0)get('ph-pages').append(button('Previous surveys',()=>surveys(n-1)));
       if(o.more)get('ph-pages').append(button('More surveys',()=>surveys(n+1)));
-    }catch(e){root.textContent=e.message;}
+    }catch(e){if(token===generation)root.textContent=e.message;}
+  }
+  async function nativeFiles(n=0){
+    const token=++generation,root=get('ph-records'),pages=get('ph-pages');
+    for(const id of ['ph-coverage','ph-timeline','ph-route','ph-pages','ph-records'])get(id).replaceChildren();
+    get('ph-state').textContent='Saved native Wi-Fi reports · all retained captures';
+    try{
+      const data=await request('native',{page:n});if(token!==generation)return;
+      for(const file of data.rows){
+        const item=el('details'),content=el('div');item.className='ph-record';
+        item.append(el('summary',file.capture+' · '+file.name+' · '+fmt(file.bytes)+' bytes'),content);
+        item.ontoggle=async()=>{if(!item.open||content.childNodes.length)return;
+          content.textContent='Verifying original…';
+          try{const result=await request('native',{digest:file.digest});
+            content.replaceChildren(el('small','Verified SHA-256 '+result.digest),el('pre',result.original));}catch(e){content.textContent=e.message;}};
+        root.append(item);
+      }
+      if(!data.rows.length)root.append(el('p','No retained native metadata files.'));
+      if(n)pages.append(button('Previous files',()=>nativeFiles(n-1)));
+      if(data.more)pages.append(button('More files',()=>nativeFiles(n+1)));
+    }catch(e){if(token===generation)root.textContent=e.message;}
   }
   async function open(sub){
     review=sub==='review';
-    if(!initialized){initialized=true;get('ph-surveys').onclick=()=>surveys();get('ph-form').onsubmit=e=>{e.preventDefault();page=0;load();};
+    if(!initialized){initialized=true;get('ph-native').onclick=()=>nativeFiles();get('ph-surveys').onclick=()=>surveys();get('ph-form').onsubmit=e=>{e.preventDefault();page=0;load();};
       get('ph-clear').onclick=()=>{get('ph-form').reset();page=0;installation='';load();};}
     try{
-      if(!options){const o=await request('options');options=true;
+      {const o=await request('options');
         select('source',[...new Set(o.coverage.map(x=>x.source))].map(x=>[x,x]));
         select('category',[...new Set(o.coverage.map(x=>x.category))].map(x=>[x,x]));
         select('site',Object.entries(o.sites));select('receiver',o.receivers.map(x=>[x,x]));

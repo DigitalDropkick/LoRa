@@ -123,7 +123,7 @@ def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | No
         return FileResponse(ASSETS / "sw.js", media_type="application/javascript")
 
     @app.get("/api/pocket/{kind}")
-    def pocket(kind: Literal["options","explore","record","route","review","surveys"],request: Request):
+    def pocket(kind: Literal["options","explore","record","route","review","surveys","native"],request: Request):
         import sqlite3
         p=dict(request.query_params)
         try:
@@ -131,6 +131,7 @@ def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | No
             if kind=="record": return history.record(p.get("id",""))
             if kind=="route": return history.route(p.get("installation",""),p.get("session",""))
             if kind=="surveys": return history.surveys(p)
+            if kind=="native": return history.native(p)
             if kind=="review": return history.review(p)
             return history.explore(p)
         except KeyError:

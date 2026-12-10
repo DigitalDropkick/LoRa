@@ -29,3 +29,21 @@ def test_eastern_bounds_and_measured_baseline(tmp_path):
     assert {x['address']:x['status'] for x in rows}=={'A':'known elsewhere','B':'first recorded here'}
     assert data.record(rows[0]['evidence_id'])['original']['record_id']=='i/2'
     assert data.explore({'site':'brightview'})['total']==1
+
+def test_native_original_requires_a_verified_manifest(tmp_path):
+    import hashlib
+    import pytest
+    data=b"frequency,frames\n2412,3\n"
+    digest=hashlib.sha256(data).hexdigest()
+    (tmp_path/'native').mkdir()
+    (tmp_path/'native'/digest).write_bytes(data)
+    db=sqlite3.connect(tmp_path/'history.sqlite3')
+    db.executescript("PRAGMA user_version=1; CREATE TABLE native_file(installation,capture,name,digest,bytes);")
+    db.execute("INSERT INTO native_file VALUES('fixture','survey-1','coverage.csv',?,?)",(digest,len(data)))
+    db.commit();db.close()
+    reader=PocketHistory(tmp_path)
+    assert reader.native({})['rows'][0]['digest']==digest
+    assert reader.native({'digest':digest})['original']==data.decode()
+    with pytest.raises(KeyError):reader.native({'digest':'../etc/passwd'})
+    (tmp_path/'native'/digest).write_bytes(b'x'*len(data))
+    with pytest.raises(ValueError):reader.native({'digest':digest})
