@@ -116,6 +116,7 @@ class RadioDaemon:
         )
         self._swh_worker_thread.start()
         self._responder_queue: queue.Queue[tuple[str, dict]] = queue.Queue(maxsize=256)
+        self._responder_dropped = 0
         self._responder_worker_thread = threading.Thread(
             target=self._responder_worker_loop, daemon=True, name="daemon-responder-worker"
         )
@@ -193,9 +194,8 @@ class RadioDaemon:
                     ("test ", "testing ", "radio check", "copy check", "signal check")
                 )
             ):
-                with contextlib.suppress(queue.Full):
-                    self._responder_queue.put_nowait(("ping", event))
-            elif (
+                self._queue_response("ping", event)
+            elif os.environ.get("MESHDECK_DISABLE_AI") != "1" and (
                 target in {local_id, self._hub_id()}
                 or "rook" in clean.split()
                 or clean.startswith(
@@ -233,8 +233,7 @@ class RadioDaemon:
                     name="daemon-ai-reply",
                 ).start()
         if event.get("kind") == "traceroute" and event.get("direction") != "out":
-            with contextlib.suppress(queue.Full):
-                self._responder_queue.put_nowait(("traceroute", event))
+            self._queue_response("traceroute", event)
         if event.get("direction") != "out" and isinstance(event.get("sender"), str):
             snap = self.session.snapshot or {}
             local_id = snap.get("local_id")
@@ -248,6 +247,12 @@ class RadioDaemon:
                     self._swh_queue.put_nowait(event)
         self._maybe_opportunistic_probe(event)
         self._broadcast(event)
+
+    def _queue_response(self, kind, event):
+        try:
+            self._responder_queue.put_nowait((kind, event))
+        except queue.Full:
+            self._responder_dropped = getattr(self, "_responder_dropped", 0) + 1
 
     def _responder_worker_loop(self):
         while not self.shell_stop.is_set():
@@ -478,12 +483,15 @@ class RadioDaemon:
             snap = self.session.snapshot or {}
             local_id = snap.get("local_id")
             scope = snap.get("scope") or (f"radio:{local_id}" if local_id else "radio:local")
-            if not sender or sender == local_id:
+            if not local_id or not sender or sender == local_id or target not in ("^all", local_id):
                 return
             # Loop guard: never reply to a reply to our own packet or text starting with PONG or Copy  # noqa: E501
             if reply_id is not None and reply_id in self._own_sent_packet_ids:
                 return
-            if text.lstrip().lower().startswith(("pong", "copy ")):
+            if (
+                text.lower().startswith(("pong", "copy "))
+                and text.lower().strip(" .?!,;") != "copy check"
+            ):
                 return
 
             with self.session_lock:
@@ -583,8 +591,9 @@ class RadioDaemon:
                 if sender_coords
                 else {}
             )
+            report_id = None
             if hasattr(self.store, "record_tester_report"):
-                self.store.record_tester_report(
+                report_id = self.store.record_tester_report(
                     scope,
                     sender=sender,
                     observed=now,
@@ -597,7 +606,7 @@ class RadioDaemon:
                     relay_evidence=relay_res,
                     position=pos_record,
                     position_age=pos_age,
-                    outcome=outcome,
+                    outcome="submission unconfirmed" if outcome == "replied" else outcome,
                     ident=event.get("event_id"),
                 )
 
@@ -624,10 +633,12 @@ class RadioDaemon:
                     text=pong_text,
                     to=reply_to,
                     channel=channel,
-                    reply_id=packet_id,
+                    reply_id=packet_id or None,
                 )
-                if isinstance(sent_ev, dict) and isinstance(sent_ev.get("packet_id"), int):
-                    self._own_sent_packet_ids.add(sent_ev["packet_id"])
+                if not self._remember_reply(sent_ev):
+                    return
+            if report_id:
+                self.store.mark_tester_replied(scope, report_id)
 
             # Follow-up with one traceroute if arrived over RF and no traceroute in last 6 hours
             if (
@@ -663,13 +674,24 @@ class RadioDaemon:
         except Exception as exc:
             logger.warning("Responder handling error (%s)", type(exc).__name__)
 
+    def _remember_reply(self, result: dict) -> bool:
+        packet_id = result.get("packet_id") if isinstance(result, dict) else None
+        if type(packet_id) is not int or not 0 < packet_id <= 0xFFFFFFFF:
+            return False
+        self._own_sent_packet_ids.add(packet_id)
+        return True
+
     def _handle_traceroute_roundtrip_reply(self, event: dict):
         """B4: When a Tester follow-up traceroute settles as responded, send one DM (<200B, 1/6h, airtime-guarded)."""  # noqa: E501
         try:
-            from meshdeck.diagnostics import finite
+            from meshdeck.diagnostics import classify_rf_evidence, finite
+            from meshdeck.station_config import responder_config
             from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
 
-            if event.get("via_mqtt") is True or event.get("transport") == "TRANSPORT_MQTT":
+            cfg = responder_config()
+            if not cfg["responder_enabled"] or not cfg["responder_roundtrip_dm_enabled"]:
+                return
+            if not classify_rf_evidence(event)["rf_reception"]:
                 return
             sender = event.get("sender")
             req_id = event.get("request_id")
@@ -742,12 +764,10 @@ class RadioDaemon:
                     self._roundtrip_reply_cooldowns[sender] = now
                     rt_outcome = "roundtrip_replied"
 
-            if hasattr(self.store, "record_tester_roundtrip"):
+            if rt_outcome != "roundtrip_replied":
                 self.store.record_tester_roundtrip(
                     scope, sender=sender, observed=now, outcome=rt_outcome
                 )
-
-            if rt_outcome != "roundtrip_replied":
                 return
 
             msg = (
@@ -759,11 +779,16 @@ class RadioDaemon:
                 msg = enc[:199].decode("utf-8", errors="ignore").rstrip()
 
             # B4 rule: send as direct message (to=sender), NEVER on public channel
-            ch = int(matched.get("channel") or 0)
+            ch = int((matched.get("submission") or {}).get("channel", event.get("channel", 0)))
+            self.store.record_tester_roundtrip(
+                scope, sender=sender, observed=now, outcome="submission unconfirmed"
+            )
             with self.session_lock:
                 sent_ev = self.session.call("send", text=msg, to=sender, channel=ch)
-                if isinstance(sent_ev, dict) and isinstance(sent_ev.get("packet_id"), int):
-                    self._own_sent_packet_ids.add(sent_ev["packet_id"])
+                if self._remember_reply(sent_ev):
+                    self.store.record_tester_roundtrip(
+                        scope, sender=sender, observed=now, outcome=rt_outcome
+                    )
         except Exception as exc:
             logger.warning("Responder round-trip reply error (%s)", type(exc).__name__)
 
@@ -1121,6 +1146,8 @@ class RadioDaemon:
                             )
                         elif op == "ping":
                             result = "pong"
+                        elif op == "health":
+                            result = self._health()
                         elif op == "snapshot":
                             with contextlib.suppress(
                                 MeshError, OSError, ValueError, RuntimeError, KeyError
@@ -1307,6 +1334,44 @@ class RadioDaemon:
                     "paths": paths_dict,
                 }
         return snap
+
+    def _health(self):
+        """Local counters only. Never open a radio or submit a command to it."""
+        from meshdeck.station_config import responder_config
+
+        session = self.session
+        snap = session.snapshot or {}
+        scope = snap.get("scope")
+        now = time.time()
+
+        def age(stamp):
+            return max(0, round(now - stamp)) if stamp is not None else None
+
+        with self.store.lock:
+            count, last = self.store.db.execute(
+                "SELECT count(*), max(observed) FROM network_observations WHERE scope=?",
+                (scope,),
+            ).fetchone()
+            report = self.store.db.execute(
+                "SELECT observed, outcome, roundtrip_outcome FROM tester_reports "
+                "WHERE scope=? ORDER BY observed DESC LIMIT 1",
+                (scope,),
+            ).fetchone()
+
+        return {
+            "transport": self.spec.kind,
+            "connected": bool(session.connected and session.client and not session.client.closed),
+            "snapshot_age_seconds": age(snap.get("snapshot_at")),
+            "observations": count,
+            "last_observation_seconds_ago": age(last),
+            "responder_worker": self._responder_worker_thread.is_alive(),
+            "responder_queue": self._responder_queue.qsize(),
+            "responder_dropped": self._responder_dropped,
+            "last_test_seconds_ago": age(report[0]) if report else None,
+            "last_test_outcome": report[1] if report else None,
+            "last_roundtrip_outcome": report[2] if report else None,
+            **responder_config(),
+        }
 
     def _ui_snapshot(self):
         merged = self.store.sync_node_archive(self.session.snapshot)

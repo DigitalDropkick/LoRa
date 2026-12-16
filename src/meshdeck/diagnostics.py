@@ -122,6 +122,7 @@ def safe_event(event):
         "kind",
         "event_id",
         "packet_id",
+        "channel",
         "request_id",
         "sender",
         "target",

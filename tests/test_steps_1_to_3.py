@@ -177,6 +177,47 @@ def test_step1_unknown_hops_mqtt_wording_cooldown_loop_guard_and_report(tmp_path
     store.close()
 
 
+def test_responder_no_false_success_or_reply_to_another_station(tmp_path):
+    daemon, store, sent, traces = make_daemon(tmp_path)
+    ev = packet_event(
+        {
+            "from": 0x99,
+            "to": 2,
+            "id": 42,
+            "transportMechanism": "TRANSPORT_LORA",
+            "decoded": {"portnum": "TEXT_MESSAGE_APP", "text": "ping"},
+        }
+    )
+    daemon._handle_ping(ev)
+    assert not sent and not store.tester_reports(SCOPE)
+    daemon.session.call = MagicMock(side_effect=TimeoutError)
+    daemon._handle_ping(dict(ev, target=LOCAL))
+    assert daemon.session.call.call_count == 1
+    assert store.tester_reports(SCOPE)[0]["outcome"] == "submission unconfirmed"
+    assert not traces
+    store.close()
+
+
+def test_relay_lookup_requires_recent_matching_direct_evidence(tmp_path):
+    store = Store(tmp_path)
+    now = 900000
+    direct = dict(kind="packet", sender=RELAY, transport=1, hop_start=3, hop_limit=3)
+    sql = []
+    store.db.set_trace_callback(sql.append)
+    store.record(SCOPE, dict(direct, observed_at=now - 1))
+    assert not any("SELECT node, observed, evidence" in q for q in sql)
+    store.record(SCOPE, dict(direct, sender=RELAY_COLLIDE, observed_at=now - 8 * 86400))
+    store.record(SCOPE, dict(direct, sender=RELAY_COLLIDE, via_mqtt=True, observed_at=now - 2))
+    via = dict(direct, sender=REMOTE, relay_node=0x30, hop_limit=2)
+    store.record(SCOPE, dict(via, observed_at=now))
+    assert store.observation_history(SCOPE)[0]["evidence"]["relay_resolution"]["node"] == RELAY
+    store.record(SCOPE, dict(direct, sender=RELAY_COLLIDE, observed_at=now + 1))
+    store.record(SCOPE, dict(via, observed_at=now + 2))
+    res = store.observation_history(SCOPE)[0]["evidence"]["relay_resolution"]
+    assert res["status"] == "ambiguous"
+    store.close()
+
+
 def test_step2_relay_capture_and_resolution(tmp_path):
     # 1. packet_event & safe_event extract relayNode and nextHop (0 or missing -> None)
     pkt_zero = {

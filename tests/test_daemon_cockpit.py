@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import socket
 import sqlite3
 import time
@@ -60,6 +61,75 @@ def test_daemon_socket_shell_rpc_and_sanitized_event(tmp_path, monkeypatch):
         daemon.stop()
         client_store.close()
         store.close()
+
+
+def test_station_health_and_pong_across_daemon_socket(tmp_path, monkeypatch, capsys):
+    from meshdeck.cli import main
+
+    monkeypatch.setenv("MESHDECK_DISABLE_AI", "1")
+    store = Store(tmp_path / "station")
+    sock = tmp_path / "mesh.sock"
+    daemon = RadioDaemon(ConnectionSpec("demo"), store, sock)
+    daemon.start()
+    try:
+        args = ["--socket", str(sock), "--json", "health"]
+        assert main(args) == 0
+        initial = json.loads(capsys.readouterr().out)
+        assert initial["transport"] == "demo" and initial["responder_enabled"]
+        assert initial["observations"] == 0 and initial["last_test_outcome"] is None
+        ping = packet_event(
+            {
+                "from": 0x12340002,
+                "to": 0x12340001,
+                "channel": 1,
+                "id": 42,
+                "hopStart": 3,
+                "hopLimit": 3,
+                "transportMechanism": "TRANSPORT_LORA",
+                "rxSnr": 4.5,
+                "rxRssi": -80,
+                "decoded": {"portnum": "TEXT_MESSAGE_APP", "text": "ping"},
+            }
+        )
+        daemon.session._event(ping)
+        deadline = time.monotonic() + 5
+        while daemon._responder_queue.unfinished_tasks and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not daemon._responder_queue.unfinished_tasks
+        assert main(args) == 0
+        raw = capsys.readouterr().out
+        assert "!1234" not in raw and "ping" not in raw
+        status = json.loads(raw)
+        assert status["last_test_outcome"] == "replied" and status["observations"] >= 1
+        scope = daemon.session.scope
+        outbound = [m for m in store.history(scope) if m["direction"] == "out"]
+        assert len(outbound) == 1
+        msg = outbound[0]
+        assert msg["target"] == ping["sender"] and msg["channel"] == 1 and msg["reply_id"] == 42
+        assert msg["text"].startswith("PONG!") and "RF direct" in msg["text"]
+        assert "SNR +4.5dB" in msg["text"] and "RSSI -80dBm" in msg["text"]
+        assert store.diagnostic_history(scope)[0]["submission"]["channel"] == 1
+        daemon.session.snapshot["snapshot_at"] = time.time() - 120
+        assert main(args) == 1
+        assert json.loads(capsys.readouterr().out)["snapshot_age_seconds"] >= 120
+    finally:
+        daemon.stop()
+        store.close()
+
+
+def test_socket_eof_marks_client_disconnected(tmp_path):
+    from meshdeck.connection import SocketClient
+
+    path = tmp_path / "eof.sock"
+    events = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        server.listen()
+        client = SocketClient(ConnectionSpec("socket", str(path)), events.append)
+        conn, _ = server.accept()
+        conn.close()
+        client.reader.join(timeout=2)
+        assert client.closed and events == [{"kind": "connection", "state": "disconnected"}]
 
 
 def test_pin_badge_requires_node_and_full_key_match(tmp_path):

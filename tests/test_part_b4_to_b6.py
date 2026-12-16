@@ -19,7 +19,7 @@ RELAY = "!00000130"
 KEY = base64.b64encode(bytes(range(32))).decode()
 
 
-def test_b4_roundtrip_reply_dm_only_cooldown_and_airtime_guard(tmp_path):
+def test_b4_roundtrip_reply_dm_only_cooldown_and_airtime_guard(tmp_path, monkeypatch):
     store = Store(tmp_path)
     now = 10000.0
     store.record_tester_report(
@@ -45,7 +45,7 @@ def test_b4_roundtrip_reply_dm_only_cooldown_and_airtime_guard(tmp_path):
             "event_id": "req-fu-1",
             "sender": LOCAL,
             "target": TESTER,
-            "channel": 0,
+            "channel": 1,
             "hop_limit": 3,
             "timeout": 120.0,
             "time": now - 10,
@@ -95,10 +95,23 @@ def test_b4_roundtrip_reply_dm_only_cooldown_and_airtime_guard(tmp_path):
     }
     daemon.session.call.return_value = {"packet_id": 777}
 
+    cfg = tmp_path / "station.toml"
+    monkeypatch.setenv("MESHDECK_STATION_CONFIG", str(cfg))
+    for switch in ("responder_enabled", "responder_roundtrip_dm_enabled"):
+        cfg.write_text(f"[transmitters]\n{switch} = false\n")
+        cfg.chmod(0o600)
+        daemon._handle_traceroute_roundtrip_reply(tr_event)
+        daemon.session.call.assert_not_called()
+    cfg.write_text("")
+    for transport in (None, 5, "TRANSPORT_MQTT"):
+        daemon._handle_traceroute_roundtrip_reply(dict(tr_event, transport=transport))
+        daemon.session.call.assert_not_called()
+
     daemon._handle_traceroute_roundtrip_reply(tr_event)
     assert daemon.session.call.call_count == 1
     _, kwargs = daemon.session.call.call_args
     assert kwargs["to"] == TESTER and kwargs["to"] != "^all"
+    assert kwargs["channel"] == 1
     assert len(kwargs["text"].encode("utf-8")) < 200
     assert "out 2 hop(s)" in kwargs["text"] and "back 2 hop(s)" in kwargs["text"]
     assert "-6.0dB" in kwargs["text"] and "+3.0dB" in kwargs["text"]
@@ -109,9 +122,15 @@ def test_b4_roundtrip_reply_dm_only_cooldown_and_airtime_guard(tmp_path):
     # Second call within 6h is held by cooldown
     daemon._handle_traceroute_roundtrip_reply(tr_event)
     assert daemon.session.call.call_count == 1
-    assert store.tester_reports(SCOPE)[0]["roundtrip_outcome"] == "held: roundtrip_cooldown"
+    # A duplicate must not erase the durable six-hour cooldown on restart.
+    assert store.tester_reports(SCOPE)[0]["roundtrip_outcome"] == "roundtrip_replied"
+    daemon._roundtrip_reply_cooldowns.clear()
+    daemon._handle_traceroute_roundtrip_reply(tr_event)
+    assert daemon.session.call.call_count == 1
 
-    # Airtime busy holds
+    # Airtime busy holds on a fresh report without a prior reply.
+    with store.db:
+        store.db.execute("UPDATE tester_reports SET roundtrip_outcome=NULL")
     daemon._roundtrip_reply_cooldowns.clear()
     daemon.session.snapshot["nodes"][0]["metrics"]["channelUtilization"] = 40.0
     daemon._handle_traceroute_roundtrip_reply(tr_event)

@@ -89,16 +89,23 @@ class ObservationStore:
         values, measured = observation_values(event)
         evidence = safe_event(event)
         evidence.pop("data", None)
-        # Resolve relay_node byte strictly against 7-day 0-hop direct neighbors
-        recent_obs = [
-            {"node": r[0], "observed": r[1], "evidence": json.loads(r[2])}
-            for r in self.db.execute(
-                "SELECT node, observed, evidence FROM network_observations WHERE scope=? AND observed>=?",  # noqa: E501
-                (scope, observed - 7 * 86400),
-            ).fetchall()
-        ]
-        direct_set = direct_neighbors_7d(recent_obs, now=observed)
-        relay_res = resolve_relay(evidence.get("relay_node"), direct_set, direct_set)
+        # Only decode history that could match this packet's one-byte relay hint.
+        relay = evidence.get("relay_node")
+        direct_set = set()
+        if type(relay) is int and 0 < relay <= 255:
+            candidates = self.db.execute(
+                "SELECT node, observed, evidence FROM network_observations "
+                "WHERE scope=? AND observed BETWEEN ? AND ? AND lower(substr(node,-2))=?",
+                (scope, observed - 7 * 86400, observed, f"{relay:02x}"),
+            )
+            direct_set = direct_neighbors_7d(
+                [
+                    {"node": r[0], "observed": r[1], "evidence": json.loads(r[2])}
+                    for r in candidates
+                ],
+                now=observed,
+            )
+        relay_res = resolve_relay(relay, direct_set, direct_set)
         evidence["relay_resolution"] = relay_res
         ev_ident = event.get("event_id") or uuid.uuid4().hex
         self.db.execute(

@@ -32,6 +32,12 @@
 
 ## 3. Authenticated Inbound Responder & Bridge Paths
 
+The [terminal-only service](terminal-station.md) sets `MESHDECK_DISABLE_AI=1`
+to skip AI dispatch. The responder master switch also suppresses pending
+round-trip DMs. The follow-up summary uses the channel of the recorded trace.
+The tester report records `replied` only after SDK submission returns a packet ID.
+This does not establish delivery.
+
 | Transmitter | Code Location | Trigger | Rate Limit / Cooldown | Hop Limit | Off Switch |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PKI RF Shell Bridge Reply (`shell_send`) | `shell_bridge.py:ShellBridge._reply`, `daemon.py:RadioDaemon._send_shell_reply` | Inbound PKI-encrypted `!sh` DM from the pinned node matching pinned Curve25519 public key over direct/LoRa RF | `rate_seconds` (default `5s`), `packet_interval` (`>= 8s` between chunks), strict packet ID dedup ledger | Direct / radio DM default | Set `"enabled": false` in `~/.config/meshdeck/shell-bridge.json` |

@@ -37,6 +37,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="Machine-readable output")
     sub = p.add_subparsers(dest="command")
     sub.add_parser("ui", help="Open the interactive terminal client (default)")
+    sub.add_parser("health", help="Check the daemon, collection and responder without transmitting")
     daemon_p = sub.add_parser("daemon", help="Run 24/7 radio background service with IPC socket")
     daemon_p.add_argument(
         "--listen", dest="listen_socket", type=Path, help="Custom socket path to listen on"
@@ -1202,6 +1203,30 @@ def main(argv=None):
     args = parser().parse_args(argv)
     store = None
     try:
+        if args.command == "health":
+            from meshdeck.connection import SocketClient
+
+            if args.serial or args.host or args.ble or args.demo or args.profile:
+                raise MeshError("Health uses the daemon socket only. Use --socket PATH.")
+            spec = ConnectionSpec("socket", args.socket or "", timeout=args.timeout)
+            client = SocketClient(spec, lambda _event: None)
+            try:
+                client.ready()
+                health = client.call("health")
+            finally:
+                client.close()
+            emit(health, as_json=args.json)
+            age = health["snapshot_age_seconds"]
+            return (
+                0
+                if (
+                    health["connected"]
+                    and health["responder_worker"]
+                    and age is not None
+                    and age < 90
+                )
+                else 1
+            )
         store = Store(args.data_dir)
         return execute(args, store)
     except KeyboardInterrupt:

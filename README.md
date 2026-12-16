@@ -18,6 +18,10 @@ local sandbox previews, safe host snapshots, and starter words such as `!sh .vit
 
 ## Start
 
+For a standalone Linux USB station, see the [terminal installer and
+acceptance checks](docs/terminal-station.md). Run `mesh` to attach and
+`mesh health` to check collection and responder status without radio traffic.
+
 On **the station host**, use the existing 24/7 daemon socket:
 
 ```sh

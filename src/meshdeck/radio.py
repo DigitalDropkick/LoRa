@@ -926,6 +926,7 @@ class Radio:
                 self.emit(
                     {
                         "kind": "trace_request",
+                        "channel": channel,
                         "event_id": uuid.uuid4().hex,
                         "diagnostic_id": args.get("diagnostic_id", uuid.uuid4().hex),
                         "packet_id": packet.id,

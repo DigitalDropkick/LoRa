@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+umask 077
+export XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+app="$HOME/.local/opt/meshdeck/bin/python3"
+# Respect an explicit transport. Ordinary commands must never fall back to raw USB.
+for arg in "$@"; do
+    case "$arg" in
+        --socket|--socket=*|--demo|--serial|--serial=*|--ble|--ble=*|--host|--host=*|--profile|--profile=*)
+            exec "$app" -I -B -m meshdeck "$@" ;;
+    esac
+done
+exec "$app" -I -B -m meshdeck --socket "$XDG_STATE_HOME/meshdeck/meshdeck.sock" "$@"

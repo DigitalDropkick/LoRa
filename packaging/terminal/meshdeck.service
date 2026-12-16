@@ -1,0 +1,19 @@
+[Unit]
+Description=MeshDeck USB radio and local terminal socket
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+UMask=0077
+Environment=MESHDECK_DISABLE_AI=1
+Environment=TZ=America/New_York
+Environment=XDG_DATA_HOME=%h/.local/share
+Environment=XDG_STATE_HOME=%h/.local/state
+ExecStart=%h/.local/opt/meshdeck/bin/python3 -I -B -m meshdeck --serial %h/.config/meshdeck/radio daemon
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=20
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

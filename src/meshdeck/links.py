@@ -589,6 +589,15 @@ class LinkStore:
             )
         return ident
 
+    def mark_tester_replied(self, scope: str, ident: str) -> None:
+        """A reply was submitted to the SDK. Delivery receipts are separate."""
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE tester_reports SET outcome='replied' WHERE scope=? AND ident=? "
+                "AND outcome='submission unconfirmed'",
+                (scope, ident),
+            )
+
     def record_tester_roundtrip(
         self,
         scope: str,
@@ -610,7 +619,8 @@ class LinkStore:
             ).fetchone()
             if row:
                 self.db.execute(
-                    "UPDATE tester_reports SET roundtrip_outcome=? WHERE scope=? AND ident=?",
+                    "UPDATE tester_reports SET roundtrip_outcome=? WHERE scope=? AND ident=? "
+                    "AND roundtrip_outcome IS NOT 'roundtrip_replied'",
                     (str(outcome), scope, row["ident"]),
                 )
             else:

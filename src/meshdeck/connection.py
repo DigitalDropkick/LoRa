@@ -223,7 +223,7 @@ class SocketClient:
             while not self.closed:
                 chunk = self.sock.recv(4096)
                 if not chunk:
-                    break
+                    raise EOFError
                 buffer += chunk
                 while b"\n" in buffer:
                     line_bytes, buffer = buffer.split(b"\n", 1)
@@ -247,8 +247,9 @@ class SocketClient:
                                     future.set_exception(MeshError(message["error"]))
                                 else:
                                     future.set_result(message.get("result"))
-        except (OSError, ValueError):
+        except (EOFError, OSError, ValueError):
             if not self.closed:
+                self.close()
                 self.on_event({"kind": "connection", "state": "disconnected"})
         finally:
             with self.lock:
