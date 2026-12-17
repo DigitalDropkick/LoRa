@@ -15,6 +15,8 @@ Changing the table holds further dispatch and sends until a restart.
 The switch is checked again at submission. A model turn already running
 may finish editing the development copy.
 
+For optional local gateway administration, see [Station operator](station-operator.md). On an enrolled station, pause, resume and contact replacement also require the operator gateway control group. The UID-only behavior below applies to unextended stations.
+
 ## Agent worker
 
 Use a separate user service. Install a reviewed copy of `radio_agent.py`

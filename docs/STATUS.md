@@ -2,6 +2,7 @@
 
 | Feature Area | Implemented | Covered by Tests | Validated Live on Box (Date) |
 | :--- | :--- | :--- | :--- |
+| [Scoped station operator](station-operator.md) | Yes | Peer, policy, PKI, readback, release and rollback tests | Gateway, release switch and both limits verified 2026-12-17 |
 | Core CLI & Textual TUI (`send`, `listen`, `history`, `nodes`, `channels`, `config`, `profiles`, `map`) | Yes | Yes | 2026-11-06 |
 | Daemon + Socket IPC Fanout & Watchdog Reconnect (`daemon.py`, `connection.py`) | Yes | Yes | 2026-11-06 |
 | PKI-Authenticated RF Shell Bridge (`!sh`, `bwrap` sandbox, `.vitals`/`.mesh`/`.reach`/`.frontier`/`.relays`/`.next`/`.path`) | Yes | Yes | 2026-11-12 |

@@ -451,6 +451,14 @@ class Radio:
             from meshdeck.radio_contact import usb_contact
 
             return usb_contact(self, args)
+        if operation == "solar_hops":
+            from meshdeck.operator_radio import solar_hops
+
+            return solar_hops(self, **args)
+        if operation == "sync_local_clock":
+            from meshdeck.operator_radio import sync_local_clock
+
+            return sync_local_clock(self, **args)
         if operation in {"shell_send", "shell_identity"}:
             from meshdeck.shell_transport import call
 

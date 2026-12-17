@@ -1,0 +1,5 @@
+[Unit]
+Description=MeshDeck collector restart request
+
+[Path]
+PathExists=/run/mesh-ops/restart

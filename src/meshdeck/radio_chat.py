@@ -164,6 +164,10 @@ class RadioChat:
                     conn.settimeout(2)
                     check_peer(conn, self.cfg["agent_uid"])
                     req = read_frame(conn)
+                    if req.get("op") in {"pause", "resume", "add-contact"}:
+                        from meshdeck.operator_radio import check_operator
+
+                        check_operator(conn, self.cfg["agent_uid"])
                     try:
                         result = self.dispatch(req)
                     except ContactError as exc:

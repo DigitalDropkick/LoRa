@@ -1,0 +1,9 @@
+[Unit]
+Description=Restart only the existing MeshDeck collector
+
+[Service]
+Type=oneshot
+User=@OWNER@
+ExecStartPre=/usr/bin/unlink /run/mesh-ops/restart
+ExecStart=+/usr/bin/systemctl restart meshdeck.service
+TimeoutStartSec=45

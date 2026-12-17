@@ -1,0 +1,28 @@
+[Unit]
+Description=MeshDeck authenticated operator
+Requires=mesh-ops.socket mesh-ops-restart.path
+After=mesh-ops.socket mesh-ops-restart.path
+
+[Service]
+User=@OWNER@
+Group=@OWNER@
+ExecStart=/usr/bin/python3 -I -B /usr/local/bin/mesh-ops --serve
+RuntimeDirectory=mesh-ops
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@HOME@/.local/share/meshdeck-operator @HOME@/.local/opt/meshdeck/lib/python3.12/site-packages
+InaccessiblePaths=-@HOME@/.ssh
+PrivateDevices=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+Restart=on-failure
+RestartSec=2
