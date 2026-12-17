@@ -1156,6 +1156,8 @@ class RadioDaemon:
                             result = "pong"
                         elif op == "health":
                             result = self._health()
+                        elif op == "usb_contact":
+                            raise MeshError("Use the dedicated contact manager.")
                         elif op == "snapshot":
                             with contextlib.suppress(
                                 MeshError, OSError, ValueError, RuntimeError, KeyError

@@ -240,6 +240,13 @@ class Radio:
             raise MeshError("Radio did not finish its configuration handshake.")
         self.connected = True
         if spec.kind == "serial":
+            from meshdeck.radio_status import public_identity
+
+            # Keep the USB handshake distinct from later, mutable NodeInfo updates.
+            self.loaded_keys = {
+                num: public_identity(item.get("user") or {})["public_key_fingerprint"]
+                for num, item in list((self.iface.nodesByNum or {}).items())
+            }
             self._start_mqtt_proxy()
 
     def _start_mqtt_proxy(self):
@@ -440,6 +447,10 @@ class Radio:
     def call(self, operation: str, args: dict):
         if not self.connected:
             raise MeshError("The radio disconnected. Reconnect before issuing another command.")
+        if operation == "usb_contact":
+            from meshdeck.radio_contact import usb_contact
+
+            return usb_contact(self, args)
         if operation in {"shell_send", "shell_identity"}:
             from meshdeck.shell_transport import call
 

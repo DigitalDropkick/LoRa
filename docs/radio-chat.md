@@ -61,3 +61,49 @@ restarts without guaranteeing cryptographic freshness. Check
 `mesh --json health` for poll age, holds and submissions. A recent poll
 shows the worker can reach the station. Only a reply observed at the
 handheld verifies the complete radio path.
+
+## Replacing a handheld contact
+
+The station owner can opt in with `contact_admin = true` under
+`[radio_chat]` and restart the daemon. This delegates replacement of
+the configured peer's public key to **all processes of the agent UID**.
+Keep that account private. Never let the RF model invoke the helper.
+No sudo, serial access, service control or arbitrary administrative
+commands are granted. Collection and ordinary ping handling continue.
+
+On first enable, chat starts paused. The initial SHA-256 in station.toml
+binds the policy to the private state in `radio-contact.json` alongside
+history.sqlite3. The file stores the effective fingerprint and pause
+state. A missing file starts paused. A corrupt file or changed policy
+prevents activation. Never restore old state to recover a new key.
+
+Use these operations in the trusted operator session. The example assumes
+the worker wrapper is installed as mesh-radio. Use only a fresh public
+contact exported directly by the owner from the paired handheld. No
+channel invite, private key or data from radio chat is needed. The
+operator's `--verified` assertion is the trust decision. NodeDB and
+the node's name alone cannot verify ownership.
+
+```sh
+mesh-radio contact
+mesh-radio check-contact < owner-contact.txt
+mesh-radio pause
+mesh-radio add-contact --verified < owner-contact.txt
+mesh-radio resume
+mesh-radio contact
+```
+
+Stop at any error. Preview checks the node and the public-key digest
+without changes. Pause waits for the operator to finish any pending turn,
+discards queued chat and resets conversation context. A matching contact
+requires only a local pin change. Otherwise MeshDeck adds the contact on
+the base and briefly reconnects its own USB session for a fresh NodeDB
+read. The new pin is committed only after a match. No record is deleted.
+An uncertain write leaves chat paused. Inspect contact status before
+any further action. Resume requires both the fingerprint loaded at
+USB connection and the current SDK record to match the effective pin.
+
+To revoke contact administration, pause first. Disable chat and reconcile
+the station.toml fingerprint with the latest owner-verified contact
+before restarting with contact administration disabled. A software
+rollback does not revert a contact already written to the hardware.

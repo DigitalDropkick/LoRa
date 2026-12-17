@@ -51,15 +51,19 @@ def write_frame(sock, obj):
     sock.sendall(json.dumps(obj, ensure_ascii=False, allow_nan=False).encode() + b"\n")
 
 
+class StationHold(ValueError):
+    """Operator-safe response from the verified daemon peer."""
+
+
 def request(uid, op, **kwargs):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(25)
+        sock.settimeout(55 if op == "add-contact" else 25)
         sock.connect(address(uid))
         check_peer(sock, uid)
         write_frame(sock, {"op": op, **kwargs})
         reply = read_frame(sock)
         if reply.get("error"):
-            raise ValueError("Request held by station")
+            raise StationHold(reply["error"])
         return reply
 
 
@@ -131,14 +135,16 @@ class Conversation:
         self.turns = deque(maxlen=5)
         self.remaining = ""
         self.last = 0.0
+        self.epoch = None
 
     def respond(self, job):
         message = job["message"]
         now = time.monotonic()
         cmd = message.strip().lower()
-        if now - self.last > 1800 or cmd == "!new":
+        if now - self.last > 1800 or cmd == "!new" or job.get("epoch") != self.epoch:
             self.turns.clear()
             self.remaining = ""
+            self.epoch = job.get("epoch")
         self.last = now
         if cmd == "!new":
             return "Fresh radio conversation started."
@@ -175,8 +181,29 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--station-uid", type=int, required=True)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
-    parser.add_argument("operation", choices=["serve", "status", "trace", "send", "check"])
+    parser.add_argument(
+        "--verified",
+        action="store_true",
+        help="Confirm this public contact came directly from the owner outside radio chat",
+    )
+    parser.add_argument(
+        "operation",
+        choices=[
+            "serve",
+            "status",
+            "trace",
+            "send",
+            "check",
+            "contact",
+            "pause",
+            "check-contact",
+            "add-contact",
+            "resume",
+        ],
+    )
     args = parser.parse_args()
+    if args.verified != (args.operation == "add-contact"):
+        parser.error("Only add-contact requires --verified")
     if args.operation == "serve":
         serve(args.station_uid, args.workspace)
         return
@@ -194,7 +221,14 @@ def main():
             print("Station and model check passed. No transmission.")
         else:
             params = {"text": sys.stdin.read(181).strip()} if args.operation == "send" else {}
+            if args.operation in {"check-contact", "add-contact"}:
+                url = sys.stdin.readline(1025)
+                if len(url) > 1024:
+                    parser.error("Contact link too long")
+                params = {"url": url.strip(), "verified": args.verified}
             print(json.dumps(request(args.station_uid, args.operation, **params)))
+    except StationHold as exc:
+        sys.exit(f"Station held request. {exc}")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(f"Request failed or held ({type(exc).__name__}). Check before retrying.")
 

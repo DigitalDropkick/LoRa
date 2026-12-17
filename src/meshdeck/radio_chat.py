@@ -17,6 +17,7 @@ from contextlib import closing
 from meshdeck.diagnostics import finite
 from meshdeck.model import MeshError
 from meshdeck.radio_agent import LIMIT, address, check_peer, read_frame, write_frame
+from meshdeck.radio_contact import OPS, ContactError, ContactState
 from meshdeck.shell_transport import reserved
 from meshdeck.station_config import load_station_config
 from meshdeck.sweeps import CHANNEL_HOLD, TX_HOLD
@@ -65,6 +66,7 @@ class RadioChat:
     def __init__(self, daemon, cfg):
         self.daemon = daemon
         self.cfg = cfg
+        self.contact = ContactState(daemon.store.root, cfg)
         self.inbox = queue.Queue(maxsize=4)
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.serve, name="radio-chat", daemon=True)
@@ -94,6 +96,8 @@ class RadioChat:
         return {
             "enabled": True,
             "listening": self.worker.is_alive(),
+            "contact_admin": self.contact.enabled,
+            "paused": self.contact.paused,
             "poll_age_seconds": age,
             "busy": bool(self.pending),
             "queued": self.inbox.qsize(),
@@ -104,6 +108,9 @@ class RadioChat:
         }
 
     def offer(self, event, local):
+        epoch = self.contact.epoch
+        if self.contact.paused:
+            return
         if event.get("sender") != self.cfg["peer"] or event.get("target") != self.cfg["local"]:
             return
         proof = event.get("chat_proof")
@@ -114,7 +121,7 @@ class RadioChat:
             local != self.cfg["local"]
             or not isinstance(proof, str)
             or not proof.isascii()
-            or not hmac.compare_digest(proof, self.cfg["sha256"])
+            or not hmac.compare_digest(proof, self.contact.pin)
             or type(stamp) is not int
             or not -5 <= time.time() - stamp <= 120
             or type(pid) is not int
@@ -129,10 +136,18 @@ class RadioChat:
             self.outcome = "unverified or stale"
             return
         try:
-            self.inbox.put_nowait((pid, stamp, text.strip()))
+            self.inbox.put_nowait((pid, stamp, text.strip(), epoch))
         except queue.Full:
             self.rejected += 1
             self.outcome = "busy"
+
+    def discard_waiting(self):
+        while True:
+            try:
+                self.inbox.get_nowait()
+            except queue.Empty:
+                return
+            self.inbox.task_done()
 
     def serve(self):
         while not self.stop.is_set():
@@ -151,6 +166,8 @@ class RadioChat:
                     req = read_frame(conn)
                     try:
                         result = self.dispatch(req)
+                    except ContactError as exc:
+                        result = {"error": str(exc)}
                     except (
                         MeshError,
                         OSError,
@@ -169,15 +186,18 @@ class RadioChat:
                 except (OSError, ValueError, RecursionError) as exc:
                     log.warning("Chat peer rejected (%s)", type(exc).__name__)
 
+    def check_policy(self):
+        if self.stop.is_set() or config() != self.cfg:
+            raise ValueError("Station policy changed")
+
     def station(self, tx=False):
+        self.check_policy()
         s = self.daemon.session
         snap = s.snapshot or {}
         if (
-            self.stop.is_set()
-            or not s.connected
+            not s.connected
             or snap.get("local_id") != self.cfg["local"]
             or time.time() - snap.get("snapshot_at", 0) > 90
-            or config() != self.cfg
         ):
             raise ValueError("Station unavailable or policy changed")
         if tx:
@@ -273,7 +293,7 @@ class RadioChat:
         if (
             identity.get("node") != self.cfg["peer"]
             or identity.get("reply_policy_safe") is not True
-            or not hmac.compare_digest(identity["sha256"], self.cfg["sha256"])
+            or not hmac.compare_digest(identity["sha256"], self.contact.pin)
         ):
             raise ValueError("Peer pin unavailable")
         self.reserve("dm", 5)
@@ -311,8 +331,15 @@ class RadioChat:
         if self.pending and now > self.pending[2]:
             self.pending = None
             self.outcome = "expired"
+        if op in OPS:
+            return self.contact.command(self, req)
         if op == "status":
-            return self.context()
+            return {**self.context(), "chat_paused": self.contact.paused}
+        if self.contact.paused:
+            if op == "pull":
+                self.last_poll = time.monotonic()
+                return {}
+            raise ContactError("Radio chat is paused.")
         if op == "send":
             return self.send(req["text"], 0)
         if op == "trace":
@@ -328,12 +355,12 @@ class RadioChat:
         self.last_poll = time.monotonic()
         if self.pending or self.inbox.empty():
             return {}
-        pid, stamp, text = self.inbox.get_nowait()
+        pid, stamp, text, epoch = self.inbox.get_nowait()
         self.inbox.task_done()
-        if now - stamp > 120:
+        if now - stamp > 120 or self.contact.epoch != epoch:
             raise ValueError("Expired message")
         self.station()
-        self.reserve(f"rx:{self.cfg['sha256']}:{pid}", 0)
+        self.reserve(f"rx:{self.contact.pin}:{pid}", 0)
         self.accepted += 1
         if text.lower() == "!solar scan":
             self.trace()
@@ -343,4 +370,4 @@ class RadioChat:
         ticket = secrets.token_hex(16)
         self.pending = (ticket, pid, now + 195)
         self.outcome = "processing"
-        return {"ticket": ticket, "message": text, "station": station}
+        return {"ticket": ticket, "message": text, "station": station, "epoch": epoch}
