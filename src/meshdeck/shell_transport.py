@@ -75,6 +75,36 @@ def receive(packet, spec, iface):
     return event
 
 
+def chat_proof(raw, event, spec, iface):
+    """Bind the exact text and both endpoints to the original serial packet."""
+    if (
+        not isinstance(raw, mesh_pb2.MeshPacket)
+        or not raw.pki_encrypted
+        or raw.via_mqtt
+        or raw.transport_mechanism != 1
+        or raw.decoded.portnum != portnums_pb2.TEXT_MESSAGE_APP
+        or not raw.id
+        or not raw.rx_time
+        or len(raw.public_key) != 32
+        or not any(raw.public_key)
+        or spec.kind != "serial"
+        or getattr(getattr(iface, "metadata", None), "firmware_version", "") != AUDITED_FIRMWARE
+        or not reply_policy_safe(iface)
+        or event.get("sender") != f"!{getattr(raw, 'from'):08x}"
+        or event.get("target") != f"!{raw.to:08x}"
+        or event.get("packet_id") != raw.id
+        or event.get("time") != raw.rx_time
+        or reserved(event)
+    ):
+        return None
+    try:
+        if raw.decoded.payload.decode("utf-8", errors="strict") != event.get("text"):
+            return None
+    except UnicodeDecodeError:
+        return None
+    return hashlib.sha256(raw.public_key).hexdigest()
+
+
 def call(radio, operation, args):
     if operation not in {"shell_identity", "shell_send"}:
         raise MeshError("Unknown shell operation.")

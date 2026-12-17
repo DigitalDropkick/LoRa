@@ -127,6 +127,7 @@ class RadioDaemon:
             snapshot_provider=self._shell_snapshot,
             survey_handler=self._handle_shell_survey,
         )
+        self.radio_chat = None
 
     def _hub_id(self) -> str | None:
         from meshdeck.station_config import hub_node_id
@@ -195,6 +196,8 @@ class RadioDaemon:
                 )
             ):
                 self._queue_response("ping", event)
+            elif getattr(self, "radio_chat", None) is not None:
+                self.radio_chat.offer(event, local_id)
             elif os.environ.get("MESHDECK_DISABLE_AI") != "1" and (
                 target in {local_id, self._hub_id()}
                 or "rook" in clean.split()
@@ -245,6 +248,7 @@ class RadioDaemon:
             ):
                 with contextlib.suppress(queue.Full):
                     self._swh_queue.put_nowait(event)
+        event.pop("chat_proof", None)
         self._maybe_opportunistic_probe(event)
         self._broadcast(event)
 
@@ -1060,6 +1064,10 @@ class RadioDaemon:
 
         self.session.start()
         self.sweeps.start_thread()
+        if self.spec.kind == "serial":
+            from meshdeck.radio_chat import start_chat
+
+            self.radio_chat = start_chat(self)
 
         accept_thread = threading.Thread(
             target=self._accept_loop, daemon=True, name="daemon-accept"
@@ -1178,6 +1186,8 @@ class RadioDaemon:
     def stop(self):
         self.running.clear()
         self.shell_stop.set()
+        if self.radio_chat is not None:
+            self.radio_chat.close()
         self.sweeps.close()
         self.shell_bridge.close()
         self.fanout.close()
@@ -1370,6 +1380,7 @@ class RadioDaemon:
             "last_test_seconds_ago": age(report[0]) if report else None,
             "last_test_outcome": report[1] if report else None,
             "last_roundtrip_outcome": report[2] if report else None,
+            "radio_chat": self.radio_chat.health() if self.radio_chat else {"enabled": False},
             **responder_config(),
         }
 

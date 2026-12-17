@@ -345,6 +345,12 @@ class Radio:
             event = receive(packet, self.spec, self.iface)
             if event is None:
                 event = packet_event(packet)
+                if event.get("kind") == "message":
+                    from meshdeck.shell_transport import chat_proof
+
+                    proof = chat_proof(packet.get("raw"), event, self.spec, self.iface)
+                    if proof:
+                        event["chat_proof"] = proof
             self.emit(event)
         except (MeshError, ValueError, TypeError, KeyError):
             self.emit({"kind": "notice", "message": "Ignored a malformed radio packet."})

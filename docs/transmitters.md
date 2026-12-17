@@ -33,7 +33,8 @@
 ## 3. Authenticated Inbound Responder & Bridge Paths
 
 The [terminal-only service](terminal-station.md) sets `MESHDECK_DISABLE_AI=1`
-to skip AI dispatch. The responder master switch also suppresses pending
+to skip legacy AI dispatch. The separately opted-in [radio chat](radio-chat.md)
+uses its own peer and key checks. The responder master switch also suppresses pending
 round-trip DMs. The follow-up summary uses the channel of the recorded trace.
 The tester report records `replied` only after SDK submission returns a packet ID.
 This does not establish delivery.
@@ -41,6 +42,8 @@ This does not establish delivery.
 | Transmitter | Code Location | Trigger | Rate Limit / Cooldown | Hop Limit | Off Switch |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PKI RF Shell Bridge Reply (`shell_send`) | `shell_bridge.py:ShellBridge._reply`, `daemon.py:RadioDaemon._send_shell_reply` | Inbound PKI-encrypted `!sh` DM from the pinned node matching pinned Curve25519 public key over direct/LoRa RF | `rate_seconds` (default `5s`), `packet_interval` (`>= 8s` between chunks), strict packet ID dedup ledger | Direct / radio DM default | Set `"enabled": false` in `~/.config/meshdeck/shell-bridge.json` |
+| Private chat DM (`shell_send`) | `radio_chat.py:RadioChat.send` | Verified enrolled peer DM or explicit operator send from the configured agent UID, destination fixed to that peer | 5 seconds between attempts, one reply per request, 180 bytes, sweep and airtime holds | PKI DM default | Set `[radio_chat] enabled = false` in station.toml |
+| Solar trace | `radio_chat.py:RadioChat.trace` | Exact verified `!solar scan` or agent operator `trace`, fixed Solar target only | 60 seconds, shared trace reservation, sweep and airtime holds | 3 | Set `[radio_chat] enabled = false` in station.toml |
 | Ping / Radio-Check Auto-Responder | `daemon.py:RadioDaemon._handle_ping` | Inbound message matching `ping` or radio-check test phrases (`test`, `radio check`, `copy?`, etc.), with loop guard ignoring `PONG`/`Copy ` and own packet replies | `60s` per-sender cooldown (`RESPONDER_SENDER_COOLDOWN`), `10s` public channel floor (`RESPONDER_PUBLIC_FLOOR`), airtime hold (`channelUtilization >= 25%` or `airUtilTx >= 5%`) | Radio channel/DM default | Set `responder_enabled = false` in `station.toml` |
 | Tester Follow-Up Traceroute (`Step 1`) | `daemon.py:RadioDaemon._handle_ping` | Triggered after an RF-received ping/test reply when no traceroute to that sender occurred in the last 6 hours | `6h` (`21600s`) per-sender cooldown (`FOLLOWUP_COOLDOWN`), `reserve_trace` (`30s` station cooldown), airtime hold (`channelUtilization >= 25%` or `airUtilTx >= 5%`) | `3` | Set `responder_followup_enabled = false` in `station.toml` |
 | Tester Round-Trip Summary DM (`B4`) | `daemon.py:RadioDaemon._handle_traceroute_roundtrip_reply` | When a `Tester follow-up` traceroute settles as `responded` over non-MQTT LoRa RF | `6h` (`21600s`) per-sender cooldown (`FOLLOWUP_COOLDOWN`) in memory & `tester_reports`, airtime hold (`channelUtilization >= 25%` or `airUtilTx >= 5%`), DM-only (`to=sender`, never `^all`), `< 200` bytes | Radio DM default | Set `responder_roundtrip_dm_enabled = false` in `station.toml` |
