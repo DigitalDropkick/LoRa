@@ -95,7 +95,12 @@ def route_text(route, names):
 
 
 class DiagnosticsPane(VerticalScroll):
-    BINDINGS = [("f10", "maximize", "Expand panel"), ("escape", "restore", "Restore panels")]
+    BINDINGS = [
+        ("n", "next_panel", "Next panel"),
+        ("x", "maximize", "Expand panel"),
+        ("f10", "maximize", "Expand panel"),
+        ("escape", "restore", "Restore panels"),
+    ]
     DEFAULT_CSS = """
     DiagnosticsPane { height: 1fr; }
     DiagnosticsPane .diag-line { height: 1; margin-bottom: 1; }
@@ -115,6 +120,7 @@ class DiagnosticsPane(VerticalScroll):
     #diag-controls { height: auto; padding: 0; }
     #diag-panels { height: 1fr; min-height: 24; }
     DiagnosticsPane .diag-panel { height: 1fr; min-height: 8; border: round #244a54; }
+    DiagnosticsPane .diag-panel:focus-within { border: round #70e3cf; }
     DiagnosticsPane .panel-title { height: 1; }
     DiagnosticsPane .panel-title Label { width: 1fr; padding: 0 1; }
     DiagnosticsPane .panel-title Button { width: 10; min-width: 8; }
@@ -248,6 +254,21 @@ class DiagnosticsPane(VerticalScroll):
     def on_resize(self, event):
         self.set_class(event.size.height < 32, "compact")
 
+    PANEL_TARGETS = {"node": "diag-nodes", "test": "diag-history", "route": "diag-route-scroll"}
+
+    def focus_panel(self, kind=None):
+        self.query_one("#" + self.PANEL_TARGETS[kind or self.maximized or "node"]).focus()
+
+    def action_next_panel(self):
+        targets = list(self.PANEL_TARGETS.values())
+        current = getattr(self.app.focused, "id", None)
+        index = targets.index(current) + 1 if current in targets else 0
+        kind = list(self.PANEL_TARGETS)[index % len(targets)]
+        if self.maximized and self.maximized != kind:
+            self.expand_panel(kind)
+        else:
+            self.focus_panel(kind)
+
     def action_maximize(self):
         focused = self.app.focused
         kind = (
@@ -270,8 +291,7 @@ class DiagnosticsPane(VerticalScroll):
             self.query_one(f"#diag-expand-{name}", Button).label = (
                 "Restore" if name == kind else "Expand"
             )
-        target = {"node": "nodes", "test": "history", "route": "route-scroll"}[kind]
-        self.query_one(f"#diag-{target}").focus()
+        self.focus_panel(kind)
 
     def action_restore(self):
         self.maximized = None
@@ -345,8 +365,8 @@ class DiagnosticsPane(VerticalScroll):
         self.query_one("#diag-history", DataTable).add_columns(
             "Requested UTC",
             "Destination",
-            "Session",
             "State",
+            "Session",
             "Fwd/Back links",
             "Response s",
             "Transport",
@@ -856,8 +876,8 @@ class DiagnosticsPane(VerticalScroll):
             table.add_row(
                 stamp(r["requested"]),
                 Text(display(names.get(r["destination"], r["destination"]))),
-                Text(display(r["label"]) or "Unlabeled"),
                 state_text(r["state"]),
+                Text(display(r["label"]) or "Unlabeled"),
                 hops,
                 number(r["elapsed"]),
                 r["transport"],

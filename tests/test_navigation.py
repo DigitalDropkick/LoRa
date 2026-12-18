@@ -40,3 +40,25 @@ async def test_keyboard_menus_and_scroll(tmp_path):
         assert live.return_value
     finally:
         store.close()
+
+
+async def test_termius_network_panels(tmp_path):
+    store = Store(tmp_path)
+    try:
+        app = MeshDeckApp(store)
+        async with app.run_test(size=(112, 42)) as pilot:
+            await pilot.press("8")
+            await pilot.pause()
+            assert app.view("#five-nav").size.height == 2
+            assert app.focused.id == "diag-nodes"
+            await pilot.press("n", "x")
+            assert app.focused.id == "diag-history"
+            assert app.view("#diagnostics").maximized == "test"
+            assert app.focused.ordered_columns[2].label.plain == "State"
+            await pilot.press("n")
+            assert app.focused.id == "diag-route-scroll"
+            await pilot.press("x", "n")
+            assert app.view("#diagnostics").maximized is None
+            assert app.focused.id == "diag-nodes"
+    finally:
+        store.close()

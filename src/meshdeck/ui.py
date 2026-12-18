@@ -147,7 +147,7 @@ PAGES = [
     ("settings", "Settings", "Setup", "/ Filter   Enter Select   Tab Edit value"),
     ("device", "Device", "Device", "Tab Move between names and radio controls"),
     ("shell", "Shell", "Shell", "Enter Test selected script locally"),
-    ("network", "Network", "Net", "F10 Expand   Esc Restore   Enter Inspect"),
+    ("network", "Network", "Net", "n Panel   Arrows Scroll   x Expand/Restore   Enter Inspect"),
     ("activity", "Activity", "Log", "↑↓ Scroll   End Latest event"),
 ]
 PANES = {
@@ -323,10 +323,12 @@ class MeshDeckApp(App):
             if pane_id in ("nodes-tab", "settings-tab", "channels-tab"):
                 self.view("#" + pane_id.removesuffix("-tab") + "-table").focus()
 
+        if pane_id == "diagnostics-tab":
+            self.view("#diagnostics", DiagnosticsPane).focus_panel()
+            return
         focus = {
             "messages-tab": "#messages-log",
             "home-tab": "#home-scroll",
-            "diagnostics-tab": "#diagnostics",
             "activity-tab": "#activity-log",
             "device-tab": "#device-content",
             "shell-tab": "#shell-content",
@@ -345,7 +347,7 @@ class MeshDeckApp(App):
             self.root_screen.set_class(70 <= w < 120, "regular")
             self.root_screen.set_class(w >= 120, "wide")
             self.root_screen.set_class(h < 30, "short")
-            self.root_screen.set_class(w < 110, "narrow")
+            self.root_screen.set_class(w < 120, "narrow")
             self.root_screen.set_class(w < 45, "tiny")
             self.update_navigation()
             self.view("#queue-send", Button).label = "Queue" if w < 70 else "Queue until heard"
@@ -418,6 +420,8 @@ class MeshDeckApp(App):
             [
                 ("Live history", "live"),
                 ("Connection selector", "connection"),
+                ("Network known nodes", "known"),
+                ("Network route tests", "tests"),
                 ("Network route detail", "routes"),
                 ("Command palette", "commands"),
                 ("Help", "help"),
@@ -437,11 +441,12 @@ class MeshDeckApp(App):
             self.action_command_palette()
         elif key == "help":
             self.action_open_help()
-        elif key == "routes":
+        elif key in ("known", "tests", "routes"):
             self.activate_tab("diagnostics-tab")
             pane = self.view("#diagnostics", DiagnosticsPane)
-            if pane.maximized != "route":
-                pane.expand_panel("route")
+            kind = {"known": "node", "tests": "test", "routes": "route"}[key]
+            if pane.maximized != kind:
+                pane.expand_panel(kind)
 
     def action_tab_activity(self):
         self.activate_tab("activity-tab")
