@@ -73,6 +73,23 @@ def create_app(
     if getattr(data, "history", None) is not None:
         desk = Desk(data.history, workspace)
         app.include_router(desk.router)
+
+        @app.get("/api/station/field")
+        def field_report(hours: int = Query(0, ge=0, le=87600), precise: bool = False):
+            import sqlite3
+
+            from meshdeck.field import read
+            from meshdeck.workspace import station_names
+
+            if not desk.slot.acquire(timeout=5):
+                raise HTTPException(429, "Station is reading history. Retry shortly.")
+            try:
+                return read(desk.path, station_names(), history.folder, hours, precise)
+            except (sqlite3.Error, OSError, ValueError):
+                raise HTTPException(503, "Field history unavailable") from None
+            finally:
+                desk.slot.release()
+
     if google_key:
         from meshdeck.google_tiles import google_routes
 

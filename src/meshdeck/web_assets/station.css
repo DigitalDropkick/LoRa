@@ -34,3 +34,9 @@
 #station-panel .st-bad{color:#ffbf86}
 @media(max-width:700px){#station-panel{width:100%;max-width:100%;margin:auto 0 0;max-height:94dvh;border-radius:18px 18px 0 0}#st-body{padding:12px}#st-tabs{flex-wrap:nowrap;overflow:auto}#st-tabs button{flex:none}#desk-open{font-size:12px;padding:7px}.st-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#station-panel input,#station-panel textarea{font-size:16px}.online-map #st-player{top:126px}}
 .st-history .leaflet-overlay-pane,.st-history .leaflet-marker-pane,.st-history .leaflet-shadow-pane{visibility:hidden}
+.fc-key{display:flex;flex-wrap:wrap;gap:3px 12px;line-height:1.4}
+.field-popup{max-height:230px;overflow:auto;font:12px/1.4 system-ui}
+.field-match summary{overflow-wrap:anywhere}
+#fc-info{width:100%;line-height:1.4}
+#st-player button{min-height:30px}
+@media(max-width:700px){#st-player:has(#fc-info){top:auto;bottom:20px;max-height:36%;overflow:auto}}

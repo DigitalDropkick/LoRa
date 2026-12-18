@@ -297,11 +297,95 @@ class NodeProfile(ModalScreen):
             self.busy = False
 
 
+class FieldScreen(ModalScreen):
+    """Three-receiver evidence without any connection to a radio."""
+
+    BINDINGS = [("escape", "dismiss", "Return"), ("r", "reload", "Refresh")]
+    CSS = """FieldScreen { background: #09151f; padding: 1; }
+    FieldScreen RichLog { height: 1fr; }
+    FieldScreen Static { color: #74e4c1; height: auto; }"""
+
+    def __init__(self, path, stations):
+        super().__init__()
+        self.path, self.stations = path, stations
+        self.busy = False
+
+    def compose(self):
+        yield Static("FIELD   /   All retained   ·   R Refresh   ·   Esc Back")
+        yield RichLog(wrap=True, markup=False, highlight=False)
+
+    def on_mount(self):
+        self.query_one(RichLog).focus()
+        self.action_reload()
+
+    def action_reload(self):
+        if not self.busy:
+            self.busy = True
+            self.run_worker(self.load())
+
+    async def load(self):
+        from meshdeck.field import read
+
+        log = self.query_one(RichLog)
+        log.clear()
+        log.write("Reading station and Pocket history…")
+        try:
+            d = await asyncio.to_thread(read, self.path, self.stations)
+            log.clear()
+            s = d["sync"]
+            stamp = s.get("last_success_ms")
+            log.write(
+                Text(f"Pocket   {s.get('outcome') or 'No sync'}  ·  {s.get('cursor') or 0:,} rows")
+            )
+            if stamp:
+                log.write(
+                    Text(
+                        "Last verified  "
+                        + time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(stamp / 1000))
+                    )
+                )
+            log.write(
+                Text(
+                    f"{d['matched']} candidates · {d['mobile']} mobile · {d['three']} all three",
+                    style="bold cyan",
+                )
+            )
+            log.write("Same sender and packet ID within 60 s. Times are observed, not relay order.")
+            log.write(Text("Coverage   " + str(dict(d["counts"]))))
+            log.write(
+                "Down = Pocket heard a base. Up = base heard mobile near a GPS fix."
+                " Heard = other sender. Sample = GPS only."
+            )
+            if d["limited"]:
+                log.write("Sample limits reached. Use a narrower web interval.")
+            for m in d["matches"]:
+                log.write(
+                    Text(
+                        time.strftime("%m-%d %H:%M:%S", time.localtime(m["at"]))
+                        + f"  {m['node']}   #{m['packet']}   {m['span']}s",
+                        style="bold cyan",
+                    )
+                )
+                for r in m["readings"]:
+                    log.write(
+                        Text(
+                            f"  {r['receiver']:<7}  {r['path']}  "
+                        f"SNR {r['snr']}  RSSI {r['rssi']}  hops {r['hops']}"
+                        )
+                    )
+            log.scroll_home(animate=False)
+        except (sqlite3.Error, OSError, ValueError):
+            log.write("Field history unavailable. R retries.")
+        finally:
+            self.busy = False
+
+
 class LiveScreen(ModalScreen):
     """Closing the reader never closes either collector."""
 
     BINDINGS = [
         ("n", "profile", "Node profile"),
+        ("f", "field", "Field"),
         ("1", "choose('observations')", "Packets"),
         ("2", "choose('coverage')", "RF nodes"),
         ("3", "choose('traces')", "Traces"),
@@ -379,7 +463,7 @@ class LiveScreen(ModalScreen):
             yield Button("[ Newer", id="live-newer", disabled=True)
             yield Button("Live", id="live-now")
             yield Button("Older ]", id="live-older", disabled=True)
-        yield Static("N Profile   Space Freeze   C Controls   Q Quit", id="live-help")
+        yield Static("F Field   N Profile   Space Freeze   C Controls   Q Quit", id="live-help")
 
     def on_mount(self):
         for name in RADIOS:
@@ -502,6 +586,9 @@ class LiveScreen(ModalScreen):
         self.page = 0
         self.reset_view()
         self.query_one(DataTable).focus()
+
+    def action_field(self):
+        self.app.push_screen(FieldScreen(self.path, self.stations))
 
     def action_profile(self):
         i = self.query_one(DataTable).cursor_row

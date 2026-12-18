@@ -251,3 +251,34 @@ contain 100 records per category. Comparison and playback sample the latest
 25,000 observations. Matched receptions use sender, packet number, kind,
 channel and time proximity. Matches are indicative, not proof of propagation.
 See [station deployment](docs/station.md) for optional workers and rollback.
+
+### Field coverage and Pocket relay
+
+Open **Station → Field** or press **F** in the live terminal. The report opens
+on all retained history. Tap a candidate to see the individual receptions and
+select **Locate reception** for the mobile GPS fix. Select **Coverage map**
+to filter by radio link, sender or path. The precise location switch controls
+rounding. Survey positions describe the mobile receiver, never a remote sender.
+The map refreshes every minute while visible. The Field report has a refresh
+button. Older cells fade with a 30-day half-life and larger markers indicate
+more observations. A timeout records a test outcome, not a permanent dead zone.
+
+The optional relay in tools/field uses a separately pinned DD Pocket reader
+(history_pull, history_store, home_signals, pocket_sync and pocket_records)
+in its private writer directory. Configure settings.json outside the repository
+with an existing strictly host-checked phone SSH argument list under ssh, the
+expected device and user, and station SSH destination. Seed history/ from a
+verified same-installation journal with a contiguous cursor. Install receive.py
+and the two pocket_* reader dependencies beside the station's private launcher
+under ~/.local/share/meshdeck-field, with an incoming subdirectory. The launcher
+must set PYTHONPATH to the reader and MeshDeck packages and pass the requested
+state, publish or held action. The user timer on the relay runs after five
+minutes of inactivity. Disable meshdeck-pocket-relay.timer to pause checks.
+Only one publisher should manage the Pocket index. New snapshots must preserve
+previous record signatures. The station keeps the previous index and verifies
+idempotent RF receipts. Only completed surveys with a uniquely matched packet
+sequence and a qualified receiver fix enter the main RF history.
+
+Run tools/field/check-sync.py with MeshDeck src and the reader directory on
+PYTHONPATH for an isolated journal growth, corruption and retry exercise.
+No phone or radio is contacted by that test.

@@ -151,6 +151,7 @@ function model(){
 }
 let overlay,player,playTimer;
 function clearOverlay(){
+ clearInterval(fieldRefresh);
  clearInterval(playTimer);
  if(overlay)overlay.remove();
  player?.remove();
@@ -312,7 +313,99 @@ function waterfall(d){
  grid(tile("Observations",d.count)+tile("Per minute",(d.count/Math.max(1,(d.end-d.start)/60)).toFixed(2))+tile("Matched",d.matched)+tile("RF senders",d.unique))+
  row(button(polling?"Pause":"Live · 10 s","live")+'<input placeholder="Filter ID, kind, path or radio" id="st-filter">')+packets(d);
 }
-const pages=["Search","Receivers","Packets","Briefing","Survey","Model","Storage","Customize"];
+const types={
+ roundtrip:["#61e5a5","Verified round trip"],down:["#64b5ff","Pocket heard base"],
+ up:["#ffc66b","Base heard mobile"],heard:["#54d7cc","Pocket heard other node"],
+ timeout:["#ffb998","Trace timeout"],sample:["#93a2b4","GPS only"]
+};
+let fieldData,fieldRefresh;
+function fieldUrl(hours){return "/api/station/field?"+new URLSearchParams({hours,precise:!!$("map-precise")?.checked});}
+function fieldView(d,hours){
+ const s=d.sync,c=d.counts,stamp=s.last_success_ms/1000,stale=!stamp||d.at-stamp>900;
+ return row(period(hours)+button("Refresh","fieldRefresh")+button("Coverage map","fieldMap"))+
+ '<h2>Field coverage</h2>'+grid(tile("Pocket journal",s.cursor?.toLocaleString()||"Awaiting sync",s.outcome||"No relay report")+
+ tile(stale?"Sync overdue":"Last successful check",date(stamp),s.phone_cursor?"Phone checkpoint "+s.phone_cursor.toLocaleString():"")+
+ tile("Pocket receptions",(c.heard||0)+(c.down||0),"With receiver GPS")+
+ tile("Verified round trips",c.roundtrip||0,"Trace with location evidence"))+
+ '<p>Checks run five minutes after the previous sync finishes. Counts include retained records in the selected window. Only the map refreshes automatically.</p>'+
+ (d.limited?'<p>Sample limit reached. Narrow the interval for more detail.</p>':'')+
+ row(button("Survey history","go:pocket/explore")+button("Home signals","go:home-signals"))+
+ '<h3>Packet matches</h3>'+grid(tile("All three",d.three)+tile("Includes Pocket",d.mobile)+tile("Any two or more",d.matched))+
+ '<p>Candidate matches share a sender and packet number within 60 seconds. Known channels and decoded kinds must agree. A generic packet or missing channel reduces certainty. Timing cannot establish relay order.</p>'+
+ row('<select id="field-match" aria-label="Reception group"><option value="">All matches</option><option value="pocket">Includes Pocket</option><option value="three">All three</option><option value="rook">Includes Rook</option><option value="solar">Includes Solar</option></select><input id="field-node" placeholder="Sender ID or packet #" aria-label="Find packet">')+
+ '<div id="field-groups"></div>';
+}
+function drawGroups(){
+ const text=$("field-node").value.trim().toLowerCase(),which=$("field-match").value;
+ const groups=fieldData.matches.filter(g=>(!which||(which==="three"?g.receivers.length===3:g.receivers.includes(which)))&&
+ (g.node+" #"+g.packet).toLowerCase().includes(text));
+ $("field-groups").innerHTML='<p>'+groups.length+' shown from '+fieldData.matches.length+' groups · Pocket first, up to 500</p>'+
+ (groups.map(g=>'<details class="field-match"><summary>'+cell(g.node)+' · #'+cell(g.packet)+' · '+cell(g.receivers.join(" + "))+' · '+cell(date(g.at))+'</summary>'+
+ '<p>'+cell(g.span)+' s observation spread · '+(g.partial?"Some packet metadata unavailable":"Compatible decoded metadata")+'</p>'+
+ table(["Receiver","Offset","Kind","Path","Hops","RSSI","SNR","Channel","Relay byte"],g.readings.map(r=>[cell(r.receiver),cell((r.at-g.at).toFixed(2)+" s"),cell(r.kind),cell(r.path),cell(r.hops),cell(r.rssi),cell(r.snr),cell(r.channel),cell(r.relay_node)]))+
+ row(nodeButton(g.node,"Node profile")+(g.receivers.includes("pocket")?button("Locate reception","fieldLocate:"+g.node+":"+g.packet+":"+g.at):""))+'</details>').join("")||empty);
+}
+function coverageMap(hours,locate){
+ if(!fieldData.points.length)throw Error("No measured positions in this interval.");
+ mapMode(true);
+ const layer=overlay,bar=player;
+ const options=(id,label,items)=>'<select aria-label="'+label+'" id="'+id+'">'+items.map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join("")+'</select>';
+ const peers=[...new Set(fieldData.points.filter(x=>x.type!=="sample").map(x=>x.peer))].sort();
+ bar.innerHTML='<strong>Field coverage</strong>'+
+ options("fc-base","Receiver",[[ "", "Combined"],["rook","Rook links"],["solar","Solar links"],["pocket","Pocket RX"]])+
+ options("fc-kind","Evidence",[[ "", "All evidence"],["relay","Relayed only"],["direct","Direct only"],...Object.entries(types).map(([k,v])=>[k,v[1]])])+
+ options("fc-peer","Node",[[ "", "All nodes"],...peers.map(n=>[n,n])])+
+ '<button id="fc-back">Field report</button><small id="fc-info"></small>'+
+ '<div class="fc-key">'+Object.values(types).concat([["#ca95ff","Relayed"],["#ff747c","Repeated timeouts"]]).map(([color,label])=>'<span style="color:'+color+'">● '+label+'</span>').join("")+'</div>';
+ closeMap();
+ $("fc-back").onclick=()=>{clearOverlay();open("Field","",hours);};
+ if(locate)$("fc-peer").value=locate.node;
+ function draw(fit=false){
+  if(layer!==overlay||!map.hasLayer(layer))return;
+  const base=$("fc-base").value,kind=$("fc-kind").value,peer=$("fc-peer").value;
+  const cells=new Map(),bounds=[];
+  layer.clearLayers();
+  for(const p of fieldData.points){
+   if(peer&&p.peer!==peer)continue;
+   if(base&&(base==="pocket"?!["down","heard","sample"].includes(p.type):p.base!==base))continue;
+   if(kind&&!(kind==="relay"?p.path==="relayed_rf":kind==="direct"?p.path==="direct_rf":p.type===kind))continue;
+   if(locate&&(p.peer!==locate.node||p.packet_id!==locate.packet||Math.abs(p.at-locate.at)>60))continue;
+   const key=[p.lat.toFixed(3),p.lon.toFixed(3)].join(",");
+   if(!cells.has(key))cells.set(key,[]);
+   cells.get(key).push(p);
+  }
+  for(const rows of cells.values()){
+   const p=rows[0],pos=[p.lat,p.lon],ageDays=Math.max(0,(fieldData.at-p.at)/86400);
+   const repeated=fieldData.precise&&p.type==="timeout"&&rows.filter(q=>q.type==="timeout"&&q.base===p.base&&q.peer===p.peer&&p.at-q.at<86400).length>=2;
+   const color=repeated?"#ff747c":p.path==="relayed_rf"?"#ca95ff":types[p.type][0];
+   const n=rows.filter(q=>q.type!=="sample").length;
+   const marker=dot(pos,color,types[p.type][1]+" · "+date(p.at),n?6+Math.min(6,Math.log2(n)):3);
+   marker.setStyle({fillOpacity:Math.max(.24,.9*Math.pow(.5,ageDays/30))});
+   const popup=document.createElement("div");popup.className="field-popup";
+   popup.append(tip(n+" radio observations · "+new Set(rows.map(q=>q.survey)).size+" surveys"));
+   for(const q of rows.slice(0,15)){
+    const line=document.createElement("p");
+    line.textContent=[date(q.at),types[q.type][1],q.base,q.peer,q.path,q.rssi!=null?q.rssi+" dBm":null,q.snr!=null?q.snr+" dB":null,q.accuracy!=null?"GPS ±"+q.accuracy+" m":null].filter(Boolean).join(" · ");
+    popup.append(line);
+   }
+   marker.bindPopup(popup);bounds.push(pos);
+  }
+  $("fc-info").textContent=cells.size+" cells · "+(fieldData.precise?"~100 m grouping":"Rounded locations · enable precise map for detail")+" · Latest radio evidence per cell · older fades · "+date(fieldData.at);
+  if(fit&&bounds.length)map.fitBounds(bounds,{maxZoom:fieldData.precise?16:12,padding:[30,30]});
+ }
+ for(const id of ["fc-base","fc-kind","fc-peer"])$(id).onchange=()=>{locate=null;draw(true);};
+ draw(true);
+ fieldRefresh=setInterval(async()=>{
+  if(document.hidden||layer!==overlay||!map.hasLayer(layer)||location.hash!=="#/map")return;
+  try{
+   const next=await get(fieldUrl(hours));
+   if(layer!==overlay||!map.hasLayer(layer))return;
+   fieldData=next;draw();
+  }catch(e){if(layer===overlay&&$("fc-info"))$("fc-info").textContent="Refresh failed · last measurements retained";}
+ },60000);
+}
+
+const pages=["Search","Field","Receivers","Packets","Briefing","Survey","Model","Storage","Customize"];
 async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
  const turn=++rev;view=name;selected=id;
  if(id)lastNode=id;
@@ -322,6 +415,12 @@ async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
  if(!live){body.innerHTML="<p>Reading station history…</p>";panel.scrollTop=0;}
  tabs.innerHTML=[...pages,...(lastNode?["Profile"]:[])].map(k=>button(k,"tab:"+k,'aria-pressed="'+(view===k)+'"')).join("");
  try{
+  if(name==="Field"){
+   const data=await get(fieldUrl(hours));if(turn!==rev)return;
+   fieldData=data;body.innerHTML=fieldView(data,hours);
+   $("st-window").onchange=e=>open("Field","",+e.target.value);
+   $("field-match").onchange=drawGroups;$("field-node").oninput=drawGroups;drawGroups();return;
+  }
   if(name==="Survey"){body.innerHTML=surveyView();return;}
   if(name==="Model"){body.innerHTML=model();return;}
   if(name==="Customize"){body.innerHTML=tools();return;}
@@ -355,7 +454,10 @@ let estimateKey="";
 function area(){return {bounds:requestArea,detail:$("st-resolution").value,storage:$("st-place").value};}
 async function act(action){
  const [op,...args]=action.split(":"),key=args.join(":"),hours=+($("st-window")?.value??24);
- if(op==="tab")return open(key,key==="Profile"?lastNode:"");
+ if(op==="tab")return key==="Field"?open("Field","",0):open(key,key==="Profile"?lastNode:"");
+ if(op==="fieldRefresh")return open("Field","",hours);
+ if(op==="fieldMap")return coverageMap(hours);
+ if(op==="fieldLocate")return coverageMap(hours,{node:args[0],packet:+args[1],at:+args[2]});
  if(op==="node")return open("Profile",key);
  if(op==="refresh")return open(view,selected,hours);
  if(op==="older"||op==="newer")return open(view,selected,hours,lastReport.page+(op==="older"?1:-1),Math.ceil(lastReport.end));
@@ -431,7 +533,7 @@ async function home(){
  const quiet=alerts.quiet>alerts.wake?clock>=alerts.quiet||clock<alerts.wake:clock>=alerts.quiet&&clock<alerts.wake;
  const silent=Object.keys(prefs).filter(k=>k.startsWith("profile:")&&prefs[k].watch).map(k=>k.slice(8)).filter(id=>!d.records.some(r=>r.node===id&&now/1000-r.last<(alerts.hours||12)*3600));
  const warnings=[...silent,...d.heartbeat.filter(r=>!r.connected||now/1000-r.last>300).map(r=>r.receiver)];
- $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
+ $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
  const id=warnings.sort().join(",");
  if(previousAlerts!==null&&id!==previousAlerts&&!quiet&&window.Notification?.permission==="granted")new Notification("MeshDeck",{body:warnings.length?warnings.length+" station checks need attention":"Station checks recovered"});
  previousAlerts=id;

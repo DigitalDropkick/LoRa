@@ -1,0 +1,13 @@
+[Unit]
+Description=Read-only OnePlus journal sync to MeshDeck
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/meshdeck-field
+ExecStart=/usr/bin/python3 -B sync.py
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+TimeoutStartSec=40min
+StandardOutput=append:%h/.local/share/meshdeck-field/relay.log
+StandardError=append:%h/.local/share/meshdeck-field/relay.log

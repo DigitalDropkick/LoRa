@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the private Pocket station journal
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+[Install]
+WantedBy=timers.target
