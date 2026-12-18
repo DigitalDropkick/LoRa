@@ -12,13 +12,14 @@ from zoneinfo import ZoneInfo
 from rich.text import Text
 from textual import on
 from textual.app import App
-from textual.containers import Horizontal
+from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, RichLog, Static
 
 from meshdeck.diagnostics import DiagnosticsStore, finite
 from meshdeck.fleet_history import report
 from meshdeck.model import MeshError, display, node_id
+from meshdeck.navigation import Navigation
 from meshdeck.station_config import load_station_config, local_station_id
 from meshdeck.ui_format import configured_tz_name, fmt_age
 
@@ -511,6 +512,9 @@ class LiveScreen(ModalScreen):
     """Closing the reader never closes either collector."""
 
     BINDINGS = [
+        ("g", "navigate", "Menu"),
+        ("ctrl+g", "navigate", "Menu"),
+        ("f2", "navigate", "Menu"),
         ("n", "profile", "Node profile"),
         ("p", "plan", "Planning"),
         ("a", "lab", "Antenna Lab"),
@@ -537,6 +541,7 @@ class LiveScreen(ModalScreen):
     LiveScreen Button:hover, LiveScreen Button:focus { background: #a3d9ff; color: #0a2131; }
     #live-title { height: 1; background: #153447; color: #94edce; padding: 0 1; text-style: bold; }
     #live-heading { width: 1fr; }
+    #live-menu {width:9;}
     #live-controls { width: 14; background: #74e4c1; color: #092331; }
     #live-cards { height: 7; }
     #live-cards Static { width: 1fr; height: 1fr; border: round #305568; padding: 0 1;
@@ -548,11 +553,14 @@ class LiveScreen(ModalScreen):
     #live-table > .datatable--header { background: #183747; color: #b6dffc; text-style: bold; }
     #live-table > .datatable--even-row { background: #10222f; }
     #live-table > .datatable--cursor { background: #28526e; color: white; }
-    #live-detail { height: 3; padding: 0 1; background: #102737; color: #b4dcee;
+    #live-detail-scroll { height: 3; padding: 0 1; background: #102737; color: #b4dcee;
         overflow-y: auto; scrollbar-size: 1 1; }
     #live-help { height: 1; padding: 0 1; color: #a5c6df; }
+    #live-detail {height:auto;}
+    LiveScreen.tiny #live-cards {display:none;}
+    LiveScreen.tiny #live-info {max-height:1;}
     LiveScreen.short #live-cards { height: 5; }
-    LiveScreen.short #live-detail { height: 2; }
+    LiveScreen.short #live-detail-scroll { height: 2; }
     """
 
     def __init__(self, path, stations):
@@ -572,6 +580,7 @@ class LiveScreen(ModalScreen):
 
     def compose(self):
         with Horizontal(id="live-title"):
+            yield Button("G Menu", id="live-menu")
             yield Static("MeshDeck   /   LIVE", id="live-heading")
             yield Button("C  Controls", id="live-controls")
         with Horizontal(id="live-cards"):
@@ -587,13 +596,14 @@ class LiveScreen(ModalScreen):
             yield Button("Freeze", id="live-freeze")
         yield Static("Opening read-only history…", id="live-info", markup=False)
         yield DataTable(id="live-table", cursor_type="row", zebra_stripes=True)
-        yield Static("", id="live-detail", markup=False)
+        with VerticalScroll(id="live-detail-scroll"):
+            yield Static("", id="live-detail", markup=False)
         with Horizontal():
             yield Button("[ Newer", id="live-newer", disabled=True)
             yield Button("Live", id="live-now")
             yield Button("Older ]", id="live-older", disabled=True)
         yield Static(
-            "P Plan   A Lab   F Field   N Profile   Space Freeze   C Controls   Q Quit",
+            "P Plan   A Lab   F Field   N Profile   Space Freeze  C Controls  Q Quit",
             id="live-help",
         )
 
@@ -606,6 +616,12 @@ class LiveScreen(ModalScreen):
 
     def on_resize(self, event):
         self.set_class(event.size.height < 28, "short")
+        self.set_class(event.size.height < 18, "tiny")
+        self.query_one("#live-help", Static).update(
+            "G Menu  Tab Focus  ↑↓ Scroll  Enter Open"
+            if event.size.width < 80
+            else "G Menu   P Plan   A Lab   F Field   N Profile   Space Freeze  C Controls  Q Quit"
+        )
         self.previous = None
 
     def tick(self):
@@ -719,6 +735,50 @@ class LiveScreen(ModalScreen):
         self.reset_view()
         self.query_one(DataTable).focus()
 
+    def action_navigate(self):
+        items = [(label, "view-" + name) for name, label in VIEWS.items()]
+        items.extend(
+            [
+                ("Node profile", "profile"),
+                ("Scroll selected row details", "detail"),
+                ("All receivers", "only-both"),
+                ("Rook only", "only-rook"),
+                ("Solar only", "only-solar"),
+                ("Change history window", "live-window"),
+                ("Freeze or resume", "live-freeze"),
+                ("Older page", "live-older"),
+                ("Newer page", "live-newer"),
+                ("Back to now", "live-now"),
+                ("Planning", "plan"),
+                ("Antenna Lab", "lab"),
+                ("Field coverage", "field"),
+                ("Radio controls", "controls"),
+            ]
+        )
+        self.app.push_screen(Navigation(items), self.menu_choice)
+
+    def menu_choice(self, key):
+        if key is None:
+            return
+        if key == "detail":
+            self.query_one("#live-detail-scroll").focus()
+        elif "-" in key:
+            b = self.query_one("#" + key, Button)
+            if b.disabled:
+                self.notify("No further pages in that direction.")
+            else:
+                b.press()
+        else:
+            getattr(self, "action_" + key)()
+
+    @on(DataTable.RowSelected, "#live-table")
+    def open_row(self, event):
+        event.stop()
+        if self.view == "jobs":
+            self.query_one("#live-detail-scroll").focus()
+        else:
+            self.action_profile()
+
     def action_plan(self):
         self.app.push_screen(PlanScreen(self.path, self.stations))
 
@@ -754,6 +814,9 @@ class LiveScreen(ModalScreen):
     def on_button_pressed(self, event):
         event.stop()
         ident = event.button.id
+        if ident == "live-menu":
+            self.action_navigate()
+            return
         if ident == "live-controls":
             self.action_controls()
             return

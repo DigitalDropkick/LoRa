@@ -226,7 +226,14 @@ def create_app(
         return Response(status_code=204 if permitted else 200)
 
     if controls:
+        import os
+
         from meshdeck.web_controls import Rejected
+
+        if directory := os.environ.get("MESHDECK_DESKTOP_ASSETS"):
+            from meshdeck.desktop import register
+
+            register(app, access, control_devices, directory)
 
         @app.get("/api/radio/status")
         @app.post("/api/radio/review")

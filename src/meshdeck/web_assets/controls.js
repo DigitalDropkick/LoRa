@@ -166,3 +166,50 @@
     if(r.status===204)document.querySelectorAll(".owner-open").forEach(b=>{b.hidden=false;b.onclick=open});
   }).catch(()=>{});
 })();
+
+(() => {
+  const el=id=>document.getElementById("native-"+id);
+  const panel=el("desktop"),screen=el("screen"),state=el("state");
+  const launch=document.getElementById("desktop-open");
+  if(!launch||!panel)return;
+  let rfb,epoch=0;
+  function stop(){
+    epoch++;
+    rfb?.disconnect();rfb=null;
+    screen.replaceChildren();
+    el("type").value="";
+  }
+  async function start(){
+    stop();
+    const current=epoch;
+    state.textContent="Connecting…";
+    el("scale").textContent="Zoom";
+    try{
+      const {default:RFB}=await import("/desktop/core/rfb.js");
+      if(current!==epoch||!panel.open)return;
+      rfb=new RFB(screen,"wss://"+location.host+"/api/desktop/display",{shared:false});
+      rfb.scaleViewport=true;
+      rfb.clipViewport=false;
+      rfb.addEventListener("connect",()=>{if(current===epoch)state.textContent="Connected";});
+      rfb.addEventListener("disconnect",()=>{if(current===epoch)state.textContent="Disconnected or in use. Reconnect to retry.";});
+    }catch{state.textContent="Desktop unavailable. Check the local display service.";}
+  }
+  launch.onclick=()=>{panel.showModal();start();};
+  el("back").onclick=()=>panel.close();
+  el("retry").onclick=start;
+  el("scale").onclick=()=>{
+    if(!rfb)return;
+    rfb.scaleViewport=!rfb.scaleViewport;
+    el("scale").textContent=rfb.scaleViewport?"Zoom":"Fit";
+  };
+  el("send").onclick=()=>{
+    if(!rfb)return;
+    for(const ch of el("type").value)if(ch>=" "&&ch<="~")rfb.sendKey(ch.codePointAt(0));
+    el("type").value="";
+  };
+  el("enter").onclick=()=>rfb?.sendKey(0xff0d,"Enter");
+  el("erase").onclick=()=>rfb?.sendKey(0xff08,"Backspace");
+  panel.onclose=stop;
+  window.addEventListener("pagehide",stop);
+  fetch("/api/desktop",{cache:"no-store"}).then(r=>{launch.hidden=r.status!==204;}).catch(()=>{launch.hidden=true;});
+})();

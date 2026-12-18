@@ -1,0 +1,17 @@
+[Unit]
+Description=MeshDeck node snapshots for the isolated desktop
+[Service]
+User=@USER@
+Group=@GROUP@
+Type=oneshot
+UMask=0027
+StateDirectory=meshdeck-feed
+StateDirectoryMode=0750
+Environment=PYTHONPATH=@SOURCE@
+ExecStart=@PYTHON@ -B -m meshdeck.desktop_feed
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=strict
+NoNewPrivileges=yes

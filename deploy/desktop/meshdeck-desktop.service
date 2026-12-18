@@ -1,0 +1,33 @@
+[Unit]
+Description=Isolated Meshtastic Desktop for MeshDeck
+After=meshdeck-feed.service
+StartLimitBurst=4
+StartLimitIntervalSec=120
+[Service]
+DynamicUser=yes
+User=meshdeck-gui
+Group=@GROUP@
+RuntimeDirectory=meshdeck-desktop
+RuntimeDirectoryMode=0750
+ExecStart=/bin/bash /opt/meshdeck-gui-2.8.5/session.sh
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/run/dbus -/run/user -/run/systemd/private -/run/udev
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=2300M
+CPUQuota=150%
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

@@ -120,15 +120,13 @@ class DiagnosticsPane(VerticalScroll):
     DiagnosticsPane .panel-title Button { width: 10; min-width: 8; }
     #diag-nodes, #diag-history, #diag-route-scroll { height: 1fr; }
     #diag-detail, #diag-raw, #diag-compare { height: auto; padding: 0 1; }
-    DiagnosticsPane.compact #diag-route-panel {
-        display: none;
-    }
+    DiagnosticsPane.compact #diag-route-panel { display: block; }
     DiagnosticsPane.compact.expanded #diag-route-panel.maximized { display: block; }
     DiagnosticsPane.compact .panel-title { height: 1; }
     #diag-monitor-scroll { height: auto; max-height: 12; }
     DiagnosticsPane.compact .panel-title Label { padding: 0 1; }
     DiagnosticsPane.compact .panel-title Button { height: 1; border: none; padding: 0; }
-    DiagnosticsPane.compact #diag-panels { min-height: 16; }
+    DiagnosticsPane.compact #diag-panels { min-height: 24; }
     DiagnosticsPane.expanded #diag-summary, DiagnosticsPane.expanded #diag-health,
     DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status,
     DiagnosticsPane.expanded #diag-monitoring, DiagnosticsPane.expanded #diag-next-panel,
@@ -136,7 +134,8 @@ class DiagnosticsPane(VerticalScroll):
         display: none;
     }
     DiagnosticsPane.expanded #diag-panels { min-height: 5; }
-    DiagnosticsPane.expanded .diag-panel { display: none; }
+    DiagnosticsPane.expanded .diag-panel,
+    DiagnosticsPane.compact.expanded #diag-route-panel { display: none; }
     DiagnosticsPane.expanded .diag-panel.maximized { display: block; }
     """
 

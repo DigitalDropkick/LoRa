@@ -336,3 +336,33 @@ and incomplete sampling. Record a visit from a recommendation or a
 candidate site. Planned, In progress and Done are manual operator states
 in the private workspace. Open Field survey to record a track separately.
 No background location collection or radio requests start from planning.
+
+### Terminal navigation and the optional native desktop
+
+Press G or Ctrl+G for a scrollable menu in either terminal screen.
+Use arrows and Enter to choose a page, Tab or Shift+Tab to focus a field,
+and arrows or Page Up / Page Down to scroll it. Escape leaves an input.
+Select Scroll selected row details for long Live records. The original
+number keys and Ctrl+P command palette are still available.
+
+The optional Meshtastic Desktop button appears on Overview for control
+devices when the isolated display is running. Only one browser can control
+this shared desktop at a time. Use Back to MeshDeck to release the display.
+Inside the native app choose TCP/IP, port 4403, with 127.0.0.1 for Rook
+or 127.0.0.2 for Solar. These addresses exist inside the private display
+namespace. Each mirror reads its own receiver's latest archived node list
+and available device metrics. Coordinates are rounded to 0.01 degrees.
+Reconnect to refresh the native cache if necessary. No channel keys,
+chat contents, or radio configuration are exported. The native app may
+display simulated defaults and accept local edits. Its writes cannot reach
+a physical radio. Use Radio controls for supported real operations.
+The display has no Internet access, so native online tiles may be blank.
+
+Deployment templates are under deploy/desktop. They require the verified
+Linux Desktop 2.8.5 package unpacked under /opt/meshdeck-gui-2.8.5, TigerVNC,
+Matchbox, xdpyinfo, noVNC modules and wsproto in the web environment.
+Substitute the station user, group, Python executable and source root before
+installing the units. Keep the desktop isolated and the VNC socket local.
+Only set MESHDECK_DESKTOP_ASSETS to the dedicated noVNC directory.
+Disable meshdeck-desktop.service and meshdeck-feed.timer and remove the
+desktop web override to retire the integration.

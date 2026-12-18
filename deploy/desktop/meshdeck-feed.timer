@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh local Meshtastic Desktop snapshots
+[Timer]
+OnBootSec=20
+OnUnitInactiveSec=60
+AccuracySec=5
+[Install]
+WantedBy=timers.target

@@ -56,7 +56,7 @@
 <section id="overview" data-view="overview" class="view" aria-label="Overview">
   <div class="overview-lead">
     <div><h2>Network at a glance</h2><p id="overview-when" class="caption">Checking the observing station…</p></div>
-    <div class="owner-links"><button type="button" class="owner-open" hidden aria-haspopup="dialog">Radio controls</button><a class="primary-action" href="#/planning">Compare repeater sites <span aria-hidden="true">↗</span></a></div>
+    <div class="owner-links"><button type="button" id="desktop-open" hidden aria-haspopup="dialog">Meshtastic Desktop ↗</button><button type="button" class="owner-open" hidden aria-haspopup="dialog">Radio controls</button><a class="primary-action" href="#/planning">Compare repeater sites <span aria-hidden="true">↗</span></a></div>
   </div>
   <div id="station-summary" class="card"></div>
   <div class="card" id="reception-evidence"><div class="card-head"><h3>How this station heard the mesh</h3><a class="report-action" href="#/nodes">Inspect radios</a></div><div id="reception-distribution" aria-live="polite"></div></div>
@@ -358,4 +358,13 @@
     <p class="owner-caption">Confirm within 60 seconds. Check the radio and destination before proceeding.</p>
     <div class="owner-actions"><button id="owner-back">Go back</button><button id="owner-apply">Confirm</button></div>
   </section>
-</dialog></body></html>
+</dialog><dialog id="native-desktop" aria-label="Meshtastic Desktop">
+<div class="native-bar"><strong>Meshtastic Desktop</strong><span id="native-state" role="status"></span>
+<button type="button" class="owner-open" hidden>Radio controls</button>
+<button type="button" id="native-scale">Zoom</button><button type="button" id="native-back">Back to MeshDeck</button></div>
+<div class="native-hint">Shared desktop · Read-only node feeds via TCP/IP · Rook 127.0.0.1 · Solar 127.0.0.2 · Port 4403. Use Radio controls for real changes. Native sends and writes are blocked.</div>
+<div id="native-screen"></div>
+<div class="native-bar"><input type="text" id="native-type" aria-label="Type on desktop" maxlength="120" placeholder="Type on desktop"><button id="native-send" type="button">Type</button>
+<button id="native-enter" type="button">Enter</button><button id="native-erase" type="button">⌫</button><button id="native-retry" type="button">Reconnect</button></div>
+</dialog>
+</body></html>

@@ -32,6 +32,7 @@ from meshdeck.connection import Session, prepare_worker_runtime
 from meshdeck.diagnostics import finite
 from meshdeck.diagnostics_ui import DiagnosticsPane
 from meshdeck.model import ConnectionSpec, MeshError, display, terminal_map
+from meshdeck.navigation import Navigation
 from meshdeck.observatory import power_state, power_text
 from meshdeck.presentation import distance_bearing, heard_age
 
@@ -83,6 +84,8 @@ class HelpModal(ModalScreen[None]):
             with VerticalScroll(classes="dialog-body"):
                 yield Static(
                     "MOVE AROUND\n"
+                    "G or Ctrl+G Menu   Tab Next field   Shift+Tab Previous\n"
+                    "Arrows Scroll   PgUp/PgDn Page   Enter Select\n"
                     "0 or h  Home     1  Messages   2  Nodes     3  Channels\n"
                     "4  Map          5  Settings   6  Device    7  Shell\n"
                     "8  Network      9  Activity   ?  This guide\n"
@@ -157,6 +160,9 @@ class MeshDeckApp(App):
     TITLE = "MeshDeck"
     SUB_TITLE = "Meshtastic terminal companion"
     BINDINGS = [
+        ("ctrl+g", "navigate", "Menu"),
+        ("f2", "navigate", "Menu"),
+        ("g", "navigate", "Menu"),
         ("ctrl+q", "quit", "Quit"),
         ("ctrl+r", "refresh", "Refresh"),
         ("ctrl+d", "disconnect", "Disconnect"),
@@ -259,6 +265,21 @@ class MeshDeckApp(App):
     Screen.short #home-actions { margin: 0; }
     Screen.compact .toolbar Button, Screen.compact #composer Button { padding: 0; }
     Screen.compact #reply-id { width: 11; }
+    Screen.compact #connection-bar { layout:grid; grid-size:2 2; grid-rows:1; height:2; }
+    Screen.compact #connection-bar > * {width:1fr;}
+    Screen.compact #header-bar Button {min-width:4;}
+    Screen.compact #header-bar #status {min-width:0;}
+    Screen.tiny #five-nav {grid-size: 4 3; height:3;}
+    Screen.tiny #header-bar #status {display:none;}
+    Screen.tiny #header-bar Button {width:1fr;}
+    Screen.tiny #byte-count {max-height:1;}
+    Screen.tiny .hint {max-height:2;margin:0;}
+    Screen.tiny #node-actions { layout:grid; grid-size:3 2;grid-rows:1;height:2;}
+    Screen.tiny #node-info {height:2;}
+    Screen.tiny #node-actions Button {min-width:4;}
+    Screen.tiny #diag-subnav {grid-size:3 3;height:3;}
+    Screen.compact #connection-bar.collapsed {display:none;}
+
     """
 
     def __init__(self, store, spec=None):
@@ -302,6 +323,18 @@ class MeshDeckApp(App):
             if pane_id in ("nodes-tab", "settings-tab", "channels-tab"):
                 self.view("#" + pane_id.removesuffix("-tab") + "-table").focus()
 
+        focus = {
+            "messages-tab": "#messages-log",
+            "home-tab": "#home-scroll",
+            "diagnostics-tab": "#diagnostics",
+            "activity-tab": "#activity-log",
+            "device-tab": "#device-content",
+            "shell-tab": "#shell-content",
+            "map-tab": "#map-tab VerticalScroll",
+        }.get(pane_id)
+        if focus:
+            self.view(focus).focus()
+
     def on_resize(self, event) -> None:
         self.viewport = event.size
         w, h = event.size.width, event.size.height
@@ -313,6 +346,7 @@ class MeshDeckApp(App):
             self.root_screen.set_class(w >= 120, "wide")
             self.root_screen.set_class(h < 30, "short")
             self.root_screen.set_class(w < 110, "narrow")
+            self.root_screen.set_class(w < 45, "tiny")
             self.update_navigation()
             self.view("#queue-send", Button).label = "Queue" if w < 70 else "Queue until heard"
             self.view("#toggle-conn-btn", Button).label = "Link" if w < 70 else "Connection"
@@ -375,6 +409,39 @@ class MeshDeckApp(App):
             self.notify("Live history needs Rook and Solar in station.toml.")
             return
         self.push_screen(LiveScreen(self.store.root / "history.sqlite3", stations))
+
+    def action_navigate(self):
+        if self.screen is not self.root_screen:
+            return
+        items = [(title, pane) for pane, title, *_ in PAGES]
+        items.extend(
+            [
+                ("Live history", "live"),
+                ("Connection selector", "connection"),
+                ("Network route detail", "routes"),
+                ("Command palette", "commands"),
+                ("Help", "help"),
+            ]
+        )
+        self.push_screen(Navigation(items), self.menu_choice)
+
+    def menu_choice(self, key):
+        if key in PANES:
+            self.activate_tab(PANES[key])
+        elif key == "live":
+            self.action_live()
+        elif key == "connection":
+            self.view("#connection-bar").remove_class("collapsed")
+            self.view("#transport").focus()
+        elif key == "commands":
+            self.action_command_palette()
+        elif key == "help":
+            self.action_open_help()
+        elif key == "routes":
+            self.activate_tab("diagnostics-tab")
+            pane = self.view("#diagnostics", DiagnosticsPane)
+            if pane.maximized != "route":
+                pane.expand_panel("route")
 
     def action_tab_activity(self):
         self.activate_tab("activity-tab")
@@ -485,7 +552,9 @@ class MeshDeckApp(App):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="header-bar"):
-            yield Button("MeshDeck", id="menu-btn", tooltip="Command menu · Ctrl+P")
+            yield Button(
+                "G Menu", id="menu-btn", tooltip="Navigation · G or Ctrl+G. Commands · Ctrl+P"
+            )
             yield Button("L Live", id="open-live", tooltip="Rook and Solar history")
             yield Static(
                 "Disconnected · Choose a USB port, or select Demo to explore.", id="status"
@@ -1733,7 +1802,7 @@ class MeshDeckApp(App):
             self.action_open_help()
             return
         if ident == "menu-btn":
-            self.action_command_palette()
+            self.action_navigate()
             return
         if ident == "toggle-conn-btn":
             bar = self.view("#connection-bar")
