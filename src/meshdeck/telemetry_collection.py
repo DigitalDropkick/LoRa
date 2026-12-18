@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from meshdeck.diagnostics import finite
@@ -252,7 +253,9 @@ def shell_busy(socket_path):
     if not ledger.exists():
         return False
     try:
-        with sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2) as db:
+        with closing(
+            sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)
+        ) as db:
             return bool(
                 db.execute(
                     "SELECT 1 FROM requests WHERE state IN ('accepted','running') LIMIT 1"

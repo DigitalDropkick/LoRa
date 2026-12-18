@@ -23,6 +23,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import CancelledError, Future, TimeoutError
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -413,7 +414,9 @@ class ShellBridge:
             ok, reason = False, "sandbox busy; waiting for verification"
         ledger_count = None
         try:
-            with sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=0.2) as db:
+            with closing(
+                sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=0.2)
+            ) as db:
                 ledger_count = db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
         except sqlite3.Error:
             pass
