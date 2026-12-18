@@ -47,7 +47,8 @@ async function inspect(browser, device, width, height) {
     await ready(()=>document.querySelector('#nodes .empty'));
     await p.locator('#search').fill('');
     await p.locator('#nodes tbody button').first().click();
-    await ready(()=>document.querySelector('#deep-dossier-box #act-trace-btn'));
+    await ready(()=>document.querySelector('#deep-dossier-box #copy-raw-pkts-btn'));
+    assert.equal(await p.locator('#act-trace-btn,#act-send-btn').count(),0);
     await p.locator('#inspect-node').click();
     await ready(()=>location.hash==='#/tests/routes');
     await go('#/planning/gaps',()=>document.querySelector('#planning-gaps-content')?.dataset.reportState==='ready');
