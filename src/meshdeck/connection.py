@@ -310,7 +310,9 @@ class SocketClient:
 
 
 class Session:
-    def __init__(self, spec: ConnectionSpec, store, on_event=None):
+    def __init__(self, spec: ConnectionSpec, store, on_event=None, *, mirror_events=True):
+        # A local terminal sharing the daemon's DB must not replay its writes.
+        self.mirror_events = mirror_events
         self.spec, self.store, self.on_event_cb = spec, store, on_event
         self.scope = None
         self.snapshot = {}
@@ -339,8 +341,9 @@ class Session:
             with self.event_lock:
                 self.scope = self.snapshot["scope"]
                 self.connected = self.snapshot["connected"]
-                for event in self.early:
-                    self.store.record(self.scope, event)
+                if self.mirror_events:
+                    for event in self.early:
+                        self.store.record(self.scope, event)
                 self.early.clear()
         except BaseException:
             self.close()
@@ -393,10 +396,11 @@ class Session:
                 self.connected = bool(event.get("connected"))
             if event["kind"] == "connection":
                 self.connected = event["state"] == "connected"
-            if self.scope:
-                self.store.record(self.scope, event)
-            else:
-                self.early.append(event)
+            if self.mirror_events:
+                if self.scope:
+                    self.store.record(self.scope, event)
+                else:
+                    self.early.append(event)
             self.events.append(event)
             if self.on_event_cb:
                 try:

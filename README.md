@@ -94,6 +94,27 @@ need separate testing. Bluetooth pairing is handled by the operating system.
 | Fixed position and waypoint broadcast | CLI | `position-set`, `waypoint` |
 | Connection profiles | Launch with `--profile` | `profiles` |
 
+### Rook and Solar live history
+
+On 705lite, `mesh` or `mesh live` opens the passive viewer. Elsewhere use
+`meshdeck live` on a station with both IDs configured in station.toml.
+The existing daemon owns USB and BLE and writes both feeds even after you quit.
+The viewer opens history.sqlite3 read-only and refreshes every five seconds.
+No radio or web connection is required for history. **C** opens the regular
+terminal via the daemon socket. **L** in the controls opens history again.
+
+The cards count incoming observations per station, including non-RF observations.
+Bars compare twelve equal periods on one common scale. Last shows the most recent
+observation age. Online requires a connected heartbeat within two minutes.
+Freezing holds the history window while link status and last reception stay live.
+
+Choose **1** packet metadata, **2** RF nodes, **3** traces or **4** sweep jobs.
+Filter by receiver or cycle the window through one hour, one day and one week.
+RF comparison excludes MQTT and uncertain reception. Shared means the same node
+was received on both radios in the window. Each receiver keeps its own history.
+Pages contain up to 100 records per radio (four for sweeps). **[** and **]**
+page through a fixed window. **Live** returns to the latest data. **Q** quits.
+
 ### Terminal shortcuts
 
 Use the numbered bar or press **0** Home, **1** Messages, **2** Nodes,

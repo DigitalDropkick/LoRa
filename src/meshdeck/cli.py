@@ -36,6 +36,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--data-dir", type=Path, help="Private local data directory")
     p.add_argument("--json", action="store_true", help="Machine-readable output")
     sub = p.add_subparsers(dest="command")
+    sub.add_parser("live", help="Read shared Rook and Solar station history")
     sub.add_parser("ui", help="Open the interactive terminal client (default)")
     sub.add_parser("health", help="Check the daemon, collection and responder without transmitting")
     daemon_p = sub.add_parser("daemon", help="Run 24/7 radio background service with IPC socket")
@@ -1227,6 +1228,18 @@ def main(argv=None):
                 )
                 else 1
             )
+        if args.command == "live":
+            from platformdirs import user_data_path
+
+            from meshdeck.live_ui import LiveApp, station_ids
+
+            if args.json or args.demo or args.serial or args.host or args.ble or args.profile:
+                raise MeshError("Live reads local history. Use ui for a separate radio connection.")
+            root = args.data_dir or user_data_path("meshdeck", appauthor=False)
+            if not LiveApp(root / "history.sqlite3", station_ids()).run():
+                return 0
+            args.command = "ui"
+            args.socket = args.socket or str(default_socket_path())
         store = Store(args.data_dir)
         return execute(args, store)
     except KeyboardInterrupt:

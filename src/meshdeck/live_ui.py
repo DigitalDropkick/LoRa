@@ -1,0 +1,442 @@
+"""Passive station console. Only local read-only SQLite connections, no radio client."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from zoneinfo import ZoneInfo
+
+from rich.text import Text
+from textual import on
+from textual.app import App
+from textual.containers import Horizontal
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Static
+
+from meshdeck.diagnostics import DiagnosticsStore, finite
+from meshdeck.fleet_history import report
+from meshdeck.model import MeshError, display, node_id
+from meshdeck.station_config import load_station_config, local_station_id
+from meshdeck.ui_format import configured_tz_name, fmt_age
+
+RADIOS = ("rook", "solar")
+COLORS = ("#74e4c1", "#ffca85")
+VIEWS = {"observations": "Packets", "coverage": "RF nodes", "traces": "Traces", "jobs": "Sweeps"}
+WINDOWS = {1: "1 hour", 24: "24 hours", 168: "7 days"}
+HEADERS = {
+    "observations": ("Time", "Radio", "Node", "Event", "Path", "SNR dB", "RSSI dBm", "Hops"),
+    "coverage": ("Last", "Radio", "Node", "Also heard", "Packets", "Direct", "SNR dB", "Name"),
+    "traces": ("Time", "Radio", "Destination", "Outcome", "Seconds", "Transport", "Full route"),
+    "jobs": ("Time", "Radio", "State", "Completed", "Left", "Total", "Hops"),
+}
+
+
+def station_ids():
+    config = load_station_config()
+    ids = {
+        "rook": node_id(local_station_id(config), broadcast=False),
+        "solar": node_id(config.get("radio_chat", {}).get("solar"), broadcast=False),
+    }
+    if ids["rook"] == ids["solar"]:
+        raise MeshError("Rook and Solar need distinct station IDs.")
+    return ids
+
+
+class HistoryReader(DiagnosticsStore):
+    """Reuse the same limited history reports as the operator, without Store migrations."""
+
+    def __init__(self, db):
+        self.db = db
+        self.db.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+
+
+def read_history(path, stations, view, radio, hours, page, end):
+    if path.is_symlink() or not path.is_file():
+        raise MeshError("Station history is unavailable.")
+    now = time.time()
+    until = end or int(now) + 1
+    start = until - hours * 3600
+    summary = {}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.4)) as db:
+        reader = HistoryReader(db)
+        for name, ident in stations.items():
+            scope = "radio:" + ident
+            beat = db.execute(
+                "SELECT connected,last_seen FROM monitor_stations WHERE scope=?", (scope,)
+            ).fetchone()
+            state = "unknown"
+            if beat:
+                state = (
+                    "offline"
+                    if not beat["connected"]
+                    else ("online" if 0 <= now - beat["last_seen"] <= 120 else "stale")
+                )
+            bins = [0] * 12
+            for slot, count in db.execute(
+                "SELECT CAST((observed-?)/? AS INTEGER),count(*) FROM network_observations "
+                "WHERE scope=? AND observed>=? AND observed<? GROUP BY 1",
+                (start, hours * 300, scope, start, until),
+            ):
+                bins[min(slot, 11)] = count
+            last = db.execute(
+                "SELECT max(observed) FROM network_observations WHERE scope=?", (scope,)
+            ).fetchone()[0]
+            summary[name] = (state, bins, last)
+        selected = stations if radio == "both" or view == "coverage" else {radio: stations[radio]}
+        data = report(reader, selected, view, hours, None, page, until)
+    return summary, data
+
+
+def number(value):
+    return f"{value:g}" if finite(value) else "—"
+
+
+def history_rows(data, view, radio, zone):
+    from datetime import datetime
+
+    rows = []
+    for name, station in data["stations"].items():
+        if radio not in ("both", name):
+            continue
+        for item in station["rows"]:
+            stamp = item.get(
+                {
+                    "observations": "observed",
+                    "coverage": "last",
+                    "traces": "requested",
+                    "jobs": "created",
+                }[view]
+            )
+            when = datetime.fromtimestamp(stamp, zone).strftime("%H:%M:%S") if stamp else "—"
+            date = (
+                datetime.fromtimestamp(stamp, zone).strftime("%b %d %H:%M:%S %Z") if stamp else "—"
+            )
+            node = item.get("node") or item.get("destination")
+            detail = f"{date}   ·   {name.title()}"
+            if view == "observations":
+                path = {
+                    "direct_rf": "Direct",
+                    "relayed_rf": "Relayed",
+                    "lora_hop_unknown": "LoRa",
+                    "mqtt_assisted": "MQTT",
+                    "simulated": "Demo",
+                }.get(item["rf_class"], "Unknown")
+                cells = (
+                    node,
+                    item["kind"],
+                    path,
+                    number(item.get("snr")),
+                    number(item.get("rssi")),
+                    number(item.get("hops_traversed")),
+                )
+                detail += f"   ·   {node}   ·   {path}   ·   {cells[3]} dB / {cells[4]} dBm"
+                for group in ("deviceMetrics", "environmentMetrics", "powerMetrics"):
+                    metrics = item.get(group) or {}
+                    if metrics:
+                        detail += "\n" + "   ".join(
+                            f"{key} {number(value)}" for key, value in metrics.items()
+                        )
+            elif view == "coverage":
+                peer = "Both" if item["also_seen_by_peer"] else "Only here"
+                cells = (
+                    node,
+                    peer,
+                    str(item["packets"]),
+                    str(item["direct"]),
+                    number(item.get("last_snr")),
+                    item.get("advertised_name") or "—",
+                )
+                detail += f"   ·   {node}   ·   {cells[-1]}   ·   {peer}"
+                detail += f"   ·   {cells[2]} LoRa observations"
+            elif view == "traces":
+                cells = (
+                    node,
+                    item["state"],
+                    number(item.get("elapsed")),
+                    item.get("transport") or "—",
+                    "Yes" if item.get("route_complete") else "No",
+                )
+                detail += f"   ·   {node}   ·   {item['state']}"
+                for direction in ("forward", "back"):
+                    route = (item.get(direction) or {}).get("nodes", [])
+                    if route:
+                        detail += (
+                            "\n" + direction.title() + "   " + " → ".join(n or "?" for n in route)
+                        )
+            else:
+                cells = (
+                    item.get("state"),
+                    *(number(item.get(k)) for k in ("completed", "remaining", "total", "hops")),
+                )
+                detail += f"   ·   {cells[0]}   ·   {cells[1]} complete / {cells[3]} total"
+            row = [
+                Text(when),
+                Text(name.title(), style=COLORS[RADIOS.index(name)]),
+                *(Text(display(v)) for v in cells),
+            ]
+            rows.append((stamp or 0, row, Text(display(detail))))
+    return sorted(rows, key=lambda row: -row[0])
+
+
+class LiveScreen(ModalScreen):
+    """Closing the reader never closes either collector."""
+
+    BINDINGS = [
+        ("1", "choose('observations')", "Packets"),
+        ("2", "choose('coverage')", "RF nodes"),
+        ("3", "choose('traces')", "Traces"),
+        ("4", "choose('jobs')", "Sweeps"),
+        ("c", "controls", "Controls"),
+        ("escape", "controls", "Controls"),
+        ("space", "freeze", "Freeze"),
+        ("q", "quit_live", "Quit"),
+        ("ctrl+q", "quit_live", "Quit"),
+        ("left_square_bracket", "page(-1)", "Newer"),
+        ("right_square_bracket", "page(1)", "Older"),
+    ]
+    CSS = """
+    LiveScreen { background: #09151f; color: #d7e8f1; }
+    LiveScreen Horizontal { height: 1; }
+    LiveScreen Button { height: 1; min-width: 4;
+        width: 1fr; padding: 0; border: none;
+        background: #20394c; color: #c7deee; }
+    LiveScreen Button.selected { background: #245449; color: #97ffda; text-style: bold; }
+    LiveScreen Button:hover, LiveScreen Button:focus { background: #a3d9ff; color: #0a2131; }
+    #live-title { height: 1; background: #153447; color: #94edce; padding: 0 1; text-style: bold; }
+    #live-heading { width: 1fr; }
+    #live-controls { width: 14; background: #74e4c1; color: #092331; }
+    #live-cards { height: 7; }
+    #live-cards Static { width: 1fr; height: 1fr; border: round #305568; padding: 0 1;
+        background: #0d202e; }
+    #live-rook { border-title-color: #74e4c1; }
+    #live-solar { border-title-color: #ffca85; }
+    #live-info { height: auto; color: #a9d7f4; padding: 0 1; }
+    #live-table { height: 1fr; background: #09151f; scrollbar-size: 1 1; }
+    #live-table > .datatable--header { background: #183747; color: #b6dffc; text-style: bold; }
+    #live-table > .datatable--even-row { background: #10222f; }
+    #live-table > .datatable--cursor { background: #28526e; color: white; }
+    #live-detail { height: 3; padding: 0 1; background: #102737; color: #b4dcee;
+        overflow-y: auto; scrollbar-size: 1 1; }
+    #live-help { height: 1; padding: 0 1; color: #a5c6df; }
+    LiveScreen.short #live-cards { height: 5; }
+    LiveScreen.short #live-detail { height: 2; }
+    """
+
+    def __init__(self, path, stations):
+        super().__init__()
+        self.path = path.absolute()
+        self.stations = stations
+        self.zone = ZoneInfo(configured_tz_name())
+        self.view = "observations"
+        self.radio = "both"
+        self.hours = 24
+        self.page = 0
+        self.end = None
+        self.reading = False
+        self.rows = []
+        self.more = False
+        self.previous = None
+
+    def compose(self):
+        with Horizontal(id="live-title"):
+            yield Static("MeshDeck   /   LIVE", id="live-heading")
+            yield Button("C  Controls", id="live-controls")
+        with Horizontal(id="live-cards"):
+            for name in RADIOS:
+                yield Static("Reading…", id="live-" + name)
+        with Horizontal():
+            for key, (name, label) in enumerate(VIEWS.items(), 1):
+                yield Button(f"{key} {label}", id="view-" + name)
+        with Horizontal():
+            for name in ("both", *RADIOS):
+                yield Button(name.title(), id="only-" + name)
+            yield Button("24 hours", id="live-window")
+            yield Button("Freeze", id="live-freeze")
+        yield Static("Opening read-only history…", id="live-info", markup=False)
+        yield DataTable(id="live-table", cursor_type="row", zebra_stripes=True)
+        yield Static("", id="live-detail", markup=False)
+        with Horizontal():
+            yield Button("[ Newer", id="live-newer", disabled=True)
+            yield Button("Live", id="live-now")
+            yield Button("Older ]", id="live-older", disabled=True)
+        yield Static("Space Freeze   C Controls   Q Quit", id="live-help")
+
+    def on_mount(self):
+        for name in RADIOS:
+            self.query_one("#live-" + name).border_title = name.title()
+        self.query_one(DataTable).focus()
+        self.reset_view()
+        self.set_interval(5, self.tick)
+
+    def on_resize(self, event):
+        self.set_class(event.size.height < 28, "short")
+        self.previous = None
+
+    def tick(self):
+        if not self.reading and self.app.screen is self:
+            self.run_worker(self.refresh_history())
+
+    def options(self):
+        return self.view, self.radio, self.hours, self.page, self.end
+
+    async def refresh_history(self):
+        if self.reading:
+            return
+        self.reading = True
+        options = self.options()
+        try:
+            summary, data = await asyncio.to_thread(
+                read_history, self.path, self.stations, *options
+            )
+            if self.is_mounted and options == self.options():
+                self.draw_report(summary, data)
+        except (sqlite3.Error, OSError, ValueError, KeyError, MeshError, OverflowError):
+            if self.is_mounted:
+                self.query_one("#live-info", Static).update("History unavailable · retrying in 5s")
+                for name in RADIOS:
+                    self.query_one("#live-" + name, Static).update("Status unknown")
+        finally:
+            self.reading = False
+            if self.is_mounted and options != self.options():
+                self.tick()
+
+    def draw_report(self, summary, data):
+        now = time.time()
+        scale = max(1, *(max(bins) for _, bins, _ in summary.values()))
+        for index, name in enumerate(RADIOS):
+            state, bins, last = summary[name]
+            graph = "".join("▁▂▃▄▅▆▇█"[min(7, round(v / scale * 7))] if v else "·" for v in bins)
+            title = Text(
+                state.upper(), style="bold " + (COLORS[index] if state == "online" else "#ff9f88")
+            )
+            title.append(f"  {sum(bins):,} obs", style="#dfebf2")
+            title.append("\n" + graph, style=COLORS[index])
+            title.append("\nLast  " + (fmt_age(now - last) if last else "—"), style="#b9d7ef")
+            if not self.has_class("short"):
+                title.append(
+                    f"\n\n{WINDOWS[self.hours]}  ·  {max(bins)} peak / bin", style="#91b4cb"
+                )
+            self.query_one("#live-" + name, Static).update(title)
+        mode = "FROZEN" if self.end else "LIVE"
+        self.query_one("#live-heading", Static).update(f"MeshDeck  {mode}  ·  Read only")
+        info = f"Page {self.page + 1}  ·  {WINDOWS[self.hours]}  ·  {self.radio.title()}"
+        if self.view == "coverage":
+            counts = data["counts"]
+            info += f"   ·   {counts['unique']} RF nodes   {counts['both']} shared"
+            info += f"   {counts['rook_only']} Rook only   {counts['solar_only']} Solar only"
+        else:
+            info += "  ·  per radio"
+        self.more = any(
+            section["more"]
+            for name, section in data["stations"].items()
+            if self.radio in ("both", name)
+        )
+        self.query_one("#live-older", Button).disabled = not self.more
+        self.query_one("#live-newer", Button).disabled = self.page == 0
+        signature = (self.view, data["stations"])
+        if self.previous != signature:
+            self.previous = signature
+            self.rows = history_rows(data, self.view, self.radio, self.zone)
+            table = self.query_one(DataTable)
+            row = table.cursor_row
+            table.clear(columns=True)
+            table.add_columns(*HEADERS[self.view])
+            for _, cells, _ in self.rows:
+                table.add_row(*cells)
+            if self.rows:
+                table.move_cursor(row=min(row, len(self.rows) - 1), animate=False)
+            self.show_detail()
+        self.query_one("#live-info", Static).update(
+            info if self.rows else "No matching records   ·   " + info
+        )
+
+    @on(DataTable.RowHighlighted)
+    def show_detail(self):
+        index = self.query_one(DataTable).cursor_row
+        detail = (
+            self.rows[index][2]
+            if 0 <= index < len(self.rows)
+            else "Try a wider window or both radios."
+        )
+        self.query_one("#live-detail", Static).update(detail)
+
+    def reset_view(self):
+        self.previous = None
+        self.rows = []
+        self.query_one(DataTable).clear(columns=True)
+        self.show_detail()
+        self.query_one("#live-info", Static).update("Reading history…")
+        for name in VIEWS:
+            self.query_one("#view-" + name).set_class(name == self.view, "selected")
+        for name in ("both", *RADIOS):
+            self.query_one("#only-" + name).set_class(name == self.radio, "selected")
+        self.query_one("#live-window", Button).label = WINDOWS[self.hours]
+        self.query_one("#live-freeze", Button).label = "Resume" if self.end else "Freeze"
+        self.query_one("#live-older", Button).disabled = True
+        self.query_one("#live-newer", Button).disabled = True
+        self.more = False
+        self.tick()
+
+    def action_choose(self, view):
+        self.view = view
+        self.page = 0
+        self.reset_view()
+        self.query_one(DataTable).focus()
+
+    def action_controls(self):
+        self.dismiss(True)
+
+    def action_quit_live(self):
+        self.app.exit()
+
+    def action_freeze(self):
+        self.end = None if self.end else int(time.time()) + 1
+        if not self.end:
+            self.page = 0
+        self.reset_view()
+
+    def action_page(self, direction):
+        if (direction > 0 and self.more) or (direction < 0 and self.page):
+            self.end = self.end or int(time.time()) + 1
+            self.page += direction
+            self.reset_view()
+
+    def on_button_pressed(self, event):
+        event.stop()
+        ident = event.button.id
+        if ident == "live-controls":
+            self.action_controls()
+            return
+        if ident in ("live-older", "live-newer"):
+            self.action_page(1 if ident == "live-older" else -1)
+            return
+        if ident == "live-freeze":
+            self.action_freeze()
+            return
+        if ident.startswith("view-"):
+            self.action_choose(ident[5:])
+            return
+        elif ident.startswith("only-"):
+            self.radio = ident[5:]
+        elif ident == "live-window":
+            self.hours = {1: 24, 24: 168, 168: 1}[self.hours]
+        elif ident == "live-now":
+            self.end = None
+        self.page = 0
+        self.reset_view()
+        self.query_one(DataTable).focus()
+
+
+class LiveApp(App):
+    TITLE = "MeshDeck"
+
+    def __init__(self, path, stations):
+        super().__init__()
+        self.viewer = LiveScreen(path, stations)
+
+    def on_mount(self):
+        self.push_screen(self.viewer, self.exit)

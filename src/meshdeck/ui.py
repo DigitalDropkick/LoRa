@@ -86,6 +86,7 @@ class HelpModal(ModalScreen[None]):
                     "0 or h  Home     1  Messages   2  Nodes     3  Channels\n"
                     "4  Map          5  Settings   6  Device    7  Shell\n"
                     "8  Network      9  Activity   ?  This guide\n"
+                    "l opens Rook and Solar history. c returns to controls.\n"
                     "Tab / Shift+Tab moves focus. Esc leaves a text field.\n"
                     "Ctrl+R refreshes, Ctrl+D disconnects, Ctrl+Q quits.\n\n"
                     "MESSAGES\n"
@@ -172,6 +173,7 @@ class MeshDeckApp(App):
         ("8", "tab_diagnostics", "Network"),
         ("9", "tab_activity", "Activity"),
         ("escape", "leave_field", "Back"),
+        ("l", "live", "Live history"),
         ("f1", "open_help", "Help"),
         ("/", "focus_node_filter", "Filter"),
         ("m", "quick_message", "Compose"),
@@ -364,6 +366,16 @@ class MeshDeckApp(App):
                     )
                 )
 
+    def action_live(self):
+        from meshdeck.live_ui import LiveScreen, station_ids
+
+        try:
+            stations = station_ids()
+        except (MeshError, ValueError, OSError, KeyError, TypeError):
+            self.notify("Live history needs Rook and Solar in station.toml.")
+            return
+        self.push_screen(LiveScreen(self.store.root / "history.sqlite3", stations))
+
     def action_tab_activity(self):
         self.activate_tab("activity-tab")
 
@@ -474,6 +486,7 @@ class MeshDeckApp(App):
     def compose(self) -> ComposeResult:
         with Horizontal(id="header-bar"):
             yield Button("MeshDeck", id="menu-btn", tooltip="Command menu · Ctrl+P")
+            yield Button("L Live", id="open-live", tooltip="Rook and Solar history")
             yield Static(
                 "Disconnected · Choose a USB port, or select Demo to explore.", id="status"
             )
@@ -693,7 +706,15 @@ class MeshDeckApp(App):
         try:
             if self.session:
                 await asyncio.to_thread(self.session.close)
-            session = Session(spec, self.store)
+            from platformdirs import user_data_path, user_state_path
+
+            local_socket = user_state_path("meshdeck", appauthor=False) / "meshdeck.sock"
+            shared = (
+                spec.kind in {"socket", "daemon"}
+                and (not spec.target or spec.target == str(local_socket))
+                and self.store.root == user_data_path("meshdeck", appauthor=False)
+            )
+            session = Session(spec, self.store, mirror_events=not shared)
             self.session = session
             snapshot = await asyncio.to_thread(session.start)
             if generation != self.generation:
@@ -1705,6 +1726,9 @@ class MeshDeckApp(App):
 
     def on_button_pressed(self, event: Button.Pressed):
         ident = event.button.id
+        if ident == "open-live":
+            self.action_live()
+            return
         if ident == "help-btn":
             self.action_open_help()
             return
