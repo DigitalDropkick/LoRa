@@ -488,7 +488,123 @@ function labMap(){
  $("lab-layer").onchange=draw;draw();
 }
 
-const pages=["Search","Field",...labTabs,"Receivers","Packets","Briefing","Survey","Model","Storage","Customize"];
+const planTabs=["Resilience","Repeater sites","Assignments"];
+const planDefaults={hours:168,removed:"",offline:false,height:12,peer:2,freq:915,power:20,gain:3,loss:1,sensitivity:-130};
+let planArgs={...planDefaults},planData;
+const planFields={height:"Site height · m",peer:"Peer height · m",freq:"Frequency · MHz",power:"TX · dBm",gain:"Net antenna gain · dB",loss:"Cable loss · dB",sensitivity:"Sensitivity · dBm"};
+const coord=p=>p.map(v=>v.toFixed(5)).join(", ");
+function planView(d){
+ const tabs=row(planTabs.filter(k=>k!==view).map(k=>button(k,"tab:"+k)).join("")+
+ '<select id="plan-hours" aria-label="History window">'+[24,168,720].map(h=>'<option value="'+h+'" '+(h===planArgs.hours?"selected":"")+'>'+h/24+' days</option>').join("")+'</select>'+button("Refresh","planRefresh"));
+ const header=tabs+'<p>'+date(d.at)+' · '+(planArgs.precise?"Precise positions":"Rounded to 0.01°. Enable precise locations on the map for finer planning.")+(d.limited?" · Limited history sample":"")+'</p>';
+ if(view==="Assignments"){
+  const saved=Object.entries(prefs).filter(([k])=>k.startsWith("assignment:")).sort().reverse();
+  return header+'<h3>Survey queue</h3>'+row(button("Map priorities","planMap")+button("Field survey","tab:Survey"))+
+  (operator?table(["Assignment","Area","State","Update"],saved.map(([k,v])=>[cell(v.label),button(coord([v.lat,v.lon]),"planSaved:"+k),v.state,button(v.state==="Done"?"Reopen":v.state==="Planned"?"Start":"Complete","planNext:"+k)])):"")+
+  '<h3>Recommended checks · '+d.total+' cells</h3><p>Showing up to 60. Visit only places you can access safely with permission. Timeouts and one-way evidence lead the queue. Older evidence gets up to 14 extra points. A GPS fix alone says nothing about reception. Status changes only update the journal.</p>'+
+  table(["Priority","Goal","Map","Evidence","Last seen","Queue"],d.tasks.map((t,i)=>[t.score,cell(t.reason),button(coord(t.position),"planTask:"+i),cell(t.counts),date(t.last),operator?button("Add","planAdd:"+i):"—"]));
+ }
+ if(view==="Repeater sites"){
+  const r=d.ranking;
+  return header+'<h3>Model a repeater</h3><div class="lab-controls">'+Object.entries(planFields).map(([k,v])=>'<label>'+v+'<input type="number" step="any" id="plan-'+k+'" value="'+planArgs[k]+'"></label>').join("")+'</div>'+
+  row(button("Drop a pin","planPin")+button("Draw search area","planBox")+(planArgs.area?button("Recalculate","planRefresh"):"")+button("Clear area","planClear"))+
+  '<p>Pick one point or two corners up to 1° apart. A 5 × 5 grid prioritizes sites with a base link. Scores give 10 per base, 4 per vulnerable peer, 3 per survey priority and 1 per other peer. Up to 24 located nodes and 12 survey targets.</p>'+
+  '<p>Model only · 120 terrain intervals, 60% first Fresnel clearance and ≥10 dB free-space margin. Height required is terrain clearance at the candidate end. Vegetation, buildings, interference and actual antenna patterns can change the result.</p>'+
+  (r?row(button("Map candidates","planMap")+'<strong>'+r.usable+' usable of '+r.tested+' sites · '+r.targets+' targets</strong>')+
+  (r.sites.length?r.sites.map((s,i)=>'<details '+(!i?"open":"")+'><summary>#'+(i+1)+' · '+coord(s.position)+' · '+s.score+' points · '+s.ground+' m elevation</summary>'+
+  row(button("Locate","planSite:"+i)+(operator?button("Queue visit","planVisit:"+i):""))+
+  '<p>Passing links · '+cell(s.counts)+' · '+s.unknown+' unavailable or under 30 m</p>'+
+  table(["Target","Class","km","Terrain","Fresnel m","Height needed m","Margin dB","Pass"],s.links.map(l=>[cell(l.target),l.kind,l.km,l.verdict,l.fresnel,l.required,l.margin,l.clear?"Yes":"—"]))+'</details>').join(""):'<p>No usable paths. Check terrain availability and target positions.</p>'):"");
+ }
+ const bases=Object.fromEntries(Object.entries(d.bases).map(([name,id])=>[id,name]));
+ const ids=[...new Set([...Object.keys(bases),...d.nodes.flatMap(n=>n.paths.flatMap(p=>p.path)),...d.trips.flatMap(t=>t.outbound)])];
+ const excluded=planArgs.removed.split(",");
+ const path=p=>p.map(n=>esc(bases[n]||n)).join(" → ");
+ return header+'<h3>Simulate an outage</h3><p>Select unavailable nodes. This only filters observed paths. No radio settings change.</p>'+
+ '<div class="plan-choices">'+ids.map(n=>'<label><input type="checkbox" name="plan-id" value="'+esc(n)+'" '+(excluded.includes(n)?"checked":"")+'>'+esc(bases[n]||n)+'</label>').join("")+'</div>'+
+ row('<label><input type="checkbox" id="plan-offline" '+(planArgs.offline?"checked":"")+'> No MQTT</label>'+button("Simulate","planRefresh")+button("Reset","planReset")+button("Map impact","planMap"))+
+ grid(["retained","alternate","MQTT only","no path","removed"].map(k=>tile(k,d.states[k]||0,"Senders")).join(""))+
+ '<p>Alternate means one or more observations were lost but an RF path remains. Only direct RF, complete trace return paths and MQTT observations qualify. '+d.unknown+' receptions lacked a complete RF path. No surviving recorded route does not prove isolation.</p>'+
+ '<h3>Shared RF dependencies</h3>'+table(["Relay","Senders relying on relay across all known RF paths"],Object.entries(d.critical).map(([n,v])=>[nodeButton(n),v]))+
+ '<h3>Sender paths</h3>'+table(["Sender","Scenario","Surviving RF bases","Recorded paths"],d.nodes.map(n=>[nodeButton(n.node),n.state,path(n.receivers).replaceAll(" → ",", ")||"—",n.paths.map(p=>(p.survives?"✓ ":"× ")+p.kind+" · "+path(p.path)+" ×"+p.count).join("<br>")]))+
+ '<h3>Round trips · '+d.trips.filter(t=>t.broken).length+' affected of '+d.trips.length+'</h3>'+table(["Time","Out","Return","Scenario"],d.trips.map(t=>[date(t.at),path(t.outbound),path(t.back),t.broken?"Affected":"Intact"]));
+}
+function planPick(box){
+ mapMode(true);const layer=overlay;let first;
+ player.textContent=box?"Tap two opposite corners":"Tap a candidate site";closeMap();
+ function pick(e){
+  if(layer!==overlay)return;
+  if(box&&!first){first=e.latlng;dot(first,"#77d6fd","First corner");player.firstChild.textContent="Tap opposite corner";return;}
+  const b=L.latLngBounds(first||e.latlng,e.latlng);
+  planArgs.area=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].join(",");
+  clearOverlay();open("Repeater sites");
+ }
+ map.on("click",pick);layer.once("remove",()=>map.off("click",pick));
+}
+function planPlot(focus,label){
+ const name=view,d=planData,points=[];
+ mapMode(true);
+ const marker=(pos,color,text,r=7)=>{if(pos){points.push(pos);dot(pos,color,text,r).bindPopup(tip(text));}};
+ if(focus)marker(focus,"#58efc4",label,10);
+ else if(name==="Assignments")d.tasks.forEach((t,i)=>marker(t.position,t.score>=75?"#ff9a65":"#75d5ff",(i+1)+" · "+t.reason));
+ else if(name==="Repeater sites"){
+  for(const [k,id] of Object.entries(d.bases))marker(d.positions[id],"#71cfff",k);
+  d.ranking.sites.forEach((s,i)=>marker(s.position,i?"#ffd680":"#54efbc","#"+(i+1)+" · "+s.score+" points",i?7:11));
+  for(const l of d.ranking.sites[0]?.links||[]){
+   const pos=l.kind==="survey"?d.tasks[+l.target-1]?.position:d.positions[l.target];
+   if(pos&&l.clear){points.push(pos);L.polyline([d.ranking.sites[0].position,pos],{pane:"stationPane",color:"#58efc4",weight:2,dashArray:"4 5"}).addTo(overlay);}
+  }
+ }else{
+  for(const n of d.nodes){
+   marker(d.positions[n.node],({"no path":"#fa696c","removed":"#888","MQTT only":"#bb93ff","alternate":"#ffcf72"})[n.state]||"#5adbb4",n.node+" · "+n.state);
+   for(const p of n.paths){
+    const line=p.path.map(id=>d.positions[id]);
+    if(p.kind!=="mqtt"&&line.every(Boolean))L.polyline(line,{pane:"stationPane",color:p.survives?"#5adbb4":"#fa696c",weight:2,interactive:false}).addTo(overlay);
+   }
+  }
+  for(const [k,id] of Object.entries(d.bases))marker(d.positions[id],planArgs.removed.includes(id)?"#888":"#71cfff",k,10);
+ }
+ player.innerHTML='<button id="plan-back">Back to report</button><small>'+cell(focus?label:name==="Resilience"?"Red lost · Gold alternate · Purple MQTT · Mint retained · Gray removed":name==="Assignments"?"Orange higher priority · Blue other visits":"Mint best candidate and modeled links · Gold runners-up")+'</small>';
+ if(!points.length)player.append("No located points");
+ $("plan-back").onclick=()=>{clearOverlay();open(name);};closeMap();
+ if(points.length)map.fitBounds(points,{padding:[35,35],maxZoom:planArgs.precise?16:12});
+}
+async function planAction(op,key){
+ const d=planData;
+ if(op==="planMap")return planPlot();
+ if(op==="planSaved"){const v=prefs[key];return planPlot([v.lat,v.lon],v.label);}
+ if(op==="planNext"){
+  const v=prefs[key];await save(key,{...v,state:({"Planned":"In progress","In progress":"Done","Done":"Planned"})[v.state]});return open(view);
+ }
+ if(["planSite","planTask","planVisit","planAdd"].includes(op)){
+  const t=["planSite","planVisit"].includes(op)?d.ranking.sites[+key]:d.tasks[+key];
+  const label=t.reason||"Evaluate repeater site · "+t.score+" points";
+  if(op==="planSite"||op==="planTask")return planPlot(t.position,label);
+  const [lat,lon]=t.position;
+  const exists=Object.entries(prefs).some(([k,v])=>k.startsWith("assignment:")&&v.state!=="Done"&&v.lat===lat&&v.lon===lon&&v.label===label);
+  if(exists)throw Error("This visit is already queued.");
+  await save("assignment:"+Date.now(),{lat,lon,label,state:"Planned",at:Date.now()/1000});return open("Assignments");
+ }
+ const next={...planArgs,hours:+$("plan-hours").value};
+ if(view==="Resilience"){
+  next.removed=[...body.querySelectorAll('input[name="plan-id"]:checked')].map(el=>el.value).join(",");
+  if(next.removed.split(",").length>64)throw Error("Select at most 64 nodes.");
+  next.offline=$("plan-offline").checked;
+ }
+ if(view==="Repeater sites"){
+  for(const k of Object.keys(planFields)){
+   next[k]=$("plan-"+k).valueAsNumber;
+   if(!Number.isFinite(next[k]))throw Error("Check the radio parameters.");
+  }
+ }
+ if(op==="planClear")delete next.area;
+ if(op==="planReset"){next.removed="";next.offline=false;}
+ planArgs=next;
+ if(op==="planBox"||op==="planPin")return planPick(op==="planBox");
+ return open(view);
+}
+
+const pages=["Search","Field",...labTabs,...planTabs,"Receivers","Packets","Briefing","Survey","Model","Storage","Customize"];
 async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
  const turn=++rev;view=name;selected=id;
  if(id)lastNode=id;
@@ -498,6 +614,18 @@ async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
  if(!live){body.innerHTML="<p>Reading station history…</p>";panel.scrollTop=0;}
  tabs.innerHTML=[...pages,...(lastNode?["Profile"]:[])].map(k=>button(k,"tab:"+k,'aria-pressed="'+(view===k)+'"')).join("");
  try{
+  if(planTabs.includes(name)){
+   if(!live)body.innerHTML="<p>Reading routes and survey evidence…</p>";
+   planArgs.precise=!!$("map-precise")?.checked;
+   const params={...planArgs};
+   if(name!=="Repeater sites")delete params.area;
+   if(name!=="Resilience"){params.removed="";params.offline=false;}
+   try{
+    const data=await get("/api/station/plan?"+new URLSearchParams(params));
+    if(turn!==rev)return;
+    planData=data;body.innerHTML=planView(data);return;
+   }catch(e){if(turn===rev)planArgs={...planDefaults};throw e;}
+  }
   if(labTabs.includes(name)){
    const b=Math.floor(Date.now()/60000)*60;
    labRange??={a:b-86400,b,hours:24};
@@ -511,7 +639,7 @@ async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
    $("st-window").onchange=e=>open("Field","",+e.target.value);
    $("field-match").onchange=drawGroups;$("field-node").oninput=drawGroups;drawGroups();return;
   }
-  if(name==="Survey"){body.innerHTML=surveyView();return;}
+  if(name==="Survey"){body.innerHTML=button("Survey queue","tab:Assignments")+surveyView();return;}
   if(name==="Model"){body.innerHTML=model();return;}
   if(name==="Customize"){body.innerHTML=tools();return;}
   if(name==="Storage"){
@@ -545,6 +673,7 @@ function area(){return {bounds:requestArea,detail:$("st-resolution").value,stora
 async function act(action){
  const [op,...args]=action.split(":"),key=args.join(":"),hours=+($("st-window")?.value??24);
  if(op==="tab")return key==="Field"?open("Field","",0):open(key,key==="Profile"?lastNode:"");
+ if(op.startsWith("plan"))return planAction(op,key);
  if(op==="labMap")return labMap();
  if(["labCompare","labLatest","labEvent","labSave"].includes(op)){
   const h=+$("lab-hours").value,now=Math.floor(Date.now()/60000)*60;
@@ -636,7 +765,7 @@ async function home(){
  const quiet=alerts.quiet>alerts.wake?clock>=alerts.quiet||clock<alerts.wake:clock>=alerts.quiet&&clock<alerts.wake;
  const silent=Object.keys(prefs).filter(k=>k.startsWith("profile:")&&prefs[k].watch).map(k=>k.slice(8)).filter(id=>!d.records.some(r=>r.node===id&&now/1000-r.last<(alerts.hours||12)*3600));
  const warnings=[...silent,...d.heartbeat.filter(r=>!r.connected||now/1000-r.last>300).map(r=>r.receiver)];
- $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Antenna Lab","tab:Antenna Lab")+button("Time machine","tab:Time machine")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
+ $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Planning","tab:Resilience")+button("Antenna Lab","tab:Antenna Lab")+button("Time machine","tab:Time machine")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
  const id=warnings.sort().join(",");
  if(previousAlerts!==null&&id!==previousAlerts&&!quiet&&window.Notification?.permission==="granted")new Notification("MeshDeck",{body:warnings.length?warnings.length+" station checks need attention":"Station checks recovered"});
  previousAlerts=id;

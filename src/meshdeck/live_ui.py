@@ -299,6 +299,69 @@ class NodeProfile(QuestionScreen):
             self.run_worker(self.load_report())
 
 
+class PlanScreen(ModalScreen):
+    BINDINGS = [
+        ("escape", "dismiss", "Back"),
+        ("1", "scenario('rook')", "Lose Rook"),
+        ("2", "scenario('solar')", "Lose Solar"),
+        ("3", "scenario('mqtt')", "Offline"),
+        ("0", "scenario('')", "Reset"),
+    ]
+    CSS = """PlanScreen {background:#09151f;padding:1;}
+    PlanScreen RichLog {height:1fr;}
+    PlanScreen Static {height:auto;color:#74e4c1;}"""
+
+    def __init__(self, path, stations):
+        super().__init__()
+        self.path, self.stations = path, stations
+        self.busy = False
+
+    def compose(self):
+        yield Static("PLAN · 7 days    0 Reset   1 Lose Rook   2 Lose Solar   3 No MQTT   Esc Back")
+        yield RichLog(wrap=True, markup=False, highlight=False)
+
+    def on_mount(self):
+        self.query_one(RichLog).focus()
+        self.action_scenario("")
+
+    def action_scenario(self, key):
+        if not self.busy:
+            self.busy = True
+            self.run_worker(self.load(key))
+
+    async def load(self, key):
+        from meshdeck.relay_plan import read
+
+        log = self.query_one(RichLog)
+        log.clear()
+        log.write("Reading recorded paths…")
+        try:
+            removed = [self.stations[key]] if key in self.stations else []
+            d = await asyncio.to_thread(read, self.path, self.stations, 168, removed, key == "mqtt")
+            log.clear()
+            log.write(
+                Text(
+                    "Scenario · " + (key or "baseline") + " removed" if key else "Baseline",
+                    style="bold cyan",
+                )
+            )
+            log.write("Observed paths only · " + str(dict(d["states"])))
+            if d["limited"]:
+                log.write("Limited sample")
+            log.write("No surviving recorded route is not proof of isolation.")
+            log.write("Critical RF relays · " + str(d["critical"]))
+            log.write("Survey priorities · approximate locations")
+            for t in d["tasks"][:6]:
+                log.write(f"{t['reason']} · {t['position']}")
+            for r in d["nodes"]:
+                log.write(f"{r['node']}   {r['state']}   {len(r['paths'])} paths")
+            log.scroll_home(animate=False)
+        except (OSError, sqlite3.Error, ValueError):
+            log.write("Planning records unavailable")
+        finally:
+            self.busy = False
+
+
 class LabScreen(QuestionScreen):
     BINDINGS = [("escape", "dismiss", "Back")]
     CSS = """LabScreen { background: #09151f; padding: 1; }
@@ -449,6 +512,7 @@ class LiveScreen(ModalScreen):
 
     BINDINGS = [
         ("n", "profile", "Node profile"),
+        ("p", "plan", "Planning"),
         ("a", "lab", "Antenna Lab"),
         ("f", "field", "Field"),
         ("1", "choose('observations')", "Packets"),
@@ -529,7 +593,8 @@ class LiveScreen(ModalScreen):
             yield Button("Live", id="live-now")
             yield Button("Older ]", id="live-older", disabled=True)
         yield Static(
-            "A Lab   F Field   N Profile   Space Freeze   C Controls   Q Quit", id="live-help"
+            "P Plan   A Lab   F Field   N Profile   Space Freeze   C Controls   Q Quit",
+            id="live-help",
         )
 
     def on_mount(self):
@@ -653,6 +718,9 @@ class LiveScreen(ModalScreen):
         self.page = 0
         self.reset_view()
         self.query_one(DataTable).focus()
+
+    def action_plan(self):
+        self.app.push_screen(PlanScreen(self.path, self.stations))
 
     def action_lab(self):
         self.app.push_screen(LabScreen(self.path, self.stations))

@@ -74,6 +74,65 @@ def create_app(
         desk = Desk(data.history, workspace)
         app.include_router(desk.router)
 
+        @app.get("/api/station/plan")
+        def plan(
+            hours: int = Query(168, ge=1, le=720),
+            precise: bool = False,
+            removed: str = Query("", max_length=639),
+            offline: bool = False,
+            area: str = Query("", max_length=120),
+            height: float = Query(12, ge=1, le=500),
+            peer: float = Query(2, ge=1, le=500),
+            freq: float = Query(915, ge=100, le=2500),
+            power: float = Query(20, ge=-30, le=50),
+            gain: float = Query(3, ge=-30, le=40),
+            loss: float = Query(1, ge=0, le=60),
+            sensitivity: float = Query(-130, ge=-160, le=-50),
+        ):
+            import sqlite3
+
+            from meshdeck import relay_plan, terrain
+            from meshdeck.model import MeshError
+            from meshdeck.station_history import NODE
+            from meshdeck.workspace import station_names
+
+            exclude = removed.split(",") if removed else []
+            if any(not NODE.fullmatch(n) for n in exclude):
+                raise HTTPException(400, "Invalid node")
+            if not desk.slot.acquire(timeout=5):
+                raise HTTPException(429, "Station busy")
+            try:
+                d = relay_plan.read(
+                    desk.path, station_names(), hours, exclude, offline, precise, history.folder
+                )
+            except (sqlite3.Error, OSError, ValueError):
+                raise HTTPException(503, "Planning records unavailable") from None
+            finally:
+                desk.slot.release()
+            if area:
+                try:
+                    south, west, north, east = map(float, area.split(","))
+                    if not (-90 <= south <= north <= 90 and -180 <= west <= east <= 180):
+                        raise ValueError
+                    d["ranking"] = terrain_report(
+                        relay_plan.rank,
+                        d,
+                        (south, west, north, east),
+                        terrain.default_terrain_dir(Path(desk.path).parent),
+                        height,
+                        peer,
+                        freq,
+                        power,
+                        gain,
+                        loss,
+                        sensitivity,
+                    )
+                except ValueError:
+                    raise HTTPException(400, "Choose an area at most one degree across.") from None
+                except (OSError, MeshError):
+                    raise HTTPException(503, "Check the local terrain tiles.") from None
+            return d
+
         @app.get("/api/station/field")
         def field_report(hours: int = Query(0, ge=0, le=87600), precise: bool = False):
             import sqlite3

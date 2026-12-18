@@ -82,7 +82,8 @@ def _read_verified_tile(tdir: Path, name: str) -> bytes | None:
     return _load_tile(path.resolve(), st.st_mtime_ns, st.st_ino, str(entry["sha256"]).lower())
 
 
-@lru_cache(maxsize=1)
+# A search spanning tile boundaries otherwise rereads and hashes every crossing.
+@lru_cache(maxsize=4)
 def _load_tile(path: Path, mtime_ns: int, inode: int, expected_hash: str) -> bytes:
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_hash:

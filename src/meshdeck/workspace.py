@@ -41,7 +41,7 @@ def preferences(folder, change=None):
             key, value = change
             if not re.fullmatch(
                 r"(?:profile:![0-9a-f]{8}|hardware:[0-9]{10,15}|"
-                r"map:[\w -]{1,40}|layout|alerts|survey:[0-9]{10,15})",
+                r"assignment:[0-9]{10,15}|map:[\w -]{1,40}|layout|alerts|survey:[0-9]{10,15})",
                 key,
             ):
                 raise ValueError
@@ -53,6 +53,16 @@ def preferences(folder, change=None):
                 for field, limit in (("note", 1200), ("tags", 100)):
                     if not isinstance(value[field], str) or len(value[field]) > limit:
                         raise ValueError
+            elif key.startswith("assignment:"):
+                if set(value) != {"lat", "lon", "label", "state", "at"}:
+                    raise ValueError
+                if value["state"] not in ("Planned", "In progress", "Done"):
+                    raise ValueError
+                bounded(value["lat"], -90, 90)
+                bounded(value["lon"], -180, 180)
+                bounded(value["at"], 1, 1e11)
+                if not isinstance(value["label"], str) or not 1 <= len(value["label"]) <= 100:
+                    raise ValueError
             elif key.startswith("hardware:"):
                 if (
                     set(value) != {"note", "at"}

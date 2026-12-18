@@ -308,3 +308,31 @@ recent located Pocket receptions per window. Kestrel receives the typed
 question plus aggregate statistics, including up to 150 B signal bands.
 The automatic comparison summary excludes journal notes, coordinates,
 node identifiers and packet contents. Radio transmissions are never needed.
+
+### Planning on retained evidence
+
+Open **Planning** on the dashboard. Select **Resilience** to simulate losing
+one or more nodes or MQTT. The terminal shortcut **P** offers a seven-day
+summary with 1 for Rook, 2 for Solar, 3 for MQTT and 0 to reset. No scenario
+changes a radio. Only direct receptions and verified trace returns count as
+complete RF paths. The round-trip table checks both directions separately
+from inbound reach. Results describe observed dependencies, not guaranteed
+future routing. Windows include up to 25,000 observations and 500 traces
+per base, plus the Field report's bounded survey history.
+
+**Repeater sites** evaluates a pin or a 5 × 5 grid over a rectangle up to
+one degree across. Enable precise locations first for finer planning. The
+model uses the latest in-window node positions, assumed heights and a
+one-way free-space budget with combined gain and cable losses. A passing
+target needs 60% first Fresnel clearance and 10 dB spare link budget.
+The height column estimates terrain clearance only. Local elevation tiles
+are required. The shortlist favors a base link, then weights bases 10,
+peers with fewer than two observed RF receivers 4, survey targets 3 and
+other nodes 1. It considers at most 24 peers including bases, and the first
+12 assignment cells. A modeled link requires on-site validation.
+
+**Assignments** prioritizes GPS cells with timeouts, one-way evidence
+and incomplete sampling. Record a visit from a recommendation or a
+candidate site. Planned, In progress and Done are manual operator states
+in the private workspace. Open Field survey to record a track separately.
+No background location collection or radio requests start from planning.
