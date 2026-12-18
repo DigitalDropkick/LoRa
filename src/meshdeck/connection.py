@@ -8,6 +8,7 @@ import logging
 import multiprocessing as mp
 import os
 import socket
+import sqlite3
 import threading
 import time
 import uuid
@@ -362,6 +363,29 @@ class Session:
 
     def _event(self, event):
         from meshdeck.shell_transport import reserved
+
+        if event.get("kind") == "native_history":
+            # Local worker only. Never enqueue for callbacks, shell, AI, or web clients.
+            if (
+                self.scope
+                and self.mirror_events
+                and isinstance(self.client, WorkerClient)
+                and self.client.native
+                and not self.client.closed
+            ):
+                record = event.get("record")
+                if (
+                    isinstance(record, dict)
+                    and record.get("kind") in {"message", "telemetry", "ack"}
+                    and not reserved(record)
+                ):
+                    try:
+                        self.store.record(self.scope, record)
+                    except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+                        logging.getLogger(__name__).warning(
+                            "Desktop history write failed (%s)", type(exc).__name__
+                        )
+            return
 
         # Refresh received signal metadata before a reserved request reads its snapshot.
         # Authentication still uses only the original firmware packet evidence.

@@ -140,6 +140,7 @@ class Fleet:
                 controller.start_thread()
                 while not self.stop.wait(30) and session.connected:
                     if getattr(session.client, "native", False):
+                        self.store.station_heartbeat(session.snapshot, True, time.time())
                         continue
                     session.call("snapshot")
                     if not matches(session, self.ids["solar"]):

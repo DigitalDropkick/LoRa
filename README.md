@@ -364,8 +364,10 @@ Use **New message · Rook** to open MeshDeck's reviewed composer.
 Native sends and configuration changes affect the selected radio. For
 either radio, add 127.0.0.1 on port 4403 under Network within three minutes.
 A running sweep on that radio blocks the handoff. Once connected, the other
-collector keeps running. Messages received only in the temporary session
-may be missing from MeshDeck history. To start a DM, select a recipient
+collector keeps running. MeshDeck records radio-decoded text for this
+station and its channels, submitted messages and incoming telemetry in the
+selected radio's local history. Desktop's own profile remains temporary.
+Ordinary passive Solar collection still omits chat bodies. To start a DM, select a recipient
 under Nodes and look for Direct Message in Actions. Some nodes lack an
 eligible messaging path.
 

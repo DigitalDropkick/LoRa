@@ -1257,7 +1257,7 @@ class RadioDaemon:
             try:
                 self.monitor.tick(
                     self.session.snapshot,
-                    self.session.connected and not getattr(self.session.client, "native", False),
+                    self.session.connected,
                 )
                 self.monitor_error = False
             except Exception:

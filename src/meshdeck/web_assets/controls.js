@@ -215,13 +215,13 @@
   async function start(mode="shared"){
     const direct=mode!=="shared";
     const name=mode==="rook"?"Rook":"Solar";
-    if(direct&&!confirm("Give Meshtastic Desktop control of "+name+" for up to 30 minutes? Native sends and settings will be real. Collection pauses on this radio while connected. Disabling its link may require physical recovery."))return;
+    if(direct&&!confirm("Give Meshtastic Desktop control of "+name+" for up to 30 minutes? Native sends and settings will be real. MeshDeck saves supported messages and telemetry locally. Other MeshDeck commands pause. Disabling its link may require physical recovery."))return;
     stop();
     el("compose").hidden=direct;
     const current=epoch;
     state.textContent="Connecting…";
     for(const id of ["shared","rook","solar"])el(id).setAttribute("aria-pressed",String(id===mode));
-    hint.textContent=direct?name+" direct · Connect → Network → Add device manually → 127.0.0.1 port 4403 within 3 minutes. Back ends control and requests collection. Temporary session, no saved history.":sharedHint;
+    hint.textContent=direct?name+" direct · Connect → Network → Add device manually → 127.0.0.1 port 4403 within 3 minutes. Back returns control to MeshDeck. Desktop history is temporary. MeshDeck retains supported messages and telemetry.":sharedHint;
     el("scale").textContent="Zoom";
     try{
       for(let i=0;await availability();i++){

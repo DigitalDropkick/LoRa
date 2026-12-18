@@ -133,3 +133,141 @@ def test_selected_worker_eof_returns_control(monkeypatch):
         a.close()
         b.close()
         client.close()
+
+
+def native_packet(sender, target, ident, port, body, **kwargs):
+    return pb.MeshPacket(
+        **{"from": sender},
+        to=target,
+        id=ident,
+        channel=0,
+        rx_snr=4.5,
+        decoded=pb.Data(portnum=port, payload=body, **kwargs),
+    )
+
+
+@pytest.mark.parametrize("solar", [False, True])
+def test_native_history_end_to_end(tmp_path, solar, monkeypatch):
+    from meshtastic.protobuf import portnums_pb2 as ports
+    from meshtastic.protobuf import telemetry_pb2
+
+    from meshdeck.connection import Session
+    from meshdeck.fleet import SolarSession
+    from meshdeck.storage import Store
+
+    radio, sent = mock_radio(solar)
+    pin = hashlib.sha256(b"a" * 32).hexdigest()
+    monkeypatch.setattr(
+        "meshdeck.live_ui.station_ids", lambda: {"solar" if solar else "rook": "!00000001"}
+    )
+    monkeypatch.setattr(
+        "meshdeck.operator_radio.policy", lambda: {"solar" if solar else "local": pin}
+    )
+    calls = []
+    store = Store(tmp_path)
+    session = (SolarSession if solar else Session)(radio.spec, store, on_event=calls.append)
+    session.scope = "radio:!00000001"
+    session.client = object.__new__(WorkerClient)
+    session.client.native = True
+    session.client.closed = False
+    radio.emit = session._event
+    a, b = socket.socketpair()
+    try:
+        with a, b:
+            b.settimeout(3)
+            t = threading.Thread(target=native.bridge, args=(radio, a))
+            t.start()
+            assert b.recv(1) == b"Y"
+
+            def inbound(packet):
+                data = pb.FromRadio(packet=packet)
+                radio.iface._handleFromRadio(data.SerializeToString())
+                assert b.recv(1024) == frame(data)
+
+            for _ in range(2):
+                inbound(native_packet(2, 1, 33, ports.TEXT_MESSAGE_APP, b"test", reply_id=9))
+                telemetry = telemetry_pb2.Telemetry(time=123)
+                telemetry.device_metrics.battery_level = 75
+                inbound(
+                    native_packet(
+                        2, 0xFFFFFFFF, 34, ports.TELEMETRY_APP, telemetry.SerializeToString()
+                    )
+                )
+            inbound(native_packet(2, 0xFFFFFFFF, 35, ports.TEXT_MESSAGE_APP, b"channel"))
+            inbound(native_packet(2, 1, 36, ports.TEXT_MESSAGE_APP, b" !sh secret"))
+            inbound(native_packet(2, 3, 37, ports.TEXT_MESSAGE_APP, b"unrelated"))
+            inbound(native_packet(2, 1, 38, ports.ADMIN_APP, b"secret"))
+            inbound(native_packet(2, 1, 39, ports.TELEMETRY_APP, b"\xff"))
+            inbound(pb.MeshPacket(encrypted=b"opaque"))
+            outbound = pb.ToRadio(packet=native_packet(0, 2, 41, ports.TEXT_MESSAGE_APP, b"reply"))
+            outbound.packet.want_ack = True
+            b.sendall(frame(outbound))
+            inbound(native_packet(1, 2, 41, ports.TEXT_MESSAGE_APP, b"echo"))
+            inbound(
+                native_packet(
+                    2,
+                    1,
+                    42,
+                    ports.ROUTING_APP,
+                    pb.Routing(error_reason=0).SerializeToString(),
+                    request_id=41,
+                )
+            )
+            b.sendall(frame(pb.ToRadio(disconnect=True)))
+            t.join(3)
+            assert not t.is_alive()
+        assert sent == [outbound]
+        assert not calls and not session.events
+        messages = store.history(session.scope)
+        assert {m["text"] for m in messages} == {"test", "channel", "reply"}
+        assert len(messages) == 3
+        assert next(m for m in messages if m["text"] == "test")["reply_id"] == 9
+        assert store.history(session.scope, channel=0)[0]["text"] == "channel"
+        assert store.message_status(session.scope, 41) == "acknowledged"
+        assert not store.history("radio:!00000002")
+        rows = store.observation_history(session.scope)
+        assert len(rows) == 4
+        assert all("text" not in row["evidence"] for row in rows)
+        metric = next(row for row in rows if row["kind"] == "telemetry")
+        assert metric["measurements"]["deviceMetrics"]["batteryLevel"] == 75
+        assert metric["measurement_time"] == 123
+        assert metric["evidence"]["snr"] == 4.5
+    finally:
+        store.close()
+
+
+def test_native_history_zero_ids_and_failed_storage(tmp_path, caplog):
+    import sqlite3
+
+    from meshdeck.connection import Session
+    from meshdeck.native_history import normalize
+    from meshdeck.storage import Store
+
+    store = Store(tmp_path)
+    try:
+        session = Session(None, store)
+        session.scope = "radio:!00000001"
+        session.client = object.__new__(WorkerClient)
+        session.client.closed = False
+        msg = native_packet(0, 2, 0, 1, b"synthetic text")
+        record = normalize(msg, 1, True)
+        event = {"kind": "native_history", "record": record}
+        session._event(event)
+        assert not store.history(session.scope)
+        session.client.native = True
+        session._event(event)
+        session._event(dict(event, record=normalize(msg, 1, True)))
+        rows = store.history(session.scope)
+        assert len(rows) == 2 and all(
+            m["status"] == "unconfirmed" and m["packet_id"] < 0 for m in rows
+        )
+
+        def unavailable(*args):
+            raise sqlite3.OperationalError("synthetic text")
+
+        store.record = unavailable
+        session._event(event)
+        assert "OperationalError" in caplog.text and "synthetic text" not in caplog.text
+        assert not session.events
+    finally:
+        store.close()

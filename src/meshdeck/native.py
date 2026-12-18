@@ -33,14 +33,23 @@ def verified(radio, pins, ids):
 
 def bridge(radio, link):
     """Runs in the selected SDK child only. Always retire that child after use."""
-    from meshtastic.protobuf import mesh_pb2
-
     from meshdeck.live_ui import station_ids
+    from meshdeck.native_history import NativeHistory
     from meshdeck.operator_radio import policy
 
     pins, ids = policy(), station_ids()
     if not verified(radio, pins, ids):
         return
+    history = NativeHistory(radio)
+    try:
+        _relay(radio, link, pins, ids, history)
+    finally:
+        history.close()
+
+
+def _relay(radio, link, pins, ids, history):
+    from meshtastic.protobuf import mesh_pb2
+
     iface = radio.iface
     send = iface._sendToRadioImpl
     link.settimeout(4)
@@ -49,6 +58,7 @@ def bridge(radio, link):
         try:
             if not 0 < len(data) <= 512:
                 raise ValueError
+            history.capture(data)
             link.sendall(b"\x94\xc3" + len(data).to_bytes(2, "big") + bytes(data))
         except (OSError, ValueError):
             link.close()
@@ -87,6 +97,7 @@ def bridge(radio, link):
             if frame.disconnect or not verified(radio, pins, ids):
                 return
             send(frame)
+            history.capture(frame, outgoing=True)
 
 
 def handoff(daemon, link, name):
@@ -128,7 +139,7 @@ def handoff(daemon, link, name):
         timer = threading.Timer(1815, reap)
         timer.daemon = True
         timer.start()
-        daemon.store.station_heartbeat(session.snapshot, False, time.time())
+        daemon.store.station_heartbeat(session.snapshot, session.connected, time.time())
 
 
 def serve(daemon):

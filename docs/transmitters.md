@@ -82,7 +82,12 @@ on duty. A running sweep on the selected radio blocks handoff.
 Desktop can send messages, issue admin requests and change radio configuration.
 Its own protocol behavior, rate settings and hop limits apply. MeshDeck's review
 dialogs and sweep pacing do not govern native actions. Desktop uses a temporary
-profile. Messages during control may be absent from MeshDeck history. Avoid
+profile. While connected, a bounded local writer saves supported text,
+routing acknowledgments and received telemetry under the selected scope.
+The writer never invokes responders, shell commands or the transmit queue.
+It skips reserved shell traffic, unrelated DMs, opaque packets and configuration.
+Submission does not guarantee delivery. A full buffer, interrupted transport
+or failed storage can leave gaps. Avoid
 changing transport, identity or power settings if automatic reconnection matters.
 
 Disconnect, close Desktop or choose Back to MeshDeck to release the worker.
