@@ -9,7 +9,7 @@ from textual.widgets import Button, DataTable, Input, RichLog, Select, Static, T
 from meshdeck.demo import DemoRadio
 from meshdeck.model import ConnectionSpec
 from meshdeck.storage import Store
-from meshdeck.ui import MeshDeckApp
+from meshdeck.ui import Confirm, MeshDeckApp
 
 
 async def ready(predicate, seconds=3):
@@ -203,9 +203,19 @@ async def test_node_filter_radar_quick_dm_and_message_history(tmp_path):
         composer.value = "!sh .vitals"
         app.query_one("#conversation", Select).value = "ch:0"
         await pilot.pause()
-        assert "broadcast is rejected" in str(app.query_one("#byte-count", Static).render())
+        assert composer.value == ""
+        composer.value = "!sh .other"
+        await pilot.pause()
+        assert "Public text" in str(app.query_one("#byte-count", Static).render())
+        sends = sum(op == "send" for op, _ in app.session.calls)
+        await pilot.press("enter")
+        assert isinstance(app.screen, Confirm)
+        await pilot.press("escape")
+        assert sum(op == "send" for op, _ in app.session.calls) == sends
+        assert composer.value == "!sh .other"
         app.query_one("#conversation", Select).value = "!12340002"
         await pilot.pause()
+        assert composer.value == "!sh .vitals"
         assert "Run word: vitals" in str(app.query_one("#byte-count", Static).render())
     store.close()
 
@@ -258,4 +268,76 @@ async def test_unread_snapshot_tags_and_offline_shell_at_80_columns(tmp_path):
         assert "encryption unconfirmed" in unknown and "⏳" in unknown
         assert "✕" in app.message_tags({"status": "failed: timeout", "channel": 0})
         assert app.query_one("#send").region.right <= 80
+    store.close()
+
+
+async def test_private_draft_survives_lost_peer_and_reappears_only_for_that_peer(tmp_path):
+    store = Store(tmp_path)
+    app = MeshDeckApp(store)
+    async with app.run_test(size=(50, 20)) as pilot:
+        install_session(app)
+        await pilot.pause()
+        selection = app.view("#conversation", Select)
+        composer = app.view("#message", Input)
+        reply = app.view("#reply-id", Input)
+        selection.value = "!12340002"
+        await pilot.pause()
+        composer.value = "DM draft"
+        reply.value = "42"
+        fresh = copy.deepcopy(app.snap)
+        fresh["nodes"].pop(1)
+        app.accept_snapshot(fresh)
+        await pilot.pause()
+        assert not isinstance(selection.value, str)
+        assert composer.value == reply.value == ""
+        assert app.view("#send", Button).disabled
+        app.send_message()
+        selection.value = "ch:0"
+        await pilot.pause()
+        assert composer.value == reply.value == ""
+        app.accept_snapshot(app.session.snapshot)
+        selection.value = "!12340002"
+        await pilot.pause()
+        assert (composer.value, reply.value) == ("DM draft", "42")
+        composer.focus()
+        reply.value = "9" * 5000
+        await pilot.press("enter")
+        reply.value = ""
+        composer.value = "é" * 117
+        await pilot.press("enter")
+        assert not any(op == "send" for op, _ in app.session.calls)
+    store.close()
+
+
+async def test_navigation_resize_focus_and_refresh(tmp_path):
+    store = Store(tmp_path)
+    app = MeshDeckApp(store)
+    async with app.run_test(size=(50, 20)) as pilot:
+        install_session(app)
+        await pilot.pause()
+        for width in (50, 80, 120):
+            await pilot.resize_terminal(width, 25)
+            await pilot.pause()
+            for button in app.view("#five-nav").query(Button):
+                assert button.region.width >= len(str(button.label))
+                assert button.region.right <= width
+            assert len(app.query("#five-nav Button.current")) == 1
+        await pilot.click("#nav-nodes")
+        await pilot.press("/", "r", "escape")
+        assert app.focused.id == "nodes-table"
+        assert app.view("#node-filter", Input).value == "r"
+        await pilot.press("9", "r", "p", "t", "5", "/")
+        assert app.focused.id == "setting-filter"
+        await pilot.press("l", "o", "r", "a", "escape", "enter")
+        await pilot.pause()
+        assert app.selected_setting
+        app.render_snapshot()
+        await pilot.pause()
+        assert app.selected_setting
+        await pilot.press("down")
+        assert app.selected_setting is None
+        assert app.view("#setting-review", Button).disabled
+        assert not any(
+            op in {"traceroute", "position_request", "telemetry"} for op, _ in app.session.calls
+        )
     store.close()

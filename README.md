@@ -94,9 +94,27 @@ need separate testing. Bluetooth pairing is handled by the operating system.
 | Fixed position and waypoint broadcast | CLI | `position-set`, `waypoint` |
 | Connection profiles | Launch with `--profile` | `profiles` |
 
-In the UI, use Tab/Shift+Tab to move, Enter to select a table row or send a
-message, Ctrl+R to refresh, Ctrl+D to disconnect, and Ctrl+Q to quit. Minimum
-terminal size: 80×24; 120×40 is more comfortable. Clicks work too.
+### Terminal shortcuts
+
+Use the numbered bar or press **0** Home, **1** Messages, **2** Nodes,
+**3** Channels, **4** Map, **5** Settings, **6** Device, **7** Shell,
+**8** Network or **9** Activity. At 50×20 the bar wraps into two rows.
+Scroll wide tables horizontally or expand a Network panel with **F10**.
+**Esc** restores the panel or leaves a text field. **?** or **F1** opens Help.
+
+- **Tab** and **Shift+Tab** move focus. In Nodes and Settings, **/** opens
+  the filter. Press **Esc** to return to the rows with the filter applied.
+- In Nodes, arrows show details. **Enter** or **m** opens a DM. **t**, **p**
+  and **r** request telemetry, position and a trace. **f** reviews a favorite.
+- In Messages, **m** focuses the composer and **r** replies to the latest
+  incoming packet. **Enter** sends. Drafts, reply IDs and sent history stay
+  in memory per radio and conversation for this run. A missing recipient
+  leaves the selector blank. Choose the peer again to retrieve the draft.
+- Home opens the Network sweep controls. Preview applies the current filters.
+  Starting or resuming a sweep sends radio traffic after confirmation.
+  Sweeps and automatic delivery of queued messages need a running daemon.
+- **Ctrl+R** refreshes, **Ctrl+D** disconnects and **Ctrl+Q** quits.
+  Click the MeshDeck name or press **Ctrl+P** for the command menu.
 
 ```bash
 meshdeck --profile Frankenstein --json info

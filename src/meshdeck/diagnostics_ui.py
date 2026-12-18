@@ -98,32 +98,37 @@ class DiagnosticsPane(VerticalScroll):
     BINDINGS = [("f10", "maximize", "Expand panel"), ("escape", "restore", "Restore panels")]
     DEFAULT_CSS = """
     DiagnosticsPane { height: 1fr; }
-    DiagnosticsPane .diag-line { height: 3; }
+    DiagnosticsPane .diag-line { height: 1; margin-bottom: 1; }
+    DiagnosticsPane .diag-line Button { min-width: 5; padding: 0; width: 1fr; }
+    #diag-subnav { margin: 0; }
+    #diag-subnav Button.current { background: #285847; color: #9dffda; text-style: bold; }
+    #diag-subview-box { height: auto; color: #a5dafa; }
+    #diag-preview { height: auto; color: #ffc87b; }
+    DiagnosticsPane .diag-line Input { margin-right: 1; }
     DiagnosticsPane .diag-line Input, DiagnosticsPane .diag-line Select {
         width: 1fr; min-width: 8;
     }
     DiagnosticsPane Button { min-width: 8; }
-    #diag-summary { height: 3; padding: 0 1; }
+    #diag-summary { height: auto; padding: 0 1; }
     #diag-next { height: auto; max-height: 8; padding: 0 1; }
-    #diag-health, #diag-sweep-status { height: 1; padding: 0 1; }
+    #diag-health, #diag-sweep-status { height: auto; padding: 0 1; }
     #diag-controls { height: auto; padding: 0; }
-    #diag-panels { height: 1fr; min-height: 15; }
-    DiagnosticsPane .diag-panel { height: 1fr; min-height: 5; border: round #244a54; }
-    DiagnosticsPane .panel-title { height: 3; }
-    DiagnosticsPane .panel-title Label { width: 1fr; padding: 1 1; }
+    #diag-panels { height: 1fr; min-height: 24; }
+    DiagnosticsPane .diag-panel { height: 1fr; min-height: 8; border: round #244a54; }
+    DiagnosticsPane .panel-title { height: 1; }
+    DiagnosticsPane .panel-title Label { width: 1fr; padding: 0 1; }
     DiagnosticsPane .panel-title Button { width: 10; min-width: 8; }
     #diag-nodes, #diag-history, #diag-route-scroll { height: 1fr; }
     #diag-detail, #diag-raw, #diag-compare { height: auto; padding: 0 1; }
-    DiagnosticsPane.compact #diag-route-panel, DiagnosticsPane.compact #diag-health,
-    DiagnosticsPane.compact #diag-next-panel {
+    DiagnosticsPane.compact #diag-route-panel {
         display: none;
     }
-    DiagnosticsPane.compact #diag-summary { height: 2; }
+    DiagnosticsPane.compact.expanded #diag-route-panel.maximized { display: block; }
     DiagnosticsPane.compact .panel-title { height: 1; }
     #diag-monitor-scroll { height: auto; max-height: 12; }
     DiagnosticsPane.compact .panel-title Label { padding: 0 1; }
     DiagnosticsPane.compact .panel-title Button { height: 1; border: none; padding: 0; }
-    DiagnosticsPane.compact #diag-panels { min-height: 10; }
+    DiagnosticsPane.compact #diag-panels { min-height: 16; }
     DiagnosticsPane.expanded #diag-summary, DiagnosticsPane.expanded #diag-health,
     DiagnosticsPane.expanded #diag-controls, DiagnosticsPane.expanded #diag-sweep-status,
     DiagnosticsPane.expanded #diag-monitoring, DiagnosticsPane.expanded #diag-next-panel,
@@ -144,14 +149,17 @@ class DiagnosticsPane(VerticalScroll):
         self.active_label = ""
         self.visible_targets = []
         self.preview = None
+        self.preview_revision = 0
+        self.subview = "all"
+        self.job_id = None
         self.maximized = None
         self.monitor_at = 0
 
     def compose(self):
         yield Static("Connect to inspect diagnostics.", id="diag-summary", markup=False)
-        yield Static("", id="diag-health", markup=False)
+
         with Horizontal(classes="diag-line", id="diag-subnav"):
-            yield Button("All", id="diag-sub-all", variant="primary")
+            yield Button("All", id="diag-sub-all", classes="current")
             yield Button("Links", id="diag-sub-links")
             yield Button("Reach", id="diag-sub-reach")
             yield Button("Tests", id="diag-sub-tests")
@@ -160,11 +168,13 @@ class DiagnosticsPane(VerticalScroll):
             yield Button("Planning", id="diag-sub-planning")
         yield Static("", id="diag-subview-box", markup=False)
         with Collapsible(
-            title="Do next · recommended CLI actions", collapsed=True, id="diag-next-panel"
+            title="Network stats & suggested actions", collapsed=True, id="diag-next-panel"
         ):
+            yield Static("", id="diag-stats", markup=False)
             yield Static("Do next: awaiting diagnostics…", id="diag-next", markup=False)
         with Collapsible(title="Power · critical nodes · local alerts", id="diag-monitoring"):
             with VerticalScroll(id="diag-monitor-scroll"):
+                yield Static("", id="diag-health", markup=False)
                 yield Static("Monitoring not configured.", id="diag-monitor-detail", markup=False)
         with Collapsible(
             title="Filters · session · sweep controls", collapsed=True, id="diag-controls"
@@ -200,11 +210,12 @@ class DiagnosticsPane(VerticalScroll):
                 yield Button("Save session", id="diag-save")
                 yield Button("Trace selected", id="diag-trace", variant="primary")
             with Horizontal(classes="diag-line"):
-                yield Button("Preview sweep", id="diag-sweep")
-                yield Button("Start preview", id="diag-start", variant="warning", disabled=True)
+                yield Button("Preview", id="diag-sweep")
+                yield Button("Start", id="diag-start", variant="warning", disabled=True)
                 yield Button("Pause", id="diag-pause")
                 yield Button("Resume", id="diag-resume")
                 yield Button("Cancel", id="diag-cancel", variant="error")
+            yield Static("", id="diag-preview", markup=False)
         yield Static(
             "Sweep idle · no automatic transmissions", id="diag-sweep-status", markup=False
         )
@@ -269,19 +280,52 @@ class DiagnosticsPane(VerticalScroll):
         for name in ("node", "test", "route"):
             self.query_one(f"#diag-expand-{name}", Button).label = "Expand"
 
+    def reset_session(self):
+        self.selected = self.selected_request = self.last_signature = self.job_id = None
+        self.active_label = ""
+        self.query_one("#diag-label", Input).value = ""
+        self.visible_targets = []
+        self.monitor_at = 0
+        self.invalidate_preview()
+        for table in self.query(DataTable):
+            table.clear()
+        for ident in (
+            "summary",
+            "stats",
+            "health",
+            "subview-box",
+            "next",
+            "monitor-detail",
+            "sweep-status",
+            "detail",
+            "raw",
+            "compare",
+        ):
+            self.query_one("#diag-" + ident, Static).update("")
+        self.query_one("#diag-summary", Static).update("Connect to inspect diagnostics.")
+
+    def invalidate_preview(self):
+        self.preview_revision += 1
+        self.preview = None
+        self.query_one("#diag-start", Button).disabled = True
+        self.query_one("#diag-preview", Static).update("")
+
     def sweep_result(self, result):
         if result["state"] == "preview":
             self.preview = result
             count = result["total"]
             self.query_one("#diag-start", Button).disabled = not count
+            self.query_one("#diag-preview", Static).update(
+                f"{count} targets · {result['options']['interval']}s spacing · Start transmits\n"
+                + ", ".join(t["node"] for t in result["targets"])
+            )
             self.app.notify(
                 f"Preview: {count} filtered targets, closest first, ≥60s spacing. "
                 "Start preview transmits.",
                 timeout=10,
             )
         else:
-            self.preview = None
-            self.query_one("#diag-start", Button).disabled = True
+            self.invalidate_preview()
             self.app.notify("Sweep " + result["state"])
         self.refresh_data()
 
@@ -316,6 +360,7 @@ class DiagnosticsPane(VerticalScroll):
     @on(Select.Changed)
     def filters_changed(self, event):
         event.stop()
+        self.invalidate_preview()
         if event.control.id == "diag-layout":
             for kind, choice in (("node", "nodes"), ("test", "history"), ("route", "routes")):
                 self.query_one(f"#diag-{kind}-panel").styles.height = (
@@ -331,6 +376,9 @@ class DiagnosticsPane(VerticalScroll):
         session = self.app.session
         if event.button.id.startswith("diag-sub-"):
             sub = event.button.id.removeprefix("diag-sub-")
+            self.subview = sub
+            for button in self.query("#diag-subnav Button"):
+                button.set_class(button == event.button, "current")
             self._render_subview(sub)
             return
         if event.button.id.startswith("diag-expand-"):
@@ -375,6 +423,11 @@ class DiagnosticsPane(VerticalScroll):
             }[event.button.id]
             args = {"action": action}
             if action == "preview":
+                self.invalidate_preview()
+                self.refresh_data()
+                if not self.visible_targets:
+                    self.app.notify("No eligible rows. Check the filters.")
+                    return
                 args.update(
                     targets=self.visible_targets[:250],
                     label=self.query_one("#diag-label", Input).value.strip()
@@ -387,7 +440,35 @@ class DiagnosticsPane(VerticalScroll):
                 args.update(
                     self.preview["options"], targets=[t["node"] for t in self.preview["targets"]]
                 )
-            self.app.run_command("sweep", args, callback=self.sweep_result)
+            else:
+                if not self.job_id:
+                    self.app.notify("No sweep to control.")
+                    return
+                args["ident"] = self.job_id
+            revision = self.preview_revision
+
+            def finished(result):
+                if action != "preview" or revision == self.preview_revision:
+                    self.sweep_result(result)
+                    self.app.render_home()
+
+            if action in {"start", "resume", "cancel"}:
+                count = (
+                    len(args["targets"])
+                    if action == "start"
+                    else load_sweep(self.app.store, session.scope)["remaining"]
+                )
+                warning = (
+                    "This stops the job." if action == "cancel" else "This sends radio traffic."
+                )
+                self.app.ask_change(
+                    "sweep",
+                    args,
+                    f"{action.title()} sweep for {count} targets? {warning}",
+                    callback=finished,
+                )
+            else:
+                self.app.run_command("sweep", args, callback=finished)
         self.last_signature = None
         self.refresh_data()
 
@@ -505,7 +586,12 @@ class DiagnosticsPane(VerticalScroll):
             box.update(Text("\n".join(lines)))
 
     def refresh_data(self):
-        if not self.is_mounted or not self.app.session or not self.app.session.scope:
+        if (
+            not self.is_mounted
+            or not self.app.snap
+            or not self.app.session
+            or not self.app.session.scope
+        ):
             return
         # Hidden panes need no database scans or redraws.
         if not self.display or self.app.view("#tabs").active != "diagnostics-tab":
@@ -556,12 +642,20 @@ class DiagnosticsPane(VerticalScroll):
         observations = store.diagnostic_observations(session.scope)
         nodes = self.app.snap.get("nodes", [])
         job = load_sweep(store, session.scope)
-        self.query_one("#diag-sweep-status", Static).update(
-            f"Sweep {job['state']} · {job['completed']} done / {job['remaining']} remaining / "
-            f"{job['skipped']} skipped · "
-            + (job.get("current") or "")
-            + " · "
-            + job.get("phase", "No automatic transmissions")
+        self.job_id = job.get("ident")
+        for action, states in (
+            ("pause", ("running",)),
+            ("resume", ("paused",)),
+            ("cancel", ("running", "paused")),
+        ):
+            self.query_one("#diag-" + action, Button).disabled = job["state"] not in states
+        summary = (
+            f"Sweep {job['state']} · {job['completed']} done · "
+            f"{job['remaining']} left · {job['skipped']} skipped"
+        )
+        self.query_one("#diag-sweep-status", Static).update(Text(summary))
+        self.query_one("#diag-sweep-status").tooltip = Text(
+            " · ".join(filter(None, (summary, job.get("current"), job.get("phase"))))
         )
         names = {n["id"]: n["name"] for n in nodes}
         try:
@@ -573,9 +667,16 @@ class DiagnosticsPane(VerticalScroll):
             max_distance = float(distance_text) if distance_text else None
             if max_distance is not None and (not finite(max_distance) or max_distance < 0):
                 raise ValueError
-            if window <= 0 or math.isnan(window) or (max_hops is not None and max_hops < 0):
+            if (
+                window <= 0
+                or not math.isfinite(window)
+                or window > 1e12
+                or (max_hops is not None and max_hops < 0)
+            ):
                 raise ValueError
         except ValueError:
+            self.visible_targets = []
+            self.invalidate_preview()
             self.query_one("#diag-summary", Static).update(
                 "Use positive minutes and nonnegative hops/distance."
             )
@@ -588,7 +689,7 @@ class DiagnosticsPane(VerticalScroll):
         direct = sum(r["reception"] == "Direct indication" for r in rows)
         relayed = sum(r["reception"] == "Relayed indication" for r in rows)
         mqtt = sum(r["reception"] == "MQTT-reported" for r in rows)
-        self.query_one("#diag-summary", Static).update(
+        self.query_one("#diag-stats", Static).update(
             Text(
                 f"Known {len(nodes)} · Recently heard {recent} · Direct indications {direct} · "
                 f"Relayed {relayed} · MQTT reports {mqtt}\n"
@@ -597,8 +698,15 @@ class DiagnosticsPane(VerticalScroll):
                 f"Responses {len(successes)}/{len(history)} · "
                 f"Complete routes {sum(r['route_complete'] for r in successes)} · "
                 f"Pending {len(pending)} · Unconfirmed {len(unconfirmed)}\n"
-                f"Session: {self.active_label or 'Unlabeled'} · No automatic transmissions. "
+                f"Session: {self.active_label or 'Unlabeled'} · "
                 "Recent window: " + str(round(window / 60)) + "m · cache ≠ RF. Latest 500 tests."
+            )
+        )
+        self.query_one("#diag-summary", Static).update(
+            Text(
+                f"{recent}/{len(nodes)} heard in {round(window / 60)}m  ·  "
+                f"{len(successes)}/{len(history)} tests answered",
+                style="bold #8ce9cc",
             )
         )
         from meshdeck.advisor import next_actions
@@ -647,7 +755,12 @@ class DiagnosticsPane(VerticalScroll):
         ]
         eligible = {r["id"] for r in visible}
         visible = [r for r in visible if status == "all" or r["state"] == status]
-        self.visible_targets = [r["id"] for r in visible if not r.get("local")]
+        targets = [r["id"] for r in visible if not r.get("local")]
+        if targets != self.visible_targets:
+            self.invalidate_preview()
+            self.visible_targets = targets
+        if self.selected and self.selected not in targets:
+            self.selected = self.selected_request = None
         sort = self.query_one("#diag-sort", Select).value
         key = {"last heard": "age", "hops": "hops", "distance": "distance"}.get(sort)
         visible.sort(
@@ -689,6 +802,7 @@ class DiagnosticsPane(VerticalScroll):
         if signature == self.last_signature:
             return
         self.last_signature = signature
+        self._render_subview(self.subview)
         table = self.query_one("#diag-nodes", DataTable)
         cursor = table.cursor_row
         cursor_key = (
