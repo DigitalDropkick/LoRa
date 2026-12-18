@@ -173,35 +173,66 @@
   const launch=document.getElementById("desktop-open");
   if(!launch||!panel)return;
   let rfb,epoch=0;
+  const hint=el("hint"),sharedHint=hint.textContent;
+  async function availability(){
+    const r=await fetch("/api/desktop",{cache:"no-store"});
+    el("modes").hidden=r.headers.get("X-Desktop-Direct")!=="1";
+    launch.hidden=r.status!==204;
+    return r.headers.get("X-Desktop-Busy")==="1";
+  }
   function stop(){
     epoch++;
     rfb?.disconnect();rfb=null;
     screen.replaceChildren();
     el("type").value="";
   }
-  async function start(){
+  async function start(mode="shared"){
+    const direct=mode!=="shared";
+    const name=mode==="rook"?"Rook":"Solar";
+    if(direct&&!confirm("Give Meshtastic Desktop control of "+name+" for up to 30 minutes? Native sends and settings will be real. Collection pauses on this radio while connected. Disabling its link may require physical recovery."))return;
     stop();
     const current=epoch;
     state.textContent="Connecting…";
+    for(const id of ["shared","rook","solar"])el(id).setAttribute("aria-pressed",String(id===mode));
+    hint.textContent=direct?name+" direct · Connect → Network → Add device manually → 127.0.0.1 port 4403 within 3 minutes. Back ends control and requests collection. Temporary session, no saved history.":sharedHint;
     el("scale").textContent="Zoom";
     try{
+      for(let i=0;await availability();i++){
+        if(current!==epoch||!panel.open)return;
+        if(i>=8){state.textContent="Desktop busy. Close the other desktop tab and reconnect.";return;}
+        state.textContent="Waiting for the other desktop session to close…";
+        await new Promise(resolve=>setTimeout(resolve,450));
+      }
       const {default:RFB}=await import("/desktop/core/rfb.js");
       if(current!==epoch||!panel.open)return;
-      rfb=new RFB(screen,"wss://"+location.host+"/api/desktop/display",{shared:false});
+      rfb=new RFB(screen,"wss://"+location.host+(direct?"/api/desktop/direct/"+mode:"/api/desktop/display"),{shared:false});
       rfb.scaleViewport=true;
       rfb.clipViewport=false;
-      rfb.addEventListener("connect",()=>{if(current===epoch)state.textContent="Connected";});
-      rfb.addEventListener("disconnect",()=>{if(current===epoch)state.textContent="Disconnected or in use. Reconnect to retry.";});
+      rfb.addEventListener("connect",()=>{if(current===epoch)state.textContent=direct?name+" desktop open":"Shared desktop open";});
+      rfb.addEventListener("disconnect",()=>{if(current===epoch&&direct)screen.replaceChildren();if(current===epoch)state.textContent=direct?"Control ended. Check collector status or active sweeps. Reconnect opens shared view.":"Desktop closed. Reconnect to retry.";});
     }catch{state.textContent="Desktop unavailable. Check the local display service.";}
   }
   launch.onclick=()=>{panel.showModal();start();};
   el("back").onclick=()=>panel.close();
-  el("retry").onclick=start;
+  el("retry").onclick=()=>start();
+  for(const id of ["shared","rook","solar"])el(id).onclick=()=>start(id);
   el("scale").onclick=()=>{
     if(!rfb)return;
     rfb.scaleViewport=!rfb.scaleViewport;
     el("scale").textContent=rfb.scaleViewport?"Zoom":"Fit";
   };
+  function scrollDesktop(direction){
+    const canvas=screen.querySelector("canvas");
+    if(!canvas||!rfb)return;
+    const rect=canvas.getBoundingClientRect();
+    const x=rect.left+rect.width*Number(el("column").value);
+    const y=rect.top+rect.height*0.48;
+    for(let i=0;i<3;i++)canvas.dispatchEvent(new WheelEvent("wheel",{
+      clientX:x,clientY:y,deltaY:direction*100,bubbles:true,cancelable:true
+    }));
+  }
+  el("up").onclick=()=>scrollDesktop(-1);
+  el("down").onclick=()=>scrollDesktop(1);
   el("send").onclick=()=>{
     if(!rfb)return;
     for(const ch of el("type").value)if(ch>=" "&&ch<="~")rfb.sendKey(ch.codePointAt(0));
@@ -211,5 +242,5 @@
   el("erase").onclick=()=>rfb?.sendKey(0xff08,"Backspace");
   panel.onclose=stop;
   window.addEventListener("pagehide",stop);
-  fetch("/api/desktop",{cache:"no-store"}).then(r=>{launch.hidden=r.status!==204;}).catch(()=>{launch.hidden=true;});
+  availability().catch(()=>{launch.hidden=true;});
 })();

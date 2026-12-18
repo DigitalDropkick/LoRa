@@ -1068,6 +1068,9 @@ class RadioDaemon:
 
         self.fleet = Fleet(self)
         self.fleet.start()
+        from meshdeck.native import start as start_native
+
+        start_native(self)
         self.sweeps.start_thread()
         if self.spec.kind == "serial":
             from meshdeck.radio_chat import start_chat
@@ -1252,7 +1255,10 @@ class RadioDaemon:
                     evaluate_alerts(self.store, scope, snap, notify=True)
 
             try:
-                self.monitor.tick(self.session.snapshot, self.session.connected)
+                self.monitor.tick(
+                    self.session.snapshot,
+                    self.session.connected and not getattr(self.session.client, "native", False),
+                )
                 self.monitor_error = False
             except Exception:
                 if not self.monitor_error:

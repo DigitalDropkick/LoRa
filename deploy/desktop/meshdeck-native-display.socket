@@ -1,0 +1,11 @@
+[Unit]
+Description=On-demand private Meshtastic operator display
+[Socket]
+ListenStream=/run/meshdeck-native-display.sock
+SocketUser=@USER@
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

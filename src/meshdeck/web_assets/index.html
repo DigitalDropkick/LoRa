@@ -362,8 +362,18 @@
 <div class="native-bar"><strong>Meshtastic Desktop</strong><span id="native-state" role="status"></span>
 <button type="button" class="owner-open" hidden>Radio controls</button>
 <button type="button" id="native-scale">Zoom</button><button type="button" id="native-back">Back to MeshDeck</button></div>
-<div class="native-hint">Shared desktop · Read-only node feeds via TCP/IP · Rook 127.0.0.1 · Solar 127.0.0.2 · Port 4403. Use Radio controls for real changes. Native sends and writes are blocked.</div>
+<div class="native-bar" id="native-modes" hidden>
+<button type="button" id="native-shared">Shared view</button>
+<button type="button" id="native-rook">Control Rook</button>
+<button type="button" id="native-solar">Control Solar</button>
+</div>
+<div class="native-hint" id="native-hint">Shared desktop · Read-only node feeds via TCP/IP · Rook 127.0.0.1 · Solar 127.0.0.2 · Port 4403. Use Radio controls for real changes. Native sends and writes are blocked.</div>
 <div id="native-screen"></div>
+<div class="native-bar">
+<button id="native-up" type="button">↑ Scroll</button><button id="native-down" type="button">↓ Scroll</button>
+<select id="native-column" aria-label="Scroll area"><option value="0.20">Left list</option><option value="0.52">Center</option><option value="0.74">Right panel</option></select>
+<span class="native-hint">Or drag two fingers over the list</span>
+</div>
 <div class="native-bar"><input type="text" id="native-type" aria-label="Type on desktop" maxlength="120" placeholder="Type on desktop"><button id="native-send" type="button">Type</button>
 <button id="native-enter" type="button">Enter</button><button id="native-erase" type="button">⌫</button><button id="native-retry" type="button">Reconnect</button></div>
 </dialog>

@@ -1,0 +1,32 @@
+[Unit]
+Description=Exclusive Meshtastic Desktop for MeshDeck
+After=meshdeck-feed.service
+StartLimitBurst=4
+StartLimitIntervalSec=120
+[Service]
+DynamicUser=yes
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/bin/python3 -I -B /opt/meshdeck-direct/direct.py
+RuntimeMaxSec=1810
+TimeoutStopSec=3
+KillMode=control-group
+LimitCORE=0
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,mode=1777
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/run/dbus -/run/user -/run/systemd/private -/run/udev
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=2300M
+CPUQuota=150%

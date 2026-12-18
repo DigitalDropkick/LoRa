@@ -35,3 +35,7 @@
 #native-screen{flex:1;min-height:0;overflow:auto;background:#101820}
 .native-hint,#native-state{font-size:12px;line-height:1.4;color:#a6c9d8}
 @media(max-width:650px){#native-desktop button{padding:6px;font-size:12px}.native-bar{gap:4px}}
+
+#native-modes[hidden]{display:none}
+#native-modes button[aria-pressed=true]{border-color:#75e3ce;background:#12463e}
+#native-modes button{flex:1}

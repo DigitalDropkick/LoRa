@@ -139,6 +139,8 @@ class Fleet:
                     self.state = "connected"
                 controller.start_thread()
                 while not self.stop.wait(30) and session.connected:
+                    if getattr(session.client, "native", False):
+                        continue
                     session.call("snapshot")
                     if not matches(session, self.ids["solar"]):
                         break
@@ -158,7 +160,7 @@ class Fleet:
                         self.store.station_heartbeat(session.snapshot, False, time.time())
                 finally:
                     session.close()
-            self.stop.wait(30)
+            self.stop.wait(1 if getattr(session.client, "native", False) else 30)
 
     def close(self):
         self.stop.set()

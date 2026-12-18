@@ -62,6 +62,12 @@ def worker_main(spec: ConnectionSpec, pipe):
             send({"id": 0, "result": radio.snapshot()})
             while True:
                 request = pipe.recv()
+                if isinstance(request, socket.socket):
+                    from meshdeck.native import bridge
+
+                    with request, contextlib.suppress(Exception):
+                        bridge(radio, request)
+                    break
                 if request["operation"] == "close":
                     break
                 try:
@@ -100,6 +106,7 @@ class WorkerClient:
     def __init__(self, spec: ConnectionSpec, on_event, *, target=worker_main):
         self.spec, self.on_event = spec, on_event
         self.lock, self.send_lock = threading.RLock(), threading.Lock()
+        self.native = False
         self.pending = {0: Future()}
         self.counter = 0
         self.closed = False
@@ -164,6 +171,8 @@ class WorkerClient:
 
     def call(self, operation: str, **args):
         with self.lock:
+            if self.native:
+                raise MeshError("Radio in use by Meshtastic Desktop.")
             if self.closed:
                 raise MeshError("Connect to a radio first.")
             self.counter += 1
