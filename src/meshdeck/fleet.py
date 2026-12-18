@@ -79,7 +79,7 @@ class Fleet:
         self.ids = {}
         self.stop = threading.Event()
         self.lock = threading.Lock()
-        self.thread = self.solar = None
+        self.thread = self.solar = self.starting = None
         self.state = "unconfigured"
 
     def start(self):
@@ -117,6 +117,10 @@ class Fleet:
             session = SolarSession(self.spec, self.store)
             controller = None
             try:
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    self.starting = session
                 session.start()
                 if self.stop.is_set():
                     return
@@ -130,6 +134,7 @@ class Fleet:
                 self.store.sync_node_archive(session.snapshot)
                 self.store.station_heartbeat(session.snapshot, True, time.time())
                 with self.lock:
+                    self.starting = None
                     self.solar = controller
                     self.state = "connected"
                 controller.start_thread()
@@ -144,6 +149,7 @@ class Fleet:
                 pass
             finally:
                 with self.lock:
+                    self.starting = None
                     self.solar = None
                     self.state = "unavailable or identity check failed"
                 try:
@@ -157,8 +163,11 @@ class Fleet:
     def close(self):
         self.stop.set()
         with self.lock:
+            starting = self.starting
             if self.solar:
                 self.solar.stop_event.set()
+        if starting:
+            starting.close()
         if self.thread:
             self.thread.join(timeout=45)
 

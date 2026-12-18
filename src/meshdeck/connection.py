@@ -142,7 +142,12 @@ class WorkerClient:
                         )
 
     def ready(self):
-        return self._wait(0, self.spec.timeout + 2)
+        # BLE discovery precedes the SDK's 60-second NodeDB handshake. Keep the
+        # longer deadline confined to observer startup, never a subsequent send.
+        timeout = self.spec.timeout
+        if self.spec.kind == "ble" and getattr(self.spec, "observer", False):
+            timeout = max(timeout, 90)
+        return self._wait(0, timeout + 2)
 
     def _wait(self, ident, timeout):
         try:

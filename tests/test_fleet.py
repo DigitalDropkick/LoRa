@@ -197,3 +197,39 @@ def test_passive_comparison_and_privacy(station):
     page = f.command("observations", "solar", node=NODE, page=1, end=first["until"])
     assert len(page["stations"]["solar"]["rows"]) == 3
     assert f.command("coverage")["stations"]["solar"]["rows"][0]["packets"] == 103
+
+
+def test_observer_ble_handshake_deadline_only():
+    for spec, expected in [
+        (fleet.SolarSpec("ble", "paired"), 92),
+        (fleet.SolarSpec("ble", "paired", timeout=40), 92),
+        (fleet.SolarSpec("ble", "paired", timeout=110), 112),
+        (fleet.SolarSpec("serial", "usb"), 22),
+        (ConnectionSpec("ble", "other"), 22),
+    ]:
+        client = object.__new__(connection.WorkerClient)
+        client.spec = spec
+        client._wait = lambda ident, timeout: (ident, timeout)
+        client.closed = False
+        client.lock = client.send_lock = threading.RLock()
+        client.pipe = NS(send=lambda request: None)
+        client.pending = {}
+        client.counter = 0
+        assert client.ready() == (0, expected)
+        assert client.call("snapshot") == (1, spec.timeout)
+
+
+def test_close_cancels_pending_handshake(station, monkeypatch):
+    f, cfg, _, _ = station
+    waiting = threading.Event()
+
+    def blocked(session):
+        waiting.set()
+        assert session.stopped.wait(5)
+
+    monkeypatch.setattr(fleet.SolarSession, "start", blocked)
+    cfg["solar_collector"] = dict(enabled=True, kind="ble", target="paired")
+    f.start()
+    assert waiting.wait(2)
+    f.close()
+    assert not f.thread.is_alive() and f.starting is None and f.solar is None
