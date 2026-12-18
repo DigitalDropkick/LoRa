@@ -84,3 +84,52 @@ def test_block_rpc_during_lease():
     client = Obj(lock=threading.Lock(), native=True)
     with pytest.raises(MeshError, match="Desktop"):
         WorkerClient.call(client, "send")
+
+
+def fake_worker(spec, pipe):
+    with pipe:
+        pipe.send({"id": 0, "result": {}})
+        with pipe.recv() as channel:
+            channel.sendall(b"Y")
+            channel.recv(1)
+
+
+def test_selected_worker_eof_returns_control(monkeypatch):
+    from meshdeck.model import ConnectionSpec
+
+    released = threading.Event()
+    client = WorkerClient(ConnectionSpec("demo"), lambda event: released.set(), target=fake_worker)
+    a, b = socket.socketpair()
+    try:
+        client.ready()
+        session = Obj(
+            client=client,
+            connected=True,
+            scope="radio:!00000001",
+            snapshot={"local_id": "!00000001"},
+        )
+        other = Obj(client=Obj(native=False))
+        daemon = Obj(
+            fleet=Obj(
+                lock=threading.Lock(),
+                solar=Obj(session_provider=lambda: other),
+                ids={"rook": "!00000001"},
+            ),
+            sweeps=Obj(session_provider=lambda: session),
+            store=Obj(station_heartbeat=lambda *args: None),
+        )
+        monkeypatch.setattr("meshdeck.sweeps.load_sweep", lambda *_: {"state": "running"})
+        native.handoff(daemon, a, "rook")
+        assert not client.native
+        monkeypatch.setattr("meshdeck.sweeps.load_sweep", lambda *_: {"state": "idle"})
+        native.handoff(daemon, a, "rook")
+        a.close()
+        b.settimeout(3)
+        assert b.recv(1) == b"Y"
+        assert client.native and not other.client.native
+        b.close()
+        assert released.wait(3)
+    finally:
+        a.close()
+        b.close()
+        client.close()

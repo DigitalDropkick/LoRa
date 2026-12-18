@@ -70,3 +70,23 @@ with the selected 1–7 hop budget. The operator can cancel a sweep from Control
 Other radio actions use the existing daemon paths and limits listed above.
 Omit control devices to disable the panel. Opening a profile, asking Kestrel,
 recording GPS and reviewing a request never start a transmission.
+
+## Meshtastic Desktop direct control
+
+An authorized operator explicitly selects Control Rook or Control Solar, confirms
+the handoff and connects the isolated app to Network → 127.0.0.1 port 4403.
+The optional broker in `native.py` passes only that verified radio to the app.
+The selected SDK worker suspends normal packet processing. The other worker stays
+on duty. A running sweep on the selected radio blocks handoff.
+
+Desktop can send messages, issue admin requests and change radio configuration.
+Its own protocol behavior, rate settings and hop limits apply. MeshDeck's review
+dialogs and sweep pacing do not govern native actions. Desktop uses a temporary
+profile. Messages during control may be absent from MeshDeck history. Avoid
+changing transport, identity or power settings if automatic reconnection matters.
+
+Disconnect, close Desktop or choose Back to MeshDeck to release the worker.
+The daemon starts a fresh connection. Lost display connections and the 30-minute
+session limit also release control. Stop meshdeck-native-display.socket and its
+active instances to disable direct access. The separate shared view has no
+upstream radio connection.

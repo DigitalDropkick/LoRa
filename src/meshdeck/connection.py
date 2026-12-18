@@ -65,7 +65,7 @@ def worker_main(spec: ConnectionSpec, pipe):
                 if isinstance(request, socket.socket):
                     from meshdeck.native import bridge
 
-                    with request, contextlib.suppress(Exception):
+                    with request:
                         bridge(radio, request)
                     break
                 if request["operation"] == "close":
@@ -103,10 +103,11 @@ def worker_main(spec: ConnectionSpec, pipe):
 
 
 class WorkerClient:
+    native = False
+
     def __init__(self, spec: ConnectionSpec, on_event, *, target=worker_main):
         self.spec, self.on_event = spec, on_event
         self.lock, self.send_lock = threading.RLock(), threading.Lock()
-        self.native = False
         self.pending = {0: Future()}
         self.counter = 0
         self.closed = False
