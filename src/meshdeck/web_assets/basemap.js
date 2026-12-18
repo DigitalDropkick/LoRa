@@ -124,8 +124,18 @@
   const inside = (p, b) =>
     b && p.lng >= b[0] && p.lng <= b[2] && p.lat >= b[1] && p.lat <= b[3];
   const decode = (r, g, b) => r * 256 + g + b / 256 - 32768;
+  const onNAS = item => item.url.startsWith("/maps/nas/");
+  // Paint in ascending detail order, regardless of publication or storage order.
+  const aerialLayers = items => items.filter(x => x.kind === "aerial")
+    .sort((a, b) => a.maxzoom - b.maxzoom || Number(onNAS(b)) - Number(onNAS(a)));
+  function regionalLayers(items, region) {
+    const localDetail = items.some(x => x.id === "georgetown-aerial" && !onNAS(x));
+    if (region === "fallback" || (region === "georgetown" && localDetail))
+      return items.filter(x => !onNAS(x));
+    return items;
+  }
   // Exposed pure helpers allow deterministic tests without a browser or radio.
-  window.meshMapMath = { distance, bearing, inside, decode };
+  window.meshMapMath = { distance, bearing, inside, decode, aerialLayers, regionalLayers };
   window.meshBasemap = {
     async attach(map) {
       let local = [], selection = 0, source = "705 SSD", catalog = [],
@@ -206,7 +216,7 @@
         }
         if (mode === "aerial" || mode === "photo") {
           const imagery = [];
-          for (const t of catalog.filter((x) => x.kind === "aerial")) {
+          for (const t of aerialLayers(catalog)) {
             s.sources[t.id] = {
               type: "raster",
               url: `pmtiles://${location.origin}${t.url}`,
@@ -402,7 +412,7 @@
 
       async function selectRegion(region) {
         const turn = ++selection;
-        let next = local, label = "705 SSD";
+        let next = regionalLayers(local, region), label = next.some(onNAS) ? "705 SSD + NAS" : "705 SSD";
         if (region === "fallback") label = "NAS unavailable · 705 SSD";
         if (region === "ky") {
           status("Checking Kentucky archives…");
@@ -415,6 +425,7 @@
             label = "Kentucky · NAS + local";
           } catch {
             label = "NAS unavailable · 705 SSD";
+            next = regionalLayers(local, "fallback");
           }
         }
         if (turn !== selection) return;
@@ -671,6 +682,7 @@
         if (!response.ok) throw Error();
         catalog = (await response.json()).layers;
         local = catalog;
+        if (catalog.some(onNAS)) source = "705 SSD + NAS";
         showCatalog();
         if (!catalog.length) {
           status(
@@ -759,7 +771,7 @@
                   bmp.close();
                 }
               })().catch(() => {
-                if (source.startsWith("Kentucky") && this.items.some(x => x.url.startsWith("/maps/nas/")))
+                if (catalog.some(onNAS) && this.items.some(onNAS))
                   selectRegion("fallback");
                 else status("Map tile unavailable. Select a region to retry.");
               }).finally(() => done(null, tile));
@@ -773,7 +785,7 @@
               status("Coordinate grid · 2D mode (WebGL disabled on this browser).");
               return;
             }
-            const aerials = catalog.filter(x => x.kind === "aerial").sort((a, b) => a.maxzoom - b.maxzoom);
+            const aerials = aerialLayers(catalog);
             const terrains = catalog.filter(x => x.kind === "terrain").sort((a, b) => a.maxzoom - b.maxzoom);
             if (["photo", "aerial"].includes(mode) && !aerials.some(item =>
               inside(map.getCenter(), item.bounds) && map.getZoom() >= item.minzoom)) {
@@ -804,7 +816,7 @@
             result = await protocol.tile(params, controller);
           } catch (err) {
             if (!controller.signal.aborted && params.url.includes("/maps/nas/") &&
-                source.startsWith("Kentucky") && err.status !== 404) selectRegion("fallback");
+                catalog.some(onNAS) && err.status !== 404) selectRegion("fallback");
             throw err;
           }
           // Sparse terrain archives legitimately omit some fine zoom tiles.

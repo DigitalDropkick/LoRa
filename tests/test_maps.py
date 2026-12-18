@@ -128,6 +128,15 @@ def test_terrain_math_and_missing_coverage_without_browser():
     const context={window:{},document:{}};
     vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
     const m=context.window.meshMapMath;
+    const local={kind:'aerial',id:'georgetown-aerial',maxzoom:20,url:'/maps/local.pmtiles'};
+    const corridor={kind:'aerial',maxzoom:18,url:'/maps/nas/region.pmtiles'};
+    const lex={kind:'aerial',maxzoom:20,url:'/maps/nas/city.pmtiles'};
+    const items=[local,lex,corridor];
+    assert.deepEqual(m.aerialLayers(items),[corridor,lex,local]);
+    assert.deepEqual(m.regionalLayers(items,'georgetown'),[local]);
+    assert.deepEqual(m.regionalLayers(items,'fallback'),[local]);
+    assert.deepEqual(m.regionalLayers([corridor],'georgetown'),[corridor]);
+    assert.deepEqual(m.regionalLayers(items,'bluegrass'),items);
     assert.equal(m.decode(128,0,0),0);
     assert.equal(m.decode(129,44,128),300.5);
     assert.equal(m.decode(127,255,0),-1);
