@@ -282,3 +282,29 @@ sequence and a qualified receiver fix enter the main RF history.
 Run tools/field/check-sync.py with MeshDeck src and the reader directory on
 PYTHONPATH for an isolated journal growth, corruption and retry exercise.
 No phone or radio is contacted by that test.
+
+### Antenna Lab and Time machine
+
+Open either report from the overview. Choose two local end times and equal
+windows (1–720 hours), then Compare. Windows exclude their end instant.
+Latest resets to adjacent windows. Hardware journal entries use the A end
+time and live in the operator workspace. Select an entry to center a comparison
+on a change after the second window has elapsed. The terminal A shortcut
+compares the last 24 hours with the preceding 24. Tab to ask Kestrel.
+
+Signal gaps use the first reception per fixed receiver per candidate packet.
+Positive favors Solar. Compare direct pairs for hardware evaluation. The
+change metric subtracts each sender's earlier median gap from its later
+median gap, then takes the median across shared senders. Relay paths, traffic
+and uptime can all confound raw signal differences. Geographic bands use
+reported positions within the window, not surveyed antenna heights.
+An active hour means at least one RF observation in that UTC clock hour.
+
+Time machine compares observed senders, path types, Solar telemetry and
+Pocket survey points. Only window positions are plotted. Missing measurements
+cannot establish an outage. Each window uses at most 25,000 records per
+receiver. The display samples up to 1,500 GPS fixes and shows up to 1,500
+recent located Pocket receptions per window. Kestrel receives the typed
+question plus aggregate statistics, including up to 150 B signal bands.
+The automatic comparison summary excludes journal notes, coordinates,
+node identifiers and packet contents. Radio transmissions are never needed.

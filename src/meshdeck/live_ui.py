@@ -182,7 +182,28 @@ def history_rows(data, view, radio, zone):
     return sorted(rows, key=lambda row: -row[0])
 
 
-class NodeProfile(ModalScreen):
+class QuestionScreen(ModalScreen):
+    @on(Input.Submitted)
+    async def question(self, event):
+        from meshdeck.station_questions import ask
+
+        if not self.report or self.busy or not event.value.strip():
+            return
+        self.busy = True
+        log = self.query_one(RichLog)
+        log.write("Waiting for Kestrel…")
+        try:
+            uid = load_station_config().get("radio_chat", {}).get("agent_uid")
+            answer = await asyncio.to_thread(ask, uid, event.value, self.report)
+            log.write(Text(display(answer)))
+            event.input.value = ""
+        except (ValueError, KeyError, OSError):
+            log.write("Kestrel unavailable. No radio action taken.")
+        finally:
+            self.busy = False
+
+
+class NodeProfile(QuestionScreen):
     """Cross-station reader. No daemon operations, even when refreshing."""
 
     BINDINGS = [
@@ -277,24 +298,67 @@ class NodeProfile(ModalScreen):
             self.page += direction
             self.run_worker(self.load_report())
 
-    @on(Input.Submitted)
-    async def question(self, event):
-        from meshdeck.station_questions import ask
 
-        if not self.report or self.busy or not event.value.strip():
-            return
-        self.busy = True
+class LabScreen(QuestionScreen):
+    BINDINGS = [("escape", "dismiss", "Back")]
+    CSS = """LabScreen { background: #09151f; padding: 1; }
+    LabScreen RichLog {height:1fr;}
+    LabScreen Static {height:auto;color:#74e4c1;}"""
+
+    def __init__(self, path, stations):
+        super().__init__()
+        self.path, self.stations = path, stations
+        self.busy = False
+        self.report = None
+
+    def compose(self):
+        yield Static("ANTENNA LAB   /   Previous vs last 24 hours   ·   Esc Back")
+        yield RichLog(wrap=True, markup=False, highlight=False)
+        yield Static(
+            "Enter sends your question and aggregate results to Kestrel. Omit private details."
+        )
+        yield Input(placeholder="How strong is the evidence for a change?", max_length=600)
+
+    def on_mount(self):
+        self.query_one(RichLog).focus()
+        self.run_worker(self.load())
+
+    async def load(self):
+        from meshdeck.lab import compare
+
         log = self.query_one(RichLog)
-        log.write("Waiting for Kestrel…")
+        b = int(time.time())
         try:
-            uid = load_station_config().get("radio_chat", {}).get("agent_uid")
-            answer = await asyncio.to_thread(ask, uid, event.value, self.report)
-            log.write(Text(display(answer)))
-            event.input.value = ""
-        except (ValueError, KeyError, OSError):
-            log.write("Kestrel unavailable. No radio action taken.")
-        finally:
-            self.busy = False
+            d = await asyncio.to_thread(compare, self.path, self.stations, b - 86400, b, 24)
+        except (ValueError, OSError, sqlite3.Error):
+            log.write("History unavailable")
+            return
+        a = d["analytics"]
+        self.report = {"analytics": a}
+        for k in ("before", "after"):
+            r = a[k]
+            log.write(
+                Text(
+                    f"{k.upper()} · {r['nodes']} senders · {r['rf']} RF · {r['mqtt']} MQTT"
+                    + (" · sampled" if r["limited"] else ""),
+                    style="bold cyan",
+                )
+            )
+            for name, v in r["receivers"].items():
+                log.write(
+                    f"{name} · {v['direct']} direct · {v['nodes']} senders · "
+                    f"{v['active_hours']} active UTC hours"
+                )
+            log.write("Solar − Rook, median dB · " + str(r["paired"]))
+            log.write("Solar telemetry · " + str(r["solar"]))
+        log.write("Same-sender direct change · " + str(a["solar_minus_rook_direct_change"]))
+        log.write("Sender comparison · " + str(a["senders"]))
+        log.write("Largest pooled SNR changes (dB) · receiver mix can change")
+        for c in sorted(
+            (x for x in d["changes"] if "snr_change" in x), key=lambda x: -abs(x["snr_change"])
+        )[:10]:
+            log.write(f"{c['node']}   {c['snr_change']:+} dB")
+        log.scroll_home(animate=False)
 
 
 class FieldScreen(ModalScreen):
@@ -385,6 +449,7 @@ class LiveScreen(ModalScreen):
 
     BINDINGS = [
         ("n", "profile", "Node profile"),
+        ("a", "lab", "Antenna Lab"),
         ("f", "field", "Field"),
         ("1", "choose('observations')", "Packets"),
         ("2", "choose('coverage')", "RF nodes"),
@@ -463,7 +528,9 @@ class LiveScreen(ModalScreen):
             yield Button("[ Newer", id="live-newer", disabled=True)
             yield Button("Live", id="live-now")
             yield Button("Older ]", id="live-older", disabled=True)
-        yield Static("F Field   N Profile   Space Freeze   C Controls   Q Quit", id="live-help")
+        yield Static(
+            "A Lab   F Field   N Profile   Space Freeze   C Controls   Q Quit", id="live-help"
+        )
 
     def on_mount(self):
         for name in RADIOS:
@@ -586,6 +653,9 @@ class LiveScreen(ModalScreen):
         self.page = 0
         self.reset_view()
         self.query_one(DataTable).focus()
+
+    def action_lab(self):
+        self.app.push_screen(LabScreen(self.path, self.stations))
 
     def action_field(self):
         self.app.push_screen(FieldScreen(self.path, self.stations))

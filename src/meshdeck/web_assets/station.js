@@ -405,7 +405,90 @@ function coverageMap(hours,locate){
  },60000);
 }
 
-const pages=["Search","Field","Receivers","Packets","Briefing","Survey","Model","Storage","Customize"];
+let labData,labRange;
+const labTabs=["Antenna Lab","Time machine"];
+const localInput=t=>new Date(t*1000-new Date(t*1000).getTimezoneOffset()*60000).toISOString().slice(0,16);
+const labDate=id=>Math.floor(new Date($(id).value).getTime()/1000);
+const delta=n=>n==null?"—":(n>0?"+":"")+n;
+function labControls(){
+ const {a,b,hours}=labRange;
+ const input=(id,label,t)=>'<label>'+label+'<input type="datetime-local" id="'+id+'" value="'+localInput(t)+'"></label>';
+ return '<div class="lab-controls">'+input("lab-a","A ends",a)+input("lab-b","B ends",b)+
+ '<label>Each window<select id="lab-hours">'+[1,6,12,24,72,168,720].map(h=>'<option value="'+h+'" '+(hours===h?"selected":"")+'>'+h+' h</option>').join("")+'</select></label>'+
+ button("Compare","labCompare")+button("Latest","labLatest")+'</div>';
+}
+function labView(d){
+ const a=d.analytics,x=a.before,y=a.after,m=a.solar_minus_rook_direct_change;
+ const fmt=(v,k)=>delta(v[k])+" ("+v[k+"_n"]+")";
+ const pct=r=>r.observations?(100*r.mqtt/r.observations).toFixed(1)+"%":"—";
+ const timeView=view==="Time machine";
+ const badges=grid(tile("RF senders",x.nodes+" → "+y.nodes,"A → B · all three receivers")+
+ tile("Direct SNR change",delta(m.snr)+" dB",m.snr_n+" shared senders · Solar − Rook")+
+ tile("MQTT share",pct(x)+" → "+pct(y),"Of non-self observations"));
+ const head=labControls()+'<p>A · '+date(x.start)+' – '+date(x.end)+'<br>B · '+date(y.start)+' – '+date(y.end)+'</p>'+
+ (a.overlap?'<p>Windows overlap. Some receptions contribute to both.</p>':'')+
+ (x.limited||y.limited?'<p>Sampled · newest 25,000 rows per receiver per window.</p>':'')+
+ (!x.rf||!y.rf?'<p>One or both intervals lack RF records. Missing history cannot establish a loss.</p>':'')+badges+
+ row(button(timeView?"Antenna Lab":"Time machine","tab:"+(timeView?"Antenna Lab":"Time machine"))+button("Compare on map","labMap"))+
+ questions();
+ const receivers=table(["Window","Receiver","RF","Direct","Nodes","Exclusive¹","UTC hours with RF"],[x,y].flatMap((r,i)=>Object.entries(r.receivers).map(([k,v])=>[i?"B":"A",k,v.rf,v.direct,v.nodes,cell(v.exclusive),v.active_hours])))+
+ '<p>¹ Heard by just one fixed receiver. Activity does not measure uptime.</p>';
+ const changes=table(["Sender","Heard","RF A → B","SNR Δ","Direct gap Δ","Paths A → B"],d.changes.map(c=>{
+  const p=d.left.nodes[c.node],q=d.right.nodes[c.node];
+  const paths=r=>Object.entries(r?.paths||{}).map(([k,n])=>cell(k)+" ×"+n).join(", ")||"—";
+  return [nodeButton(c.node),c.state,(p?.rf||0)+" → "+(q?.rf||0),delta(c.snr_change),delta(c.snr),paths(p)+" → "+paths(q)];
+ }));
+ if(timeView)return head+grid(["A only","both","B only"].map(k=>tile(k,a.senders[k]||0,"Observed senders")).join(""))+
+ '<h3>Network changes</h3><p>'+a.path_changes+' senders changed path types. SNR Δ pools all receivers, so a different receiver mix can move it. Direct gap Δ compares Solar minus Rook for the same sender.</p>'+
+ table(["Window","Solar reading","Battery","Voltage","Channel use"],[x,y].map((s,i)=>[i?"B":"A",date(s.solar.at),s.solar.batteryLevel===101?"External power":cell(s.solar.batteryLevel)+"%",cell(s.solar.voltage)+" V",cell(s.solar.channelUtilization)+"%"]))+
+ '<h3>Pocket receptions with GPS</h3>'+table(["Link","A","B"],[...new Set([...Object.keys(x.pocket_links),...Object.keys(y.pocket_links)])].map(k=>[cell(k),x.pocket_links[k]||0,y.pocket_links[k]||0]))+
+ '<p>Map shows up to 1,500 fixes and 1,500 located receptions per window. Rings mark Pocket receptions. A gap in sampling cannot establish lost coverage.</p>'+
+ receivers+changes;
+ const events=Object.entries(prefs).filter(([k])=>k.startsWith("hardware:")).sort().reverse();
+ return head+'<h3>Matched packets · Solar minus Rook</h3><p>Positive favors Solar. Medians in dB with reading counts in parentheses. Relay and unknown paths can have very different last hops. Use both-direct pairs to compare installations. Candidate matches use sender and packet number within 60 seconds.</p>'+
+ table(["Window","Path","Pairs","SNR Δ","RSSI Δ"],[x,y].flatMap((r,i)=>["paired","direct"].map(k=>[i?"B":"A",k==="paired"?"Any":"Both direct",r[k].n,fmt(r[k],"snr"),fmt(r[k],"rssi")])))+
+ '<p>Partial metadata · '+x.partial+' / '+y.partial+' pairs. Median change in direct RSSI gap across shared senders · '+fmt(m,"rssi")+' dB. Traffic, environment and receiver availability can also affect results.</p>'+
+ (operator?'<h3>Hardware journal</h3>'+row('<input id="lab-note" maxlength="180" placeholder="What changed?" aria-label="Hardware note">'+button("Record at A end","labSave"))+
+ '<p>Choose the change time in A. Select an entry for equal before and after windows once enough time has elapsed.</p>'+row(events.map(([k,v])=>button(date(v.at)+" · "+v.note,"labEvent:"+k)).join("")):"")+
+ receivers+[d.left,d.right].map((s,i)=>'<details><summary>'+(i?"B":"A")+' · Exclusive senders</summary>'+Object.entries(s.exclusive).map(([name,ids])=>row(name+" "+(ids.map(n=>nodeButton(n)).join("")||"—"))).join("")+'</details>').join("")+
+ '<h3>Direct receptions</h3><p>Median signals by UTC hour and estimated geography. Bearings and ranges use latest reported positions within each window. Missing positions leave geographic bands empty.</p>'+
+ [d.left,d.right].map((s,i)=>'<details><summary>'+(i?"B":"A")+' · Direct signal bands</summary>'+table(["Receiver","Group","Band","Packets","SNR","RSSI"],s.bands.map(v=>[v.receiver,v.group,cell(v.band),v.n,fmt(v,"snr"),fmt(v,"rssi")]))+'</details>').join("");
+}
+function labMap(){
+ const d=labData,name=view;
+ mapMode(true);
+ player.innerHTML='<strong>Time machine</strong><select id="lab-layer" aria-label="Historical layer"><option value="both">Changes</option><option value="A">A</option><option value="B">B</option></select><button id="lab-back">Report</button><small id="lab-count"></small>';
+ closeMap();
+ $("lab-back").onclick=()=>{clearOverlay();open(name);};
+ function draw(){
+  overlay.clearLayers();
+  const mode=$("lab-layer").value,bounds=[];
+  let count=0;
+  for(const c of d.changes){
+   const p=d.left.nodes[c.node],q=d.right.nodes[c.node],v=mode==="A"?p:mode==="B"?q:q||p;
+   if(!v?.position)continue;
+   const color=c.state==="A only"?"#ff965e":c.state==="B only"?"#5ff6bd":c.path_change?"#d29aff":"#7acaff";
+   dot(v.position,color,c.node+" · "+c.state+" · "+date(v.last)+" · "+val(v.snr)+" dB · "+v.sources.join(", ")).on("click",()=>{clearOverlay();open("Profile",c.node);});
+   bounds.push(v.position);count++;
+   if(mode==="both"&&p?.position&&q?.position){
+    bounds.push(p.position);L.polyline([p.position,q.position],{pane:"stationPane",color,weight:2,dashArray:"4 6",interactive:false}).addTo(overlay);
+   }
+  }
+  for(const [label,s,color] of [["A",d.left,"#ff965e"],["B",d.right,"#5ff6bd"]]){
+   if(mode!=="both"&&mode!==label)continue;
+   for(const [t,lat,lon,base,path] of s.coverage){
+    L.circleMarker([lat,lon],{pane:"stationPane",radius:10,color,fill:false,weight:2}).bindTooltip(tip(label+" · "+base+" · "+path+" · "+date(t))).addTo(overlay);
+    bounds.push([lat,lon]);
+   }
+   for(const [t,lat,lon] of s.track){dot([lat,lon],color,"Pocket "+label+" · "+date(t),3);bounds.push([lat,lon]);}
+  }
+  $("lab-count").textContent=count+" located · Orange A only · Mint B only · Blue both · Violet path change · Small dots Pocket · Dashed lines join reported positions";
+  if(bounds.length)map.fitBounds(bounds,{padding:[32,32],maxZoom:15});
+ }
+ $("lab-layer").onchange=draw;draw();
+}
+
+const pages=["Search","Field",...labTabs,"Receivers","Packets","Briefing","Survey","Model","Storage","Customize"];
 async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
  const turn=++rev;view=name;selected=id;
  if(id)lastNode=id;
@@ -415,6 +498,13 @@ async function open(name="Search",id="",hours=id?0:24,page=0,end=0,live=false){
  if(!live){body.innerHTML="<p>Reading station history…</p>";panel.scrollTop=0;}
  tabs.innerHTML=[...pages,...(lastNode?["Profile"]:[])].map(k=>button(k,"tab:"+k,'aria-pressed="'+(view===k)+'"')).join("");
  try{
+  if(labTabs.includes(name)){
+   const b=Math.floor(Date.now()/60000)*60;
+   labRange??={a:b-86400,b,hours:24};
+   const data=await get("/api/station/lab?"+new URLSearchParams({...labRange,precise:!!$("map-precise")?.checked}));
+   if(turn!==rev)return;
+   labData=data;body.innerHTML=labView(data);return;
+  }
   if(name==="Field"){
    const data=await get(fieldUrl(hours));if(turn!==rev)return;
    fieldData=data;body.innerHTML=fieldView(data,hours);
@@ -455,6 +545,19 @@ function area(){return {bounds:requestArea,detail:$("st-resolution").value,stora
 async function act(action){
  const [op,...args]=action.split(":"),key=args.join(":"),hours=+($("st-window")?.value??24);
  if(op==="tab")return key==="Field"?open("Field","",0):open(key,key==="Profile"?lastNode:"");
+ if(op==="labMap")return labMap();
+ if(["labCompare","labLatest","labEvent","labSave"].includes(op)){
+  const h=+$("lab-hours").value,now=Math.floor(Date.now()/60000)*60;
+  let a=labDate("lab-a"),b=labDate("lab-b");
+  if(op==="labLatest"){b=now;a=b-h*3600;}
+  if(op==="labSave"){
+   if(!(a>0&&a<=now))throw Error("Choose a past change time in A.");
+   await save("hardware:"+Date.now(),{at:a,note:$("lab-note").value.trim()});return open(view);
+  }
+  if(op==="labEvent"){a=prefs[key].at;b=a+h*3600;}
+  if(!(a>0&&a<b&&b<=now))throw Error("Choose increasing historical times or a shorter window.");
+  labRange={a,b,hours:h};return open(view);
+ }
  if(op==="fieldRefresh")return open("Field","",hours);
  if(op==="fieldMap")return coverageMap(hours);
  if(op==="fieldLocate")return coverageMap(hours,{node:args[0],packet:+args[1],at:+args[2]});
@@ -470,7 +573,7 @@ async function act(action){
  if(op==="ask"){
   const text=$("st-answer"),question=$("st-question").value.trim();
   text.textContent="Asking Kestrel…";
-  const result=await owner({action:"ask",question,node:selected||null,hours});
+  const result=await owner({action:"ask",question,node:selected||null,hours,...(labTabs.includes(view)?{lab:labRange}:{})});
   text.textContent=result.answer;return;
  }
  if(op==="saveProfile")return save("profile:"+selected,{watch:$("st-watch").checked,note:$("st-note").value,tags:$("st-tags").value});
@@ -533,7 +636,7 @@ async function home(){
  const quiet=alerts.quiet>alerts.wake?clock>=alerts.quiet||clock<alerts.wake:clock>=alerts.quiet&&clock<alerts.wake;
  const silent=Object.keys(prefs).filter(k=>k.startsWith("profile:")&&prefs[k].watch).map(k=>k.slice(8)).filter(id=>!d.records.some(r=>r.node===id&&now/1000-r.last<(alerts.hours||12)*3600));
  const warnings=[...silent,...d.heartbeat.filter(r=>!r.connected||now/1000-r.last>300).map(r=>r.receiver)];
- $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
+ $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Antenna Lab","tab:Antenna Lab")+button("Time machine","tab:Time machine")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
  const id=warnings.sort().join(",");
  if(previousAlerts!==null&&id!==previousAlerts&&!quiet&&window.Notification?.permission==="granted")new Notification("MeshDeck",{body:warnings.length?warnings.length+" station checks need attention":"Station checks recovered"});
  previousAlerts=id;

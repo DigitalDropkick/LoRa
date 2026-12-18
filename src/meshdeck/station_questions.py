@@ -33,6 +33,17 @@ def context(report):
     # Do not pass IDs, positions, names, notes, payloads or config to the provider.
     from meshdeck.observations import KINDS, observation_values
 
+    if "analytics" in report:
+        return {
+            "comparison": report["analytics"],
+            "method": (
+                "A and B are half-open receiver observation windows. Paired medians are "
+                "Solar minus Rook for candidate same packets. Direct change is the "
+                "median B minus A across shared direct senders. Limited means newest "
+                "25000 records per receiver. Activity is not uptime. Battery 101 means "
+                "external power. Avoid causal claims. Report sample sizes. "
+            ),
+        }
     result = {
         k: report[k]
         for k in (

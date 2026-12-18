@@ -40,7 +40,9 @@ def preferences(folder, change=None):
             db.execute("CREATE TABLE IF NOT EXISTS views(name TEXT PRIMARY KEY,value TEXT)")
             key, value = change
             if not re.fullmatch(
-                r"(?:profile:![0-9a-f]{8}|map:[\w -]{1,40}|layout|alerts|survey:[0-9]{10,15})", key
+                r"(?:profile:![0-9a-f]{8}|hardware:[0-9]{10,15}|"
+                r"map:[\w -]{1,40}|layout|alerts|survey:[0-9]{10,15})",
+                key,
             ):
                 raise ValueError
             if not isinstance(value, dict):
@@ -51,6 +53,14 @@ def preferences(folder, change=None):
                 for field, limit in (("note", 1200), ("tags", 100)):
                     if not isinstance(value[field], str) or len(value[field]) > limit:
                         raise ValueError
+            elif key.startswith("hardware:"):
+                if (
+                    set(value) != {"note", "at"}
+                    or not isinstance(value["note"], str)
+                    or not 1 <= len(value["note"].strip()) <= 180
+                ):
+                    raise ValueError
+                bounded(value["at"], 1, 1e11)
             elif key.startswith("survey:"):
                 if not isinstance(value["points"], list) or not 1 <= len(value["points"]) <= 1000:
                     raise ValueError
@@ -118,6 +128,24 @@ class Desk:
         self.router.add_api_route("/api/station", self.report, methods=["GET"])
         self.router.add_api_route("/api/station/storage", self.storage, methods=["GET"])
 
+        self.router.add_api_route("/api/station/lab", self.lab, methods=["GET"])
+
+    def lab(self, a: int, b: int, hours: int, precise: bool = False):
+        from meshdeck.lab import compare
+
+        if not self.slot.acquire(timeout=5):
+            raise HTTPException(429, "Station busy. Retry shortly.")
+        try:
+            return compare(self.path, station_names(), a, b, hours, precise)
+        except ValueError:
+            raise HTTPException(
+                400, "Choose increasing historical dates and 1–720 hours."
+            ) from None
+        except (sqlite3.Error, OSError):
+            raise HTTPException(503, "History unavailable") from None
+        finally:
+            self.slot.release()
+
     def report(
         self,
         node: str | None = None,
@@ -176,14 +204,22 @@ class Desk:
                 if not self.agent_slot.acquire(False):
                     raise HTTPException(429, "Kestrel is busy")
                 try:
-                    report = self.report(
-                        body.get("node"),
-                        int(bounded(body.get("hours", 24), 0, 87600)),
-                        None,
-                        0,
-                        None,
-                        False,
-                    )
+                    if "lab" in body:
+                        params = body["lab"]
+                        report = {
+                            "analytics": self.lab(params["a"], params["b"], params["hours"])[
+                                "analytics"
+                            ]
+                        }
+                    else:
+                        report = self.report(
+                            body.get("node"),
+                            int(bounded(body.get("hours", 24), 0, 87600)),
+                            None,
+                            0,
+                            None,
+                            False,
+                        )
                     try:
                         return {"answer": station_questions.ask(uid, q, report)}
                     except (OSError, ValueError, KeyError, TypeError):
