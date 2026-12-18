@@ -40,9 +40,8 @@
 #native-modes button[aria-pressed=true]{border-color:#75e3ce;background:#12463e}
 #native-modes button{flex:1}
 #native-actions button{flex:1}
-#native-actions button[aria-pressed=true],#native-actions button[aria-expanded=true]{color:#a4f3bc;border-color:#75e3ce;background:#12463e}
-#native-guide{padding:10px 12px;border-left:3px solid #75e3ce;background:#112631;font-size:14px;line-height:1.45;max-height:23dvh;overflow:auto}
+#native-actions button[aria-pressed=true]{color:#a4f3bc;border-color:#75e3ce;background:#12463e}
 #native-map-slot{flex:1;min-height:0;overflow:auto}
 #native-map-slot #map-workspace{height:100%;min-height:320px}
-#native-desktop.show-map :is(#native-screen,#native-guide,#native-modes,#native-hint,#native-scale,#native-dm,#native-compose,#map-maximize),
+#native-desktop.show-map :is(#native-screen,#native-modes,#native-hint,#native-scale,#native-compose,#map-maximize),
 #native-desktop.show-map #native-map-slot~.native-bar,#native-desktop [hidden]{display:none!important}

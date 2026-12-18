@@ -199,12 +199,6 @@
     }
   }
   el("map").onclick=()=>stationMap(slot.hidden);
-  el("dm").onclick=()=>{
-    const guide=el("guide");
-    guide.hidden=!guide.hidden;
-    el("dm").setAttribute("aria-expanded",String(!guide.hidden));
-    if(!guide.hidden)el("column").value="0.74";
-  };
   el("compose").onclick=()=>window.stationControl("","send","rook");
   panel.addEventListener("cancel",e=>{
     if(!slot.hidden){e.preventDefault();stationMap(false);}
@@ -212,8 +206,6 @@
   window.addEventListener("hashchange",()=>{if(panel.open)panel.close();});
   function stop(){
     stationMap(false);
-    el("guide").hidden=true;
-    el("dm").setAttribute("aria-expanded","false");
     el("column").value="0.20";
     epoch++;
     rfb?.disconnect();rfb=null;
