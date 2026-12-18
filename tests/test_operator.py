@@ -215,3 +215,27 @@ def test_clock_limited_to_confirmed_base(monkeypatch):
     with pytest.raises(MeshError):
         rf.sync_local_clock(radio, confirm=True)
     assert len(calls) == 1 and abs(calls[0] - time.time()) < 2
+
+
+def test_survey_operator(ops):
+    ops.rpc = lambda op, **kw: (op, kw)
+    assert ops.execute("gateway", ["scan", "both", "start", "7", "--apply"]) == (
+        "fleet",
+        dict(action="start", radio="both", hops=7),
+    )
+    assert ops.execute("gateway", ["history", "solar", "traces", "72", "!00000001", "2"])[
+        1
+    ] == dict(action="traces", radio="solar", hours=72, node="!00000001", page=2)
+    for args in (
+        "scan both start",
+        "scan rook start 8 --apply",
+        "scan solar cancel",
+        "scan solar status --apply",
+        "scan guest start --apply",
+        "history both sql",
+        "history solar coverage 0",
+        "history rook traces 1 bad",
+        "history both jobs 1 !00000001",
+    ):
+        with pytest.raises(ops.Hold):
+            ops.execute("gateway", args.split())

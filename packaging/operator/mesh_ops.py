@@ -45,6 +45,8 @@ RULES = {
     "position.position_broadcast_secs": (900, 86400),
 }
 HELP = """mesh-ops status | settings | metrics [1..50] | audit | releases
+mesh-ops scan rook|solar|both status|preview|start|pause|resume|cancel [1..7] [--apply]
+mesh-ops history rook|solar|both coverage|observations|traces|jobs [hours [!NODE|all [page [end]]]]
 mesh-ops set FIELD VALUE [--apply]          preview by default
 mesh-ops favorite|ignore !NODE true|false --apply
 mesh-ops solar-hops [1..7 --apply]         sends a pinned admin request
@@ -363,13 +365,44 @@ def activate(key):
     return {"active": key, "previous": prior, "health": h}
 
 
+def survey(argv):
+    check(3 <= len(argv) <= 7)
+    cmd, radio, action, *rest = argv
+    check(radio in ("rook", "solar", "both"))
+    options = dict(action=action, radio=radio)
+    if cmd == "scan":
+        check(action in ("status", "preview", "start", "pause", "resume", "cancel"))
+        if action not in ("preview", "status"):
+            check(rest and rest.pop() == "--apply", "Explicit --apply required.")
+        if rest:
+            check(
+                action in ("preview", "start") and len(rest) == 1 and re.fullmatch("[1-7]", rest[0])
+            )
+            options["hops"] = int(rest[0])
+    else:
+        check(action in ("coverage", "observations", "traces", "jobs"))
+        for field, value in zip(("hours", "node", "page", "end"), rest, strict=False):
+            if field == "node":
+                if value != "all":
+                    check(action != "jobs" and re.fullmatch("![a-fA-F0-9]{8}", value))
+                    options[field] = value
+            else:
+                check(re.fullmatch("[0-9]{1,10}", value))
+                options[field] = int(value)
+        check(1 <= options.get("hours", 24) <= 8760 and options.get("page", 0) <= 100000)
+    return rpc("fleet", **options)
+
+
 def execute(who, argv, files=None):
     check(
         isinstance(argv, list)
-        and 1 <= len(argv) <= 4
+        and 1 <= len(argv) <= 7
         and all(isinstance(a, str) and 0 < len(a) <= 80 for a in argv)
     )
     cmd = argv[0]
+    if cmd in ("scan", "history"):
+        return survey(argv)
+    check(len(argv) <= 4)
     if argv == ["status"]:
         return status()
     if argv == ["settings"]:
@@ -479,6 +512,8 @@ def handle(conn):
             "favorite",
             "ignore",
             "metrics",
+            "scan",
+            "history",
             "audit",
             "releases",
             "set",
@@ -492,6 +527,25 @@ def handle(conn):
         ):
             action = args[0]
         details = {}
+        if (
+            action in ("scan", "history")
+            and len(args) >= 3
+            and args[1] in ("rook", "solar", "both")
+            and args[2]
+            in (
+                "status",
+                "preview",
+                "start",
+                "pause",
+                "resume",
+                "cancel",
+                "coverage",
+                "observations",
+                "traces",
+                "jobs",
+            )
+        ):
+            details.update(radio=args[1], operation=args[2])
         if (
             action in ("activate", "approve")
             and len(args) > 1

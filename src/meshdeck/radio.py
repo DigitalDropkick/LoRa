@@ -247,7 +247,8 @@ class Radio:
                 num: public_identity(item.get("user") or {})["public_key_fingerprint"]
                 for num, item in list((self.iface.nodesByNum or {}).items())
             }
-            self._start_mqtt_proxy()
+            if not getattr(spec, "observer", False):
+                self._start_mqtt_proxy()
 
     def _start_mqtt_proxy(self):
         if not hasattr(self, "_mqtt_env_queue"):
@@ -376,6 +377,8 @@ class Radio:
         from meshdeck.radio_status import mqtt_proxy_state, public_identity
 
         iface = self.iface
+        if getattr(self.spec, "observer", False):
+            self.spec.verify(iface)
         local_id = node_id(iface.myInfo.my_node_num, broadcast=False)
         nodes = []
         # SDK updates this mapping from another thread. Copy its values first.
@@ -447,6 +450,10 @@ class Radio:
     def call(self, operation: str, args: dict):
         if not self.connected:
             raise MeshError("The radio disconnected. Reconnect before issuing another command.")
+        if getattr(self.spec, "observer", False):
+            if operation not in {"snapshot", "traceroute"}:
+                raise MeshError("Observer operation refused.")
+            self.spec.verify(self.iface)
         if operation == "usb_contact":
             from meshdeck.radio_contact import usb_contact
 

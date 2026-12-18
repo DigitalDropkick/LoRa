@@ -246,12 +246,15 @@ def preview_targets(
 
 
 class SweepController:
-    def __init__(self, store, session_provider, *, clock=time.time):
+    def __init__(self, store, session_provider, *, clock=time.time, recover=True):
         self.store, self.session_provider, self.clock = store, session_provider, clock
         self.lock = threading.RLock()
         self.step_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.thread = None
+        self.peer_scope = None
+        if not recover:
+            return
         # Recovery changes only scheduler state, never diagnostic history.
         with store.lock, store.db:
             rows = store.db.execute(
@@ -414,9 +417,10 @@ class SweepController:
             # Check the shared cooldown before claiming a target. No automatic resend.
             with self.store.lock:
                 sent = self.store.db.execute(
-                    "SELECT sent FROM diagnostic_cooldowns WHERE scope=?", (session.scope,)
+                    "SELECT max(sent) FROM diagnostic_cooldowns WHERE scope IN (?,?)",
+                    (session.scope, self.peer_scope),
                 ).fetchone()
-            if sent and now < sent[0] + MIN_INTERVAL:
+            if sent[0] is not None and now < sent[0] + MIN_INTERVAL:
                 return
             target = next((t for t in job["targets"] if t["state"] == "queued"), None)
             if not target:

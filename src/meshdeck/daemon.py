@@ -128,6 +128,7 @@ class RadioDaemon:
             survey_handler=self._handle_shell_survey,
         )
         self.radio_chat = None
+        self.fleet = None
 
     def _hub_id(self) -> str | None:
         from meshdeck.station_config import hub_node_id
@@ -1063,6 +1064,10 @@ class RadioDaemon:
         self.socket_path.chmod(0o600)
 
         self.session.start()
+        from meshdeck.fleet import Fleet
+
+        self.fleet = Fleet(self)
+        self.fleet.start()
         self.sweeps.start_thread()
         if self.spec.kind == "serial":
             from meshdeck.radio_chat import start_chat
@@ -1132,6 +1137,8 @@ class RadioDaemon:
                             result["monitoring_status"] = (
                                 "unavailable" if self.monitor_error else "enabled"
                             )
+                        elif op == "fleet":
+                            result = self.fleet.command(**args)
                         elif op == "sweep":
                             result = self.sweeps.command(**args)
                         elif op == "shell_status":
@@ -1190,6 +1197,9 @@ class RadioDaemon:
         self.shell_stop.set()
         if self.radio_chat is not None:
             self.radio_chat.close()
+        self.sweeps.stop_event.set()
+        if self.fleet:
+            self.fleet.close()
         self.sweeps.close()
         self.shell_bridge.close()
         self.fanout.close()

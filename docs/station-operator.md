@@ -35,3 +35,22 @@ To revoke, stop and disable the operator socket, stop the operator service and r
 ## Acceptance
 
 The station owner verified a real transition from a private reviewed snapshot to a second reviewed digest. The original deployment initially failed to find the live package during its first move and recovered the prior tree. The corrected installer uses the previously checked path. A gateway request successfully read the configured hop limit and recent packet metrics. An initial negative check refused the ordinary agent process before the policy was installed. Separate peer-filter tests checked actual gateway and radio-worker control groups. The collector remained the sole observed USB holder. After a clock correction, fresh local configuration and pinned remote response verified the requested hop limits. The collector count advanced. Restart, activation and automatic recovery were exercised, with failed candidate health and intentional rollback tested synthetically. No key rotation, firmware operation, new guest responder or end-to-end radio chat was tested during this change.
+
+## Two local collectors
+
+The primary daemon can maintain a second isolated SDK session using the existing owner provisioner's Solar public fingerprint and the configured radio_chat.solar ID. Both use the same private SQLite store and separate radio scopes. No database migration is needed. The web application remains an independent reader. The operator helper and its agent guide require a separate installation update alongside the approved Python release.
+
+For a verified direct endpoint, add this table to the existing private station.toml on the owner host. Substitute the actual paired device address. Leave the section absent until connectivity and pairing are established.
+
+```toml
+[solar_collector]
+enabled = true
+kind = "ble"
+target = "PAIRED_DEVICE_ADDRESS"
+```
+
+Linux BLE requires BlueZ and permission for the service account to use the system bus. Serial requires a separate device path. A private TCP endpoint accepts an optional port (4403 by default) and requires a network-enabled service policy. The USB station's normal AF_UNIX restriction excludes TCP. No agent command can set the endpoint.
+
+The observer disables its MQTT proxy and accepts only snapshot and traceroute operations. It retains reception metadata without adding a second text history. The two sweeps serialize submissions and share a 60 second minimum interval. Existing channel holds, 250-target caps and recovery pauses apply. A disconnected Solar job requires explicit resume after reconnection. Selecting both permits partial success. Read each result.
+
+Validate each origin with a fresh passive event, an explicit preview and a separately approved small RF test. Compare the job request identifiers and directions against the same station's history. Revert by removing only the new configuration table, restoring the prior helper and instructions and selecting the previous approved daemon release. Keep the shared history database.
