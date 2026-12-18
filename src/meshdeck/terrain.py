@@ -10,7 +10,9 @@ import json
 import math
 import struct
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 
 from platformdirs import user_data_path
 
@@ -57,7 +59,9 @@ def load_terrain_manifest(terrain_dir: Path | None = None) -> dict:
         return {}
 
 
-_VERIFIED_TILE_CACHE: dict[tuple[str, float], bytes] = {}
+# A single SRTM tile is nearly 25 MiB. Keep one verified tile and at most
+# eight paths (each capped at 4,001 samples) within the Observatory's memory budget.
+_PROFILE_LOCK = RLock()
 _PROFILE_CACHE: OrderedDict[tuple, list[dict]] = OrderedDict()
 
 
@@ -75,16 +79,14 @@ def _read_verified_tile(tdir: Path, name: str) -> bytes | None:
     entry = tiles_meta.get(name)
     if not isinstance(entry, dict) or not entry.get("sha256"):
         raise MeshError(f"Terrain tile {name} is missing from manifest.json.")
-    cache_key = (str(path.resolve()), st.st_mtime)
-    if cache_key in _VERIFIED_TILE_CACHE:
-        return _VERIFIED_TILE_CACHE[cache_key]
+    return _load_tile(path.resolve(), st.st_mtime_ns, st.st_ino, str(entry["sha256"]).lower())
+
+
+@lru_cache(maxsize=1)
+def _load_tile(path: Path, mtime_ns: int, inode: int, expected_hash: str) -> bytes:
     raw = path.read_bytes()
-    actual_sha = hashlib.sha256(raw).hexdigest()
-    if actual_sha.lower() != str(entry["sha256"]).lower():
-        raise MeshError(f"Terrain tile {name} SHA-256 mismatch against manifest.json.")
-    if len(_VERIFIED_TILE_CACHE) >= 8:
-        _VERIFIED_TILE_CACHE.pop(next(iter(_VERIFIED_TILE_CACHE)))
-    _VERIFIED_TILE_CACHE[cache_key] = raw
+    if hashlib.sha256(raw).hexdigest() != expected_hash:
+        raise MeshError(f"Terrain tile {path.name} SHA-256 mismatch against manifest.json.")
     return raw
 
 
@@ -97,6 +99,10 @@ def elevation(lat: float, lon: float, terrain_dir: Path | None = None) -> float 
     raw = _read_verified_tile(tdir, name)
     if raw is None:
         return None
+    return _tile_sample(raw, lat, lon)
+
+
+def _tile_sample(raw: bytes, lat: float, lon: float) -> float | None:
     lat_floor = math.floor(float(lat))
     lon_floor = math.floor(float(lon))
     u = (float(lon) - lon_floor) * (HGT_SAMPLES - 1)
@@ -265,15 +271,20 @@ def profile(
         str(tdir),
         mtime,
     )
-    if cache_key in _PROFILE_CACHE:
-        _PROFILE_CACHE.move_to_end(cache_key)
-        return _PROFILE_CACHE[cache_key]
+    with _PROFILE_LOCK:
+        if cache_key in _PROFILE_CACHE:
+            _PROFILE_CACHE.move_to_end(cache_key)
+            return _PROFILE_CACHE[cache_key]
 
     out = []
+    last_name, last_tile = None, None
     for i in range(count + 1):
         t = i / count
         pt = _interpolate_point(a, b, t)
-        elev = elevation(pt[0], pt[1], terrain_dir=tdir)
+        name = tile_name_for(*pt)
+        if name != last_name:
+            last_name, last_tile = name, _read_verified_tile(tdir, name)
+        elev = _tile_sample(last_tile, *pt) if last_tile is not None else None
         out.append(
             {
                 "index": i,
@@ -284,10 +295,40 @@ def profile(
                 "elevation_m": elev,
             }
         )
-    if len(_PROFILE_CACHE) >= 512:
-        _PROFILE_CACHE.popitem(last=False)
-    _PROFILE_CACHE[cache_key] = out
+    with _PROFILE_LOCK:
+        _PROFILE_CACHE[cache_key] = out
+        _PROFILE_CACHE.move_to_end(cache_key)
+        if len(_PROFILE_CACHE) > 8:
+            _PROFILE_CACHE.popitem(last=False)
     return out
+
+
+def display_profile(points, height_a_m, height_b_m):
+    """Retain the tightest clearance in each of 32 buckets and both endpoints for the plot."""
+    if len(points) < 2 or any(p["elevation_m"] is None for p in points):
+        return []
+    length = points[-1]["distance_m"]
+    if length <= 0:
+        return []
+    start_height = points[0]["elevation_m"] + height_a_m
+    end_height = points[-1]["elevation_m"] + height_b_m
+
+    def values(p):
+        distance = p["distance_m"]
+        ground = p["elevation_m"] + distance * (length - distance) / (2 * EFFECTIVE_EARTH_RADIUS_M)
+        sight = start_height + distance / length * (end_height - start_height)
+        return distance, ground, sight
+
+    step = max(1, math.ceil((len(points) - 2) / 32))
+    sampled = [values(points[0])]
+    for start in range(1, len(points) - 1, step):
+        group = (values(p) for p in points[start : min(start + step, len(points) - 1)])
+        sampled.append(min(group, key=lambda v: v[2] - v[1]))
+    sampled.append(values(points[-1]))
+    return [
+        [round(distance / 1000, 5), round(ground, 2), round(sight, 2)]
+        for distance, ground, sight in sampled
+    ]
 
 
 def line_of_sight(

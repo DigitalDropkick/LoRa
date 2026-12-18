@@ -202,6 +202,8 @@ class Fleet:
                         if action in ("preview", "start")
                         else {}
                     )
+                    if node is not None and action in ("preview", "start"):
+                        options["targets"] = [node_id(node, broadcast=False)]
                     job = controller.command(action, **options)
                     result[name] = dict(
                         job_view(job),

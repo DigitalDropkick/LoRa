@@ -15,10 +15,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.12,<1", "build>=1,<2"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.12,<1", "build>=1,<2", "httpx>=0.27,<1"]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 
 [project.scripts]
 meshdeck = "meshdeck.cli:main"
+meshdeck-history = "meshdeck.station_history:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/meshdeck"]

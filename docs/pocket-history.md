@@ -1,0 +1,48 @@
+# Pocket History in the Observatory
+
+Open **Pocket History → Explore**, or **More → Pocket History** on a narrow screen. Filter by Eastern date or range, source, classification, site, receiving radio or survey. Choose Find a survey for a list ordered by start time. Opening **Whole survey** clears date filters and retains installation and session identity, so earlier radio timestamps do not hide replayed packets carried in a later survey. Raw evidence opens on demand. The route uses measured receiver fixes and fresh USB packet markers. Handset fix totals, mirrored LoRa observations and eligible station positions have separate meanings.
+
+**New to baseline** groups exact measured identities by source and address within the selected site. Registry and expectation editing remain in DD Pocket. A first recorded appearance is an observation with current coverage. Repeated or unknown identities carry no automatic ownership or security judgement.
+
+The read-only web process uses the existing Serve policy. It opens the Pocket history v1 SQLite index under `~/.local/share/meshdeck/pocket-history` or the private `pocket_history_directory` web configuration setting. The Pocket repository owns the index writer and optional timer integration. Opening the tab does not open the serial receiver, contact the phone, or modify station observations.
+
+The private index retains installation-scoped journal IDs and original compressed records. Source coverage includes all handset fixes, the original USB packet, its observation representation and locally stored diagnostic rows. The established station importer continues to select fresh, non-MQTT packets with qualified receiver fixes. Receiver coordinates and last-link RSSI describe reception at the receiving radio.
+
+Validation uses `PYTHONPATH=src pytest -q` and `tests/test_pocket_history.py`. The web release directory retains hash-checked preimages of the files it replaces. Its `publish.py rollback` restores the preceding Observatory files before a web-only restart. The index and original archives may be retained through rollback.
+
+**Explore → Native survey files** opens immutable inventory, coverage, recovery and channel-hold metadata saved by the station. Each original is size-checked and SHA-256 verified before display. The station history uses SQLite rollback journaling so the read-only web worker can serve the index between scheduled transfers.
+
+## Home signals
+
+Open **Home signals** in the sidebar or **More → Home signals** on a phone. The chart separates a first recorded address at Home from one seen on an earlier Home date. Each date counts the exact Wi-Fi AP, BLE or Bluetooth Classic address once within its radio role. Wi-Fi combines measured native and managed observations. Each lane uses its own scale. A dash marks a day with no qualifying readings. Adjust the date and choose 7, 14 or 30 days; earlier records still determine first appearance. The view checks the station every five minutes while visible. An open comparison stays in place until you finish or refresh.
+
+Select a day to review the corresponding interfaces. **Equipment and Home expectations** includes quiet enrolled assets and every recorded interface role, including LAN clients and LoRa nodes. Exact equipment verification, explicit personal ownership and operator-approved site membership appear independently. The current registry describes the historical address match; an enrollment conflict takes precedence.
+
+**Compare three stops** lets an operator select one saved Home survey for one exact interface, receiver and source. The scatter plot shows the mean of actual readings in each occupied second, without drawing through gaps. Select three non-overlapping ten-second stops you performed. The comparison uses the median of measured seconds, needs at least three distinct seconds spanning three seconds per stop, and requires both legs to exceed or equal the larger of 6 dB or twice the largest within-stop median absolute deviation. This is a repeatability aid. It has no calibrated likelihood, distance or bearing and performs no enrollment. A bookmark reopens the same evidence ID and original stop times. Wi-Fi cache, aggregate-only RSSI, other stations and other sessions are excluded from the comparison. LoRa packets and receiver GPS remain in Pocket History.
+
+The optional Pocket station writer owns the read-only view's derived daily tables. It refreshes names, confidence and membership on the next successful sync, processes late journal arrivals, and rebuilds the affected installation when site assignments change. The web process never writes registry or survey records. Use the operator-confirmed Pocket workflow to update the registry or Home baseline.
+
+When a collection cycle rotates its BLE recorder, choose **Compare across this collection cycle** in the signal trace. This follows Pocket's explicit cycle membership for the same installation, receiver, source, Home site and exact interface. Expand **Collection cycle** to see the original session IDs and their measurement intervals. Gaps have no dots. A saved cycle comparison retains this scope on reopening. Independent recordings, ambiguous links and receipts for a different source remain separate. Earlier bookmarks continue to open their single recording.
+
+The roster filter **Verified interfaces outside Home baseline** shows individual interfaces that still need a site decision, including quiet devices. **Confirmed mine** requires a verified, undisputed equipment association plus an explicit ownership mark from Pocket's registry or its local Home classification. Home expectations are displayed separately. To exercise the synthetic walk, launch `PYTHONPATH=src python scripts/preview-home-signals.py` in the development environment, then run `HOME_SIGNALS_FIXTURE=1 node scripts/test-home-signals.cjs` with Playwright and Chromium available. The private station browser check uses `MESHDECK_URL` and omits the fixture flag.
+
+### Station acceptance and rollback
+
+MeshDeck web product `4237f38` and Pocket station writer `4219fe2` were exercised on ser3d. Independent queries of original Home measurements reconciled all three radio lanes. Both the desktop and 393-pixel mobile Chromium layouts opened a real chart, the separate equipment roster, original survey selection and a measured signal trace. A synthetic controlled walk verified the three-stop arithmetic, explicit evidence threshold, and bookmark readback after reload. The MeshDeck suite passed 351 tests and the Pocket Python integration suite passed 23. The unchanged FastAPI test client emits one dependency deprecation warning.
+
+The owner subsequently performed a near–away–return trial with the stationary OnePlus and one previously enrolled powered BLE radio. The first two stops and the return crossed a Pocket recorder boundary, reproducing the single-recording comparison limit. The original OnePlus receipts independently confirmed a shared cycle. With web product `c00eb21` and station writer `8e03641`, the three occupied-second medians and sample counts reconciled from the phone journal to the station. A new mobile-width Chromium session reopened the real bookmarked comparison. The owner operated the physical radio locally. MeshDeck rendering was tested from the Acer. These tests establish this BLE workflow only. All 352 MeshDeck tests and 24 Pocket integration tests passed. The synthetic browser test also covered the split recording, saved bookmark and gap at desktop and phone widths. Owner-specific readings and the bookmark are kept privately on the Acer.
+
+The release preimage is `59dbaa2`. On ser3d, the following reverts the three Home signals web updates in reverse order. The helpers verify deployed hashes. For the cycle-only rollback, run just the first helper and restart the web service.
+
+```bash
+(
+  set -eu
+  cd "$HOME/.local/share/meshdeck-web-releases"
+  python3 20261210-c00eb21/publish.py rollback
+  python3 20261210-4237f38/publish.py rollback
+  python3 20261210-f2f82db/publish.py rollback
+  sudo /usr/bin/systemctl restart meshdeck-web.service
+)
+```
+
+To roll back only cycle receipt synchronization, atomically repoint `~/.local/share/dd-pocket-history-releases/current` to `0db6670b0d22a9ca9c7da9da9c42eadc2bf2abd52c1bd0fa111dfcd5dda856df`. The writer before both Home signals releases is `fbb9379b50670866d67b12940327cd81af045f54f7ebcdab94b19cf9b972849e`. Keep the index in place so newer observations survive. The pre-update private station index backup was checked with SQLite before rollout.

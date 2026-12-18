@@ -14,7 +14,7 @@ from textual import on
 from textual.app import App
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, DataTable, Input, RichLog, Static
 
 from meshdeck.diagnostics import DiagnosticsStore, finite
 from meshdeck.fleet_history import report
@@ -182,10 +182,126 @@ def history_rows(data, view, radio, zone):
     return sorted(rows, key=lambda row: -row[0])
 
 
+class NodeProfile(ModalScreen):
+    """Cross-station reader. No daemon operations, even when refreshing."""
+
+    BINDINGS = [
+        ("escape", "dismiss", "Return"),
+        ("right_square_bracket", "page(1)", "Older"),
+        ("left_square_bracket", "page(-1)", "Newer"),
+    ]
+    CSS = """
+    NodeProfile {background: #09151f; padding: 1;}
+    NodeProfile RichLog {height: 1fr;}
+    NodeProfile Input {height: 3;}
+    NodeProfile Static {height: auto; color: #74e4c1;}
+    """
+
+    def __init__(self, path, stations, target):
+        super().__init__()
+        self.path, self.stations, self.target = path, stations, target
+        self.page = 0
+        self.busy = False
+        self.report = None
+        self.end = int(time.time()) + 1
+
+    def compose(self):
+        yield Static("NODE HISTORY   /   [ Newer   ] Older   Esc Back", markup=False)
+        yield RichLog(wrap=True, markup=False, highlight=False)
+        yield Static("Enter sends question and numeric summary to Kestrel. Omit private data.")
+        yield Input(placeholder="Ask Kestrel", max_length=600)
+
+    def on_mount(self):
+        self.query_one(RichLog).focus()
+        self.run_worker(self.load_report())
+
+    async def load_report(self):
+        import json
+
+        from meshdeck.station_history import read, shared_profile
+
+        self.busy = True
+        log = self.query_one(RichLog)
+        log.clear()
+        try:
+            d = await asyncio.to_thread(
+                read,
+                self.path,
+                self.stations,
+                node=self.target,
+                hours=0,
+                page=self.page,
+                end=self.end,
+            )
+            self.report = d
+            ident = d["archive"].get(self.target, {})
+            log.write(
+                Text(
+                    display(
+                        f"{self.target}   {ident.get('name', '')}    "
+                        f"{d['count']} observations   page {self.page + 1}"
+                    ),
+                    style="bold",
+                )
+            )
+            for name, items in [
+                ("Identity", ident),
+                ("Shared notes", shared_profile(self.target)),
+                ("Reception", d["records"]),
+                ("Latest", d["latest"]),
+                ("Neighbors", d["neighbors"]),
+                ("Tests", d["traces"]),
+                ("Links", d["links"]),
+                ("Delivery", d["deliveries"]),
+                ("Alerts", d["alerts"]),
+                ("Notes", d["notes"]),
+                ("Observations", d["events"]),
+            ]:
+                if not items:
+                    continue
+                log.write(Text(name, style="bold cyan"))
+                for item in items if isinstance(items, list) else [items]:
+                    log.write(Text(display(json.dumps(item, ensure_ascii=False))))
+            log.scroll_home(animate=False)
+        except (sqlite3.Error, OSError, MeshError, ValueError):
+            log.write("History unavailable.")
+        finally:
+            self.busy = False
+
+    def action_page(self, direction):
+        if (
+            not self.busy
+            and self.report
+            and (direction < 0 and self.page or direction > 0 and self.report["more"])
+        ):
+            self.page += direction
+            self.run_worker(self.load_report())
+
+    @on(Input.Submitted)
+    async def question(self, event):
+        from meshdeck.station_questions import ask
+
+        if not self.report or self.busy or not event.value.strip():
+            return
+        self.busy = True
+        log = self.query_one(RichLog)
+        log.write("Waiting for Kestrel…")
+        try:
+            uid = load_station_config().get("radio_chat", {}).get("agent_uid")
+            answer = await asyncio.to_thread(ask, uid, event.value, self.report)
+            log.write(Text(display(answer)))
+            event.input.value = ""
+        except (ValueError, KeyError, OSError):
+            log.write("Kestrel unavailable. No radio action taken.")
+        finally:
+            self.busy = False
+
+
 class LiveScreen(ModalScreen):
     """Closing the reader never closes either collector."""
 
     BINDINGS = [
+        ("n", "profile", "Node profile"),
         ("1", "choose('observations')", "Packets"),
         ("2", "choose('coverage')", "RF nodes"),
         ("3", "choose('traces')", "Traces"),
@@ -263,7 +379,7 @@ class LiveScreen(ModalScreen):
             yield Button("[ Newer", id="live-newer", disabled=True)
             yield Button("Live", id="live-now")
             yield Button("Older ]", id="live-older", disabled=True)
-        yield Static("Space Freeze   C Controls   Q Quit", id="live-help")
+        yield Static("N Profile   Space Freeze   C Controls   Q Quit", id="live-help")
 
     def on_mount(self):
         for name in RADIOS:
@@ -386,6 +502,11 @@ class LiveScreen(ModalScreen):
         self.page = 0
         self.reset_view()
         self.query_one(DataTable).focus()
+
+    def action_profile(self):
+        i = self.query_one(DataTable).cursor_row
+        if self.view != "jobs" and 0 <= i < len(self.rows):
+            self.app.push_screen(NodeProfile(self.path, self.stations, self.rows[i][1][2].plain))
 
     def action_controls(self):
         self.dismiss(True)

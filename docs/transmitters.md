@@ -58,3 +58,15 @@ This does not establish delivery.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Opportunistic Awake Probe (`_maybe_opportunistic_probe`) | `daemon.py:RadioDaemon._maybe_opportunistic_probe` | Inbound LoRa packet from non-fleet node with no traceroute in 6h (**DISABLED BY DEFAULT**) | `reserve_trace` (`30s` station cooldown), `180s` global interval, `6h` per-node cooldown, daily cap `auto_probe_daily_cap` (default `24/day`), sweep hold, airtime hold (`channelUtilization >= 25%` or `airUtilTx >= 5%`) | `3` | **Off by default** (`auto_probe_enabled = false` in `station.toml`) |
 | Automatic NodeInfo Request (`_maybe_opportunistic_probe`) | `daemon.py:RadioDaemon._maybe_opportunistic_probe` | Inbound LoRa packet from unnamed node (**DISABLED BY DEFAULT**) | `reserve_trace` (`30s` station cooldown), `300s` global interval, `12h` per-node cooldown, daily cap `auto_nodeinfo_daily_cap` (default `12/day`), sweep hold, airtime hold (`channelUtilization >= 25%` or `airUtilTx >= 5%`) | `3` | **Off by default** (`auto_nodeinfo_enabled = false` in `station.toml`) |
+
+## Station profile controls
+
+The optional device-restricted web controls in web_controls.py require explicit operator
+review and confirmation. Tickets expire after 60 seconds, are single use and have a
+two-second apply floor. Rook node information, position and telemetry requests use
+the manual radio path above. Rook traces use the manual trace cooldown. A Solar
+profile trace previews exactly one eligible target, then uses the paced sweep path
+with the selected 1–7 hop budget. The operator can cancel a sweep from Controls.
+Other radio actions use the existing daemon paths and limits listed above.
+Omit control devices to disable the panel. Opening a profile, asking Kestrel,
+recording GPS and reviewing a request never start a transmission.

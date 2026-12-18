@@ -227,3 +227,27 @@ deliberately applied to the radio require restoring their previous values on
 that radio; removing the client does not undo them.
 
 Network panels, durable sweeps, telemetry history and extension points: [Observatory guide](docs/observatory.md).
+
+### Unified station
+
+Open **Station** or press Ctrl/Cmd-K to find a node. Select its profile for
+retained observations, advertised neighbors, trace outcomes, tester reports,
+delivery and message metadata, telemetry and operator actions. In the terminal
+live view press **n** on a node. Use **Receivers**, **Packets** and **Briefing**
+for reception comparisons, playback and local watchlist alerts. The browser
+must stay open for alerts. Map planning estimates cannot establish an RF link.
+
+The observatory defaults to read-only. The explicitly configured operator panel
+uses the existing device allowlist, same-origin review and confirmation. The
+separate station workspace holds annotations, map bookmarks and optional GPS
+tracks. Only save survey tracks you want shared with station operators.
+Kestrel sends the typed question and selected numeric evidence to the configured
+agent provider on demand. Avoid private information in prompts. The worker
+cannot operate radios. Owner questions require a separate worker user.
+
+Use `meshdeck-history PATH --node '!12345678' --hours 0 --page 0` against
+history.sqlite3 for JSON. Zero hours includes all retained history. Pages
+contain 100 records per category. Comparison and playback sample the latest
+25,000 observations. Matched receptions use sender, packet number, kind,
+channel and time proximity. Matches are indicative, not proof of propagation.
+See [station deployment](docs/station.md) for optional workers and rollback.

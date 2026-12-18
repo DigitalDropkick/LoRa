@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "Pinned build-only dependencies for MeshDeck local maps",
+  "dependencies": {
+    "@maplibre/maplibre-gl-leaflet": "0.1.4",
+    "@protomaps/basemaps": "5.7.2",
+    "maplibre-gl": "6.16.0",
+    "pmtiles": "4.5.0"
+  }
+}

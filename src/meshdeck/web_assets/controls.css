@@ -1,0 +1,28 @@
+.owner-open[hidden],#owner [hidden]{display:none!important}
+.owner-open{border:1px solid #357978;color:#8dede0;background:#113638;border-radius:10px;font-weight:650;padding:10px 14px;min-height:44px}
+.owner-links,.owner-head,.owner-actions,#owner-tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.owner-head,.owner-actions{justify-content:space-between}
+#owner{box-sizing:border-box;background:#101923;color:#e7eef5;border:1px solid #354d60;border-radius:20px;padding:clamp(15px,3vw,26px);width:min(640px,96vw);max-height:93dvh;overflow:auto;overscroll-behavior:contain;box-shadow:0 25px 100px #0009}
+#owner::backdrop{background:#020911cb}
+#owner h2,#owner h3{margin:4px 0 0}
+#owner small{color:#73ded4;letter-spacing:.12em;font-size:11px;font-weight:700}
+#owner button,#owner select,#owner input,#owner textarea{box-sizing:border-box;min-width:0;max-width:100%;min-height:44px;font-size:16px;line-height:1.35;border-radius:10px;padding:10px;background:#182636;color:#e2edf7;border:1px solid #345064}
+#owner button{cursor:pointer;font-weight:600;font-size:14px}
+#owner button:disabled{opacity:.52;cursor:wait}
+#owner button:focus-visible,#owner input:focus-visible,#owner select:focus-visible,#owner textarea:focus-visible{outline:2px solid #55ded1}
+#owner button[aria-pressed=true]{border-color:#55ded1;background:#123637;color:#8af6e7}
+#owner-radios{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+#owner-radios button{text-align:left;white-space:pre-line;line-height:1.7;font-size:15px}
+#owner-tools button{flex:auto;padding:7px}
+#owner-inputs{display:grid;gap:12px;margin:18px 0}
+#owner label{display:grid;gap:6px;color:#b7cada;font-size:14px;min-width:0}
+#owner input,#owner select,#owner textarea{width:100%;background:#0c141e}
+#owner textarea{resize:vertical;min-height:85px}
+#owner-review,#owner-apply{background:#55ded1!important;color:#082327!important;padding-inline:20px!important}
+#owner-apply{background:#ffca78!important}
+#owner-detail,#owner-targets p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32dvh;overflow:auto;background:#09131f;padding:14px;border-radius:10px}
+.owner-caption,#owner-notice{font-size:14px;line-height:1.55;color:#acbfd0}
+#owner-notice:not(:empty){color:#ffda98;margin-top:12px;padding:10px;border-radius:8px;background:#29251e}
+#owner-check{margin-top:20px}
+#owner-actions{margin-top:16px}
+@media(max-width:600px){.owner-links{width:100%}.owner-links>*{flex:auto;text-align:center}#owner-tools button{font-size:13px}}

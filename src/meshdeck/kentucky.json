@@ -1,0 +1,104 @@
+{
+  "kentucky-streets": {
+    "title": "Kentucky streets & places",
+    "kind": "streets",
+    "bounds": [
+      -89.72,
+      36.48,
+      -81.95,
+      39.16
+    ],
+    "minzoom": 0,
+    "maxzoom": 15,
+    "source": "https://build.protomaps.com/20261107.pmtiles",
+    "attribution": "\u00a9 OpenStreetMap contributors \u00b7 Protomaps",
+    "data_date": "Protomaps build 2026-11-07",
+    "resolution": "Vector geometry through zoom 15",
+    "description": "Roads, buildings, names, water and land-cover where mapped. Kentucky bounding rectangle; zooming farther enlarges existing geometry."
+  },
+  "kentucky-terrain-low": {
+    "title": "Kentucky terrain overview",
+    "kind": "terrain",
+    "bounds": [
+      -89.72,
+      36.48,
+      -81.95,
+      39.16
+    ],
+    "minzoom": 0,
+    "maxzoom": 12,
+    "source": "https://download.mapterhorn.com/planet.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-west": {
+    "title": "Western Kentucky terrain detail",
+    "kind": "terrain",
+    "bounds": [
+      -89.72,
+      36.5978891,
+      -84.375,
+      39.16
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "source": "https://download.mapterhorn.com/6-16-24.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-east": {
+    "title": "Eastern Kentucky terrain detail",
+    "kind": "terrain",
+    "bounds": [
+      -84.375,
+      36.5978891,
+      -81.95,
+      39.16
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "source": "https://download.mapterhorn.com/6-17-24.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-southwest": {
+    "title": "Southwest border terrain",
+    "kind": "terrain",
+    "bounds": [
+      -89.72,
+      36.48,
+      -84.375,
+      36.5978891
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "source": "https://download.mapterhorn.com/6-16-25.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  },
+  "kentucky-terrain-southeast": {
+    "title": "Southeast border terrain",
+    "kind": "terrain",
+    "bounds": [
+      -84.375,
+      36.48,
+      -81.95,
+      36.5978891
+    ],
+    "minzoom": 13,
+    "maxzoom": 16,
+    "source": "https://download.mapterhorn.com/6-17-25.pmtiles",
+    "attribution": "Mapterhorn \u00b7 USGS and contributing elevation sources",
+    "data_date": "Measurement dates vary",
+    "resolution": "Terrarium elevation tiles; source resolution varies (USGS 10 m and finer coverage where available)",
+    "description": "Ground shading and sampled profiles, not RF coverage. Fine tile pixels do not establish survey accuracy; vertical datums vary."
+  }
+}
