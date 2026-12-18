@@ -1,7 +1,7 @@
 {
   "name": "MeshDeck \u00b7 Network Observatory & Cockpit",
   "short_name": "MeshDeck",
-  "description": "Private Tailnet Meshtastic Observatory, Node Dossier & Active Control Cockpit on ser3d",
+  "description": "Private mesh observations, maps, site planning and Pocket history",
   "start_url": "/#/overview",
   "scope": "/",
   "display": "standalone",

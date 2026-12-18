@@ -58,7 +58,7 @@ def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | No
             response = Response(
                 "This private observatory requires an authorized Tailscale device.", status_code=403
             )
-        elif request.method not in {"GET", "HEAD", "POST"} or (request.method == "POST" and request.url.path != "/api/action"):
+        elif request.method not in {"GET", "HEAD"}:
             response = Response(
                 "Read-only interface", status_code=405, headers={"Allow": "GET, HEAD"}
             )
@@ -171,18 +171,6 @@ def create_app(data, access, maps_dir: Path | None = None, pocket_dir: Path | No
     def node_dossier_route(node: str = Query(..., max_length=32), limit: int = Query(100, ge=1, le=500)):
         try:
             return data.node_dossier(node, limit=limit)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.post("/api/action")
-    async def action_route(request: Request):
-        try:
-            body = await request.json()
-            op = str(body.get("operation") or "")
-            args = body.get("args") or {}
-            if not isinstance(args, dict):
-                raise ValueError("args must be an object")
-            return await run_in_threadpool(data.daemon_action, op, args)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

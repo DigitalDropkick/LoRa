@@ -216,6 +216,10 @@ def test_api_security_no_mutations_and_safe_assets(data):
         )
         assert response.headers["cache-control"] == "private, no-store"
         assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert client.post("/api/action", headers=HEADERS, json={}).status_code == 405
+        dossier = client.get("/api/node-dossier", headers=HEADERS, params={"node": DEST})
+        assert dossier.status_code == 200
+        assert "messages" not in dossier.json() and "queued_messages" not in dossier.json()
         assert client.post("/api/traceroute", headers=HEADERS, json={"to": DEST}).status_code == 405
         assert client.get("/api/shell", headers=HEADERS).status_code == 404
         assert client.get("/docs", headers=HEADERS).status_code == 404

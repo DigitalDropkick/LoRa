@@ -1094,16 +1094,6 @@ class ObservatoryData:
             all_times = [r[0] for r in self.history.db.execute(
                 "SELECT observed FROM network_observations WHERE scope=? AND node=? ORDER BY observed ASC", (scope, nid)
             ).fetchall()]
-            msg_rows = self.history.db.execute(
-                "SELECT packet_id, sender, target, channel, text, direction, status, time, reply_id "
-                "FROM messages WHERE scope=? AND (sender=? OR target=?) ORDER BY time DESC LIMIT 40",
-                (scope, nid, nid),
-            ).fetchall()
-            q_rows = self.history.db.execute(
-                "SELECT * "
-                "FROM outbound_queue WHERE scope=? AND target=? ORDER BY rowid DESC LIMIT 15",
-                (scope, nid),
-            ).fetchall()
             low_byte = int(nid[-2:], 16)
             relayed_by_node = self.history.db.execute(
                 "SELECT COUNT(*) FROM network_observations WHERE scope=? AND node!=? AND evidence LIKE ?",
@@ -1158,42 +1148,7 @@ class ObservatoryData:
             "first_heard": all_times[0] if all_times else None,
             "last_heard": all_times[-1] if all_times else rec.get("last_heard"),
             "sessions": sessions[:25], "packets": packets,
-            "messages": [dict(m) for m in msg_rows], "queued_messages": [dict(q) for q in q_rows],
         }
-
-    def daemon_action(self, operation: str, args: dict) -> dict:
-        allowed_ops = {"traceroute", "telemetry", "request_nodeinfo", "position_request", "send", "queue_send"}
-        if operation not in allowed_ops:
-            raise ValueError(f"Operation {operation} is not enabled from Web UI.")
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(12.0)
-        try:
-            s.connect(str(self.socket_path))
-            buf = b""
-            while chr(10).encode() not in buf:
-                chunk = s.recv(65536)
-                if not chunk: break
-                buf += chunk
-            req_id = f"web-{int(time.time()*1000)}"
-            payload = json.dumps({"id": req_id, "operation": operation, "args": args}) + chr(10)
-            s.sendall(payload.encode())
-            rem = buf.split(chr(10).encode(), 1)[1] if chr(10).encode() in buf else b""
-            deadline = time.time() + 11.0
-            while time.time() < deadline:
-                while chr(10).encode() in rem:
-                    line, rem = rem.split(chr(10).encode(), 1)
-                    if not line.strip(): continue
-                    obj = json.loads(line.decode())
-                    if obj.get("id") == req_id:
-                        if "error" in obj: raise RuntimeError(str(obj["error"]))
-                        return {"ok": True, "result": obj.get("result")}
-                chunk = s.recv(65536)
-                if not chunk: break
-                rem += chunk
-            raise RuntimeError("Timed out waiting for daemon response.")
-        finally:
-            s.close()
-
 
     def close(self):
         self.history.close()

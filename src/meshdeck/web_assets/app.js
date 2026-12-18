@@ -515,23 +515,11 @@ document.querySelectorAll('#nodes th[data-sort]').forEach(th => {
 });
 if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
 let activeDossierNode = null, latestDossierData = null;
-async function runMeshAction(operation, args, statusEl) {
-  if (statusEl) { statusEl.textContent = 'Sending command to ser3d daemon…'; statusEl.className = 'caption'; }
-  try {
-    const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({operation, args})});
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.detail || 'Command failed');
-    if (statusEl) { statusEl.textContent = '✓ Command accepted by ser3d (' + operation + ')'; statusEl.className = 'caption state good'; }
-    setTimeout(() => { currentTag = ''; refresh(); if (selectedNode) loadNodeDossier(selectedNode); }, 1200);
-  } catch (err) {
-    if (statusEl) { statusEl.textContent = '✕ ' + (err.message || 'Action failed'); statusEl.className = 'caption state bad'; }
-  }
-}
 async function loadNodeDossier(nodeId) {
   activeDossierNode = nodeId;
   const container = document.getElementById('deep-dossier-box');
   if (!container) return;
-  container.innerHTML = '<p class="caption">Loading full packet dossier & session timeline from ser3d…</p>';
+  container.innerHTML = '<p class="caption">Loading full packet dossier & session timeline from the station…</p>';
   try {
     const d = await MeshReports.get('/api/node-dossier?node=' + encodeURIComponent(nodeId) + '&limit=80');
     if (activeDossierNode !== nodeId || !container.isConnected) return;
@@ -544,28 +532,7 @@ async function loadNodeDossier(nodeId) {
     const pktRows = (d.packets || []).slice(0, 40).map(p =>
       '<tr><td>' + esc(fmtTs(p.observed)) + '</td><td><span class="tag">' + esc(p.kind) + '</span></td><td class="mono">' + esc(p.id ?? '—') + '</td><td>' + (p.hop_start ?? '—') + ' → ' + (p.hop_limit ?? '—') + ' (' + (p.hops_used ?? '?') + 'h)</td><td class="mono">' + (p.relay_node ?? '—') + (p.relay_resolved ? ' (' + esc(p.relay_resolved) + ')' : '') + '</td><td>' + (p.rx_snr != null ? p.rx_snr + ' dB' : '—') + ' / ' + (p.rx_rssi != null ? p.rx_rssi + ' dBm' : '—') + '</td><td>' + (p.via_mqtt ? 'MQTT' : 'LoRa RF') + '</td></tr>'
     ).join('') || '<tr><td colspan="7" class="empty">No raw packet observations stored for this node.</td></tr>';
-    const msgRows = (d.messages || []).slice(0, 10).map(m =>
-      '<li><strong>' + esc(fmtTs(m.time)) + '</strong> [' + esc(m.direction) + '/' + esc(m.status) + '] <span class="mono">' + esc(m.sender) + ' → ' + esc(m.target) + '</span>: <em>' + esc(m.text) + '</em></li>'
-    ).join('');
-    const qRows = (d.queued_messages || []).filter(q => q.status === 'queued').map(q =>
-      '<li>Queued wake-up message: <em>' + esc(q.text) + '</em> (' + esc(q.wait_reason || 'waiting for RF packet') + ')</li>'
-    ).join('');
-    container.innerHTML =
-      '<div class="dossier-section">' +
-      '<span class="eyebrow">ACTIVE COCKPIT CONTROLS (SER3D)</span>' +
-      '<div class="control-row button-row">' +
-      '<button type="button" id="act-trace-btn" class="primary">⌖ Traceroute Now</button>' +
-      '<button type="button" id="act-telem-btn">☀ Poll Telemetry</button>' +
-      '<button type="button" id="act-ninfo-btn">◎ Request NodeInfo</button>' +
-      '</div>' +
-      '<div class="control-row">' +
-      '<input class="grow-input" type="text" id="act-msg-input" placeholder="Message or wake-up trap text (under 190 chars)…" maxlength="190">' +
-      '<button type="button" id="act-queue-btn" title="Auto-send the split-second ser3d hears this node on RF">⏳ Queue When Heard</button>' +
-      '<button type="button" id="act-send-btn" title="Transmit immediately over RF">➤ Send Now</button>' +
-      '</div><p id="act-status-msg" class="caption"></p>' +
-      (qRows ? '<ul class="minor-gap">' + qRows + '</ul>' : '') +
-      '</div>' +
-      '<div class="dossier-section">' +
+    container.innerHTML = '<div class="dossier-section">' +
       '<span class="eyebrow">SCANNER & HARDWARE CORRELATION (DD-POCKET)</span><dl>' +
       '<dt>Hardware / Role</dt><dd><strong>' + esc(d.hardware) + '</strong> · ' + esc(d.role) + '</dd>' +
       '<dt>Total observations</dt><dd><strong>' + d.total_observations + '</strong> packets (Relayed others: ' + d.packets_relayed_by_node + ')</dd>' +
@@ -574,25 +541,10 @@ async function loadNodeDossier(nodeId) {
       '<dt>ESP32 BLE MAC tail hint</dt><dd class="mono">' + esc(d.esp32_ble_suffix_hint) + '</dd>' +
       '<dt>Meshtastic BLE UUID</dt><dd class="compact-values mono">' + esc(d.meshtastic_ble_service_uuid) + '</dd>' +
       '</dl></div>' +
-      (msgRows ? '<div class="section-gap"><h4>Recorded Text Messages (' + d.messages.length + ')</h4><ul>' + msgRows + '</ul></div>' : '') +
       '<div class="section-gap"><h4>Power-On Sessions (' + d.sessions.length + ' distinct sessions)</h4>' +
       '<div class="short-table table-scroll"><table class="compact-values"><thead><tr><th>#</th><th>Start</th><th>End</th><th>Duration</th><th>Packets</th></tr></thead><tbody>' + sessRows + '</tbody></table></div></div>' +
       '<div class="section-gap"><div class="inline-heading"><h4 class="flush">Raw Packet Inspector (Last ' + Math.min(40, (d.packets||[]).length) + ' of ' + d.total_observations + ')</h4><button class="compact-action" type="button" id="copy-raw-pkts-btn">📋 Copy Raw Fields JSON</button></div>' +
       '<div class="packet-table table-scroll"><table class="compact-values"><thead><tr><th>Time</th><th>Kind</th><th>Packet ID</th><th>Hops</th><th>Relay</th><th>SNR / RSSI</th><th>Via</th></tr></thead><tbody>' + pktRows + '</tbody></table></div></div>';
-    const stEl = document.getElementById('act-status-msg');
-    document.getElementById('act-trace-btn').onclick = () => runMeshAction('traceroute', {to: nodeId, hops: 4, label: 'Mobile App Trace'}, stEl);
-    document.getElementById('act-telem-btn').onclick = () => runMeshAction('telemetry', {to: nodeId, kind: 'device_metrics'}, stEl);
-    document.getElementById('act-ninfo-btn').onclick = () => runMeshAction('request_nodeinfo', {to: nodeId, hops: 3}, stEl);
-    document.getElementById('act-queue-btn').onclick = () => {
-      const txt = (document.getElementById('act-msg-input')?.value || '').trim();
-      if (!txt) { stEl.textContent = 'Enter a message first.'; return; }
-      runMeshAction('queue_send', {to: nodeId, text: txt, channel: 0, expires_hours: 168, rf_only: true}, stEl);
-    };
-    document.getElementById('act-send-btn').onclick = () => {
-      const txt = (document.getElementById('act-msg-input')?.value || '').trim();
-      if (!txt) { stEl.textContent = 'Enter a message first.'; return; }
-      runMeshAction('send', {to: nodeId, text: txt, channel: 0}, stEl);
-    };
     document.getElementById('copy-raw-pkts-btn').onclick = () => {
       const clean = (d.packets || []).map(p => ({
         from: p.from, to: p.to, id: p.id, hop_start: p.hop_start, hop_limit: p.hop_limit,
