@@ -66,8 +66,13 @@ def worker_main(spec: ConnectionSpec, pipe):
                 if isinstance(request, socket.socket):
                     from meshdeck.native import bridge
 
-                    with request:
-                        bridge(radio, request)
+                    # History has drained when bridge exits. Notify the parent before
+                    # BLE teardown, which can stall after the link disconnects.
+                    try:
+                        with request:
+                            bridge(radio, request)
+                    finally:
+                        pipe.close()
                     break
                 if request["operation"] == "close":
                     break

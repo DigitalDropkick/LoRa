@@ -271,3 +271,27 @@ def test_native_history_zero_ids_and_failed_storage(tmp_path, caplog):
         assert not session.events
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_native_eof_precedes_driver_teardown(monkeypatch, lost):
+    import logging
+
+    from meshdeck.connection import worker_main
+
+    results = []
+    peer, request = socket.socketpair()
+    with peer, request:
+        pipe = Obj(recv=lambda: request, send=lambda msg: None, close=lambda: results.append("eof"))
+        radio = Obj(snapshot=lambda: {}, close=lambda: results.append("driver cleanup"))
+
+        def handoff(device, link):
+            results.append("history drained")
+            if lost:
+                raise EOFError
+
+        monkeypatch.setattr("meshdeck.radio.Radio", lambda spec, emit: radio)
+        monkeypatch.setattr(native, "bridge", handoff)
+        monkeypatch.setattr(logging, "disable", lambda level: None)
+        worker_main(Obj(kind="ble"), pipe)
+        assert results[:3] == ["history drained", "eof", "driver cleanup"]
