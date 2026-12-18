@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-export HOME=/tmp/desktop DISPLAY=:81 XDG_RUNTIME_DIR=/tmp/runtime
+export HOME=/var/lib/meshdeck-desktop DISPLAY=:81 XDG_RUNTIME_DIR=/tmp/runtime
 export JAVA_TOOL_OPTIONS="-Duser.home=$HOME -Dskiko.renderApi=SOFTWARE -Xmx900m"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 sock=/run/meshdeck-desktop/display

@@ -78,3 +78,21 @@ def test_desktop_rejects_foreign_origin_and_nonoperators(tmp_path):
                 c.websocket_connect("/api/desktop/display", headers=dict(headers, origin=origin)),
             ):
                 pytest.fail("Untrusted display connection")
+
+
+def test_desktop_two_stage_handshake():
+    mirror = runpy.run_path(str(Path(__file__).parents[1] / "deploy/desktop/mirror.py"))
+    identity = pb.FromRadio(my_info=pb.MyNodeInfo(my_node_num=1))
+    node = pb.FromRadio(node_info=pb.NodeInfo(num=1))
+    from meshdeck.desktop_feed import frame
+
+    full = frame(identity) + frame(node)
+    for nonce, expected, ready in (
+        (69420, frame(identity), False),
+        (69421, frame(node), True),
+        (42, full, True),
+    ):
+        data = pb.ToRadio(want_config_id=nonce).SerializeToString()
+        assert mirror["stage"](data, full) == (expected, ready)
+        reply = mirror["handshake"](data)
+        assert pb.FromRadio.FromString(reply[4:]).config_complete_id == nonce

@@ -16,6 +16,23 @@ def handshake(data):
     return b"\x94\xc3" + len(data).to_bytes(2, "big") + b"\x38" + data[1:]
 
 
+def split_snapshot(snapshot):
+    # desktop_feed writes exactly one MyNodeInfo before the NodeInfo frames.
+    boundary = 4 + int.from_bytes(snapshot[2:4], "big")
+    return snapshot[:boundary], snapshot[boundary:]
+
+
+def stage(data, snapshot):
+    """Desktop 2.8 uses separate config-only and node-info requests."""
+    nonce = sum((b & 127) << (7 * i) for i, b in enumerate(data[1:]))
+    identity, nodes = split_snapshot(snapshot)
+    if nonce == 69420:
+        return identity, False
+    if nonce == 69421:
+        return nodes, True
+    return snapshot, True
+
+
 async def client(reader, writer, name):
     path = Path("/var/lib/meshdeck-feed") / name
     last = None
@@ -27,9 +44,7 @@ async def client(reader, writer, name):
                     break
                 if st.st_mtime_ns != last:
                     last = st.st_mtime_ns
-                    updated = path.read_bytes()
-                    # Skip the initial MyNodeInfo frame on refresh.
-                    writer.write(updated[4 + int.from_bytes(updated[2:4], "big") :])
+                    writer.write(split_snapshot(path.read_bytes())[1])
                     await asyncio.wait_for(writer.drain(), 5)
             try:
                 await asyncio.wait_for(reader.readuntil(b"\x94\xc3"), 5)
@@ -43,8 +58,9 @@ async def client(reader, writer, name):
                 st = path.stat()
                 if time.time() - st.st_mtime > 180:
                     break
-                last = st.st_mtime_ns
-                writer.write(path.read_bytes() + reply)
+                payload, ready = stage(data, path.read_bytes())
+                last = st.st_mtime_ns if ready else None
+                writer.write(payload + reply)
                 await asyncio.wait_for(writer.drain(), 5)
                 print(name, "mirror snapshot delivered", flush=True)
     except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
