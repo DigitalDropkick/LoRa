@@ -62,7 +62,7 @@
   const precise=$('map-precise').checked;
   report('testers','/api/testers?days=7&precise='+precise,view==='map'?'map-report-status':'testers-section',data=>{
    testersData=data; renderTesters();
-  },()=>currentView===view);
+  },()=>currentView===view||(view==='map'&&mapVisible()));
  }
  function renderTesters(){
   testersLayer.clearLayers();
@@ -83,7 +83,7 @@
   const p=$('map-precise').checked;
   report('survey','/api/survey?precise='+p,'map-report-status',data=>{
    surveyData=data;drawSurvey();
-  },()=>currentView==='map');
+  },()=>mapVisible());
  }
  function drawSurvey(){
   surveyLayer.clearLayers();
@@ -172,8 +172,11 @@
   }
  });
  let siteRequest=0, attached=false;
+ function mapVisible(){
+  return currentView==='map'||$('native-map-slot')?.hidden===false;
+ }
  function render(){
-  if(!state || currentView!=='map')return;
+  if(!state || !mapVisible())return;
   const report=window.meshIntelligence?.report,coverage=report?.coverage;
   hullLayer.clearLayers();nodes.clearLayers();links.clearLayers();fields.clearLayers();bounds=[];
   const filter=$('map-evidence').value,session=$('session').value;
@@ -267,7 +270,7 @@
    if(!$('map-sites-layer').checked)return;
    const n=pointLayer(places,data.sites||[],s=>s,s=>'Saved site · '+s.name+' · '+s.status,'#8bedcf');
    if(announce)$('map-report-status').textContent=n+' saved candidate sites mapped.';
-  },()=>currentView==='map');
+  },()=>mapVisible());
  }
  function loadGaps(announce=false) {
   if(!$('map-gaps-layer').checked){gaps.clearLayers();return;}
@@ -275,7 +278,7 @@
    if(!$('map-gaps-layer').checked)return;
    const n=pointLayer(gaps,data.gaps||[],g=>g.centroid,g=>'Survey gap · '+g.evidence_label+' · '+g.crossing_count+' crossing(s)','#ffbf70');
    if(announce)$('map-report-status').textContent=n+' survey gaps mapped.';
-  },()=>currentView==='map');
+  },()=>mapVisible());
  }
  let searchRequest=0;
  async function loadSiteSearch() {

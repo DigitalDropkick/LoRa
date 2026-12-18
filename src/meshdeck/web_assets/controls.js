@@ -72,7 +72,7 @@
       help="Uses Rook’s authenticated LoRa admin link. Reading the setting also sends radio traffic.";
     }else if(tool==="Nodes"||tool==="Trace"||tool==="Messages"){
       const nodes=data.nodes.map(n=>[n.id,n.name+" · "+n.id+(n.favorite?" ★":"")]);
-      if(action==="send")nodes.push(...data.channels.map(c=>["ch:"+c.index,"Broadcast · "+c.name]));
+      if(action==="send")nodes.unshift(...data.channels.map(c=>["ch:"+c.index,"Broadcast · Channel "+c.index+" · "+c.name]));
       field("to","Destination",[["","Choose a destination"],...nodes]);
       if(action==="traceroute"||action==="request_nodeinfo")hops();
       if(action==="telemetry")field("metric","Reading",["device_metrics","environment_metrics","power_metrics","air_quality_metrics","local_stats"].map(k=>[k,k.replaceAll("_"," ")]));
@@ -180,7 +180,41 @@
     launch.hidden=r.status!==204;
     return r.headers.get("X-Desktop-Busy")==="1";
   }
+  const slot=el("map-slot"),workspace=document.getElementById("map-workspace");
+  const anchor=document.createComment("Station map home");
+  workspace.before(anchor);
+  function stationMap(show){
+    if(slot.hidden===!show)return;
+    slot.hidden=!show;
+    panel.classList.toggle("show-map",show);
+    el("map").setAttribute("aria-pressed",String(show));
+    el("map").textContent=show?"Return to Desktop":"Station map";
+    if(show){
+      slot.append(workspace);
+      window.meshCoverage?.activate("map");
+      window.meshCoverage?.render();
+    }else{
+      anchor.after(workspace);
+      window.meshCoverage?.map.invalidateSize({pan:false});
+    }
+  }
+  el("map").onclick=()=>stationMap(slot.hidden);
+  el("dm").onclick=()=>{
+    const guide=el("guide");
+    guide.hidden=!guide.hidden;
+    el("dm").setAttribute("aria-expanded",String(!guide.hidden));
+    if(!guide.hidden)el("column").value="0.74";
+  };
+  el("compose").onclick=()=>window.stationControl("","send","rook");
+  panel.addEventListener("cancel",e=>{
+    if(!slot.hidden){e.preventDefault();stationMap(false);}
+  });
+  window.addEventListener("hashchange",()=>{if(panel.open)panel.close();});
   function stop(){
+    stationMap(false);
+    el("guide").hidden=true;
+    el("dm").setAttribute("aria-expanded","false");
+    el("column").value="0.20";
     epoch++;
     rfb?.disconnect();rfb=null;
     screen.replaceChildren();
@@ -191,6 +225,7 @@
     const name=mode==="rook"?"Rook":"Solar";
     if(direct&&!confirm("Give Meshtastic Desktop control of "+name+" for up to 30 minutes? Native sends and settings will be real. Collection pauses on this radio while connected. Disabling its link may require physical recovery."))return;
     stop();
+    el("compose").hidden=direct;
     const current=epoch;
     state.textContent="Connecting…";
     for(const id of ["shared","rook","solar"])el(id).setAttribute("aria-pressed",String(id===mode));

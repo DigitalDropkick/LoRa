@@ -111,7 +111,7 @@ function renderCurrentView() {
   if (!state) return;
   if (currentView === 'nodes') renderNodes();
   if (currentView === 'tests') renderHistory();
-  if (currentView === 'map') drawMap();
+  if (currentView === 'map' || $('native-map-slot')?.hidden===false) drawMap();
   if (currentView === 'planning') window.MeshPlanner?.targets();
 }
 
