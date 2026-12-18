@@ -370,7 +370,7 @@ class FieldScreen(ModalScreen):
                     log.write(
                         Text(
                             f"  {r['receiver']:<7}  {r['path']}  "
-                        f"SNR {r['snr']}  RSSI {r['rssi']}  hops {r['hops']}"
+                            f"SNR {r['snr']}  RSSI {r['rssi']}  hops {r['hops']}"
                         )
                     )
             log.scroll_home(animate=False)
