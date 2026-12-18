@@ -348,7 +348,9 @@ number keys and Ctrl+P command palette are still available.
 The optional Meshtastic Desktop button appears on Overview for control
 devices when the isolated display is running. Only one browser can control
 this shared desktop at a time. Use Back to MeshDeck to release the display.
-Inside the native app choose TCP/IP, port 4403, with 127.0.0.1 for Rook
+
+**Shared view** keeps both collectors running. Inside the native app
+choose Network, port 4403, with 127.0.0.1 for Rook
 or 127.0.0.2 for Solar. These addresses exist inside the private display
 namespace. Each mirror reads its own receiver's latest archived node list
 and available device metrics. Coordinates are rounded to 0.01 degrees.
@@ -356,7 +358,24 @@ Reconnect to refresh the native cache if necessary. No channel keys,
 chat contents, or radio configuration are exported. The native app may
 display simulated defaults and accept local edits. Its writes cannot reach
 a physical radio. Use Radio controls for supported real operations.
-The display has no Internet access, so native online tiles may be blank.
+Use **New message · Rook** to open MeshDeck's reviewed composer.
+
+**Control Rook** and **Control Solar** open temporary private sessions.
+Native sends and configuration changes affect the selected radio. For
+either radio, add 127.0.0.1 on port 4403 under Network within three minutes.
+A running sweep on that radio blocks the handoff. Once connected, the other
+collector keeps running. Messages received only in the temporary session
+may be missing from MeshDeck history. To start a DM, select a recipient
+under Nodes and look for Direct Message in Actions. Some nodes lack an
+eligible messaging path.
+
+Back to MeshDeck, closing Desktop, disconnecting or reaching the 30-minute
+limit releases control. Check collector status afterward. Changing the
+radio's identity, power or transport can prevent automatic recovery.
+See [native transmission behavior](docs/transmitters.md#meshtastic-desktop-direct-control).
+
+The isolated app cannot fetch internet tiles. Use **Station map** to see
+MeshDeck's maps and overlays, then **Return to Desktop** to resume the view.
 
 Deployment templates are under deploy/desktop. They require the verified
 Linux Desktop 2.8.5 package unpacked under /opt/meshdeck-gui-2.8.5, TigerVNC,
@@ -364,5 +383,22 @@ Matchbox, xdpyinfo, noVNC modules and wsproto in the web environment.
 Substitute the station user, group, Python executable and source root before
 installing the units. Keep the desktop isolated and the VNC socket local.
 Only set MESHDECK_DESKTOP_ASSETS to the dedicated noVNC directory.
-Disable meshdeck-desktop.service and meshdeck-feed.timer and remove the
-desktop web override to retire the integration.
+For optional direct control, install direct.py and direct-session.sh as
+/opt/meshdeck-direct/direct.py and /opt/meshdeck-direct/session.sh. Install
+the meshdeck-native-display@.service template and meshdeck-native-display.socket
+with @USER@ set to the station account. The web and daemon services must
+share that account. The broker checks the meshdeck-web.service system cgroup.
+Add the following to a meshdeck.service drop-in.
+
+```ini
+[Service]
+Environment=MESHDECK_NATIVE=1
+RuntimeDirectory=meshdeck-native
+RuntimeDirectoryMode=0700
+```
+
+Reload systemd and enable and start meshdeck-native-display.socket. Back up
+the station database and finish or pause active sweeps before restarting
+the daemon and dashboard. To retire the integration, end direct sessions,
+disable and stop the direct socket, shared desktop service and feed timer,
+and remove both overrides before reloading and restarting the services.
