@@ -64,6 +64,11 @@ def test_eastern_bounds_and_measured_baseline(tmp_path):
     data = PocketHistory(tmp_path)
     assert data.explore({"site": "home"})["total"] == 3
     assert data.explore({"session": "s"})["total"] == 4
+    counts = {r["category"]: r for r in data.explore({"session": "s"})["counts"]}
+    assert counts["advertisement"]["minutes"] == 1
+    assert counts["advertisement"]["max_gap_ms"] == 37
+    assert "minutes" not in counts["cached"]
+    assert data.explore({"session": "other"})["counts"][0]["max_gap_ms"] is None
     rows = data.review({"site": "home"})["rows"]
     assert {x["address"]: x["status"] for x in rows} == {
         "A": "known elsewhere",

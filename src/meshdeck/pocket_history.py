@@ -170,6 +170,24 @@ class PocketHistory:
                     args,
                 )
             ]
+            # A span alone hides long silent periods. Only compare successive
+            # measurements within one installation, session, source and category.
+            if p.get("session"):
+                timing = db.execute(
+                    "WITH samples AS (SELECT r.source,r.category,r.journal AS t,"
+                    "lag(r.journal) OVER (PARTITION BY r.installation,r.session,"
+                    "r.source,r.category ORDER BY r.journal) AS prev"
+                    + JOIN + "WHERE " + cond + " AND " + MEASURED
+                    + " AND r.journal IS NOT NULL) "
+                    "SELECT source,category,count(DISTINCT t/60000),max(t-prev) "
+                    "FROM samples GROUP BY source,category",
+                    args,
+                )
+                stats = {(src, cat): (minutes, gap) for src, cat, minutes, gap in timing}
+                for item in counts:
+                    key = item["source"], item["category"]
+                    if key in stats:
+                        item["minutes"], item["max_gap_ms"] = stats[key]
             rows = [
                 dict(x)
                 for x in db.execute(
@@ -372,6 +390,10 @@ def main():
     )
     for c in result["counts"]:
         print(c["source"], c["category"], c["rows"], stamp(c["first"]), "-", stamp(c["last"]))
+        if "minutes" in c:
+            gap = c["max_gap_ms"]
+            text = "unknown" if gap is None else f"{gap / 1000:.3f} s"
+            print("  Clock minutes with data", c["minutes"], "· longest interval", text)
     for line in result["markers"]:
         print(line)
     for row in result["rows"]:

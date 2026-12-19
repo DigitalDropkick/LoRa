@@ -58,9 +58,12 @@
       get('ph-state').textContent=review?'Exact radio identities observed at '+pars.site+' outside its expected membership.':
         fmt(result.total)+' journal rows · '+f.elements.clock.selectedOptions[0].text+' · Eastern time';
       if(!review){
-        get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link.'));
+        get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
         for(const mark of result.markers||[])get('ph-coverage').append(el('p',mark));
-        for(const x of result.counts){const z=button(x.source+' · '+x.category+' · '+fmt(x.rows)+' · '+stamp(x.first)+' — '+stamp(x.last),()=>{f.elements.source.value=x.source;f.elements.category.value=x.category;page=0;load();});get('ph-coverage').append(z);}
+        for(const x of result.counts){
+          const gap=x.max_gap_ms==null?'unknown':(x.max_gap_ms/1000).toFixed(3)+' s';
+          const timing=x.minutes==null?'':' · '+fmt(x.minutes)+' clock minutes with data · longest interval '+gap;
+          const z=button(x.source+' · '+x.category+' · '+fmt(x.rows)+' · '+stamp(x.first)+' — '+stamp(x.last)+timing,()=>{f.elements.source.value=x.source;f.elements.category.value=x.category;page=0;load();});get('ph-coverage').append(z);}
         timeline(result.timeline);
       }
       for(const r of result.rows){const row=el('details');row.className='ph-record';const summary=el('summary');
