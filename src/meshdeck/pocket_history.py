@@ -9,15 +9,15 @@ import zlib
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .pocket_evidence import enrich, experiments, stamp
+from .pocket_evidence import enrich, experiments, receiver_route, stamp
+from .pocket_interpretation import attach, recent
+from .pocket_preview import preview
 
 ET = ZoneInfo("America/New_York")
 CLOCKS = {"recording": "recorded", "event": "event", "journal": "journal"}
 PROTOCOL = """CASE r.source WHEN 'Android Wi-Fi' THEN 'wifi' WHEN 'Native Wi-Fi' THEN 'wifi' WHEN 'Bluetooth LE' THEN 'ble' WHEN 'Bluetooth Classic' THEN 'classic' ELSE '' END"""  # noqa: E501
 SITES = {"home": "Home", "car": "Car", "brightview": "Brightview", "unassigned": "Unassigned"}
-MEASURED = (
-    "r.category IN ('advertisement','classic_response','platform_update','beacon','dwell_summary')"
-)
+MEASURED = "r.category IN ('advertisement','classic_response','platform_update','beacon')"
 JOIN = """ FROM reading r
  LEFT JOIN capture_reading cr ON cr.ident=r.id
  LEFT JOIN association ca ON ca.installation=r.installation AND ca.session='capture/'||cr.capture
@@ -90,6 +90,9 @@ class PocketHistory:
             raise ValueError("Unsupported Pocket history schema")
         return contextlib.closing(db)
 
+    def handset_preview(self):
+        return preview(self.folder)
+
     def options(self):
         with self.open() as db:
             grouped = [
@@ -105,7 +108,27 @@ class PocketHistory:
                 )
             ]
             status_file = self.folder / "status.json"
-            status = json.loads(status_file.read_text()) if status_file.is_file() else {}
+            valid = {
+                "nothing new",
+                "verified",
+                "catching up",
+                "retry pending",
+                "awaiting first verified refresh",
+            }
+            for item in last:
+                if item.get("outcome") not in valid:
+                    item["outcome"] = "unknown"
+            status = {}
+            try:
+                raw = json.loads(status_file.read_text()) if status_file.is_file() else {}
+                if isinstance(raw, dict):
+                    if raw.get("outcome") in valid:
+                        status["outcome"] = raw["outcome"]
+                    for key in ("last_success_ms", "attempt_ms"):
+                        if type(raw.get(key)) is int:
+                            status[key] = raw[key]
+            except (OSError, TypeError, ValueError):
+                status = {"outcome": "status unavailable"}
             return {
                 "coverage": grouped,
                 "sites": SITES,
@@ -158,6 +181,7 @@ class PocketHistory:
         cond, args, col = window(p)
         page = max(0, min(1000000, int(p.get("page", "0"))))
         with self.open() as db:
+            db.execute("BEGIN")
             counts = [
                 dict(x)
                 for x in db.execute(
@@ -177,7 +201,11 @@ class PocketHistory:
                     "WITH samples AS (SELECT r.source,r.category,r.journal AS t,"
                     "lag(r.journal) OVER (PARTITION BY r.installation,r.session,"
                     "r.source,r.category ORDER BY r.journal) AS prev"
-                    + JOIN + "WHERE " + cond + " AND " + MEASURED
+                    + JOIN
+                    + "WHERE "
+                    + cond
+                    + " AND "
+                    + MEASURED
                     + " AND r.journal IS NOT NULL) "
                     "SELECT source,category,count(DISTINCT t/60000),max(t-prev) "
                     "FROM samples GROUP BY source,category",
@@ -193,7 +221,7 @@ class PocketHistory:
                 for x in db.execute(
                     "SELECT "
                     + FIELDS
-                    + ",r.installation"
+                    + ",r.installation,r.cursor"
                     + JOIN
                     + "WHERE "
                     + cond
@@ -204,11 +232,22 @@ class PocketHistory:
                 )
             ]
             enrich(db, rows)
-            installations = {row["installation"] for row in rows}
-            inst = p.get("installation")
-            if p.get("session") and not inst and len(installations) == 1:
-                inst = next(iter(installations))
-            markers = experiments(db, inst, p.get("session"))
+            attach(db, rows)
+            inst = p.get("installation") if p.get("session") else None
+            ambiguous = False
+            if p.get("session") and not inst:
+                # Neither a page nor an address filter establishes which phone
+                # recorded a session. Include survey headers still catching up.
+                installs = db.execute(
+                    "SELECT installation FROM reading WHERE session=? "
+                    "UNION SELECT installation FROM survey WHERE session=? LIMIT 2",
+                    (p["session"], p["session"]),
+                ).fetchall()
+                if len(installs) == 1:
+                    inst = installs[0][0]
+                ambiguous = len(installs) > 1
+            isolation = []
+            markers = experiments(db, inst, p.get("session"), isolation)
             bins = [
                 list(x)
                 for x in db.execute(
@@ -228,6 +267,9 @@ class PocketHistory:
                 "total": sum(x["rows"] for x in counts),
                 "counts": counts,
                 "markers": markers,
+                "isolation": isolation,
+                "resolved_installation": inst,
+                "ambiguous_session": ambiguous,
                 "usb_packets": sum(
                     x["rows"] for x in counts if x["source"] == "USB receiving radio"
                 ),
@@ -240,6 +282,7 @@ class PocketHistory:
 
     def record(self, id):
         with self.open() as db:
+            db.execute("BEGIN")
             row = db.execute(
                 "SELECT "
                 + FIELDS
@@ -255,85 +298,75 @@ class PocketHistory:
             if original["record_id"] != out["installation"] + "/" + str(out["cursor"]):
                 raise ValueError("Original did not match index")
             out["original"] = original
+            enrich(db, [out])
+            attach(db, [out])
+            recent(db, out, JOIN, SITE)
             return out
 
     def route(self, inst, sid):
         with self.open() as db:
-            info = db.execute(
-                "SELECT kind,started,ended,receiver,antenna FROM survey WHERE installation=? AND session=?",  # noqa: E501
-                (inst, sid),
-            ).fetchone()
-            rows = db.execute(
-                """SELECT id,source,recorded,latitude,longitude,accuracy FROM reading WHERE installation=? AND session=?
-                AND latitude IS NOT NULL AND (source='Handset location provider' OR (source='USB receiving radio' AND category='fresh'))
-                ORDER BY recorded,id""",  # noqa: E501
-                (inst, sid),
-            )
-            fixes = []
-            packets = []
-            total = 0
-            for row in rows:
-                bucket = packets if row["source"] == "USB receiving radio" else fixes
-                if len(bucket) < 10000:
-                    bucket.append(dict(row))
-                total += 1
-            return {
-                "survey": dict(info) if info else None,
-                "fixes": fixes,
-                "packets": packets,
-                "total": total,
-                "truncated": total > len(fixes) + len(packets),
-            }
+            db.execute("BEGIN")
+            return receiver_route(db, inst, sid)
 
     def review(self, p):
         site = p.get("site", "home")
         if site not in ("home", "car", "brightview"):
             raise ValueError("Choose a baseline")
         page = max(0, min(1000000, int(p.get("page", "0"))))
-        cond, args, _ = window(dict(p, site=site))
-        # Aggregate the selected interval first. Older exact identities elsewhere remain independently visible.  # noqa: E501
-        sql = """WITH selection AS (SELECT r.installation, r.source, r.address, min(r.recorded) first,
-                    max(r.recorded) last,count(*) samples,count(DISTINCT nullif(r.session,'')) sessions,"""  # noqa: E501
-        sql += (
-            PROTOCOL
-            + " protocol"
-            + JOIN
-            + " WHERE "
-            + cond
-            + " AND "
-            + MEASURED
-            + " AND r.address<>'' GROUP BY r.installation,r.source,r.address"
-        )
-        sql += (
-            """), identities AS (SELECT installation,source,address,protocol,min(first) first,max(last) last,
-            sum(samples) samples,max(sessions) sessions FROM selection GROUP BY installation,source,address,protocol),
-            result AS (SELECT i.*, (SELECT r.id FROM reading r JOIN association a ON a.installation=r.installation AND a.session=r.session
-            WHERE r.installation=i.installation AND r.source=i.source AND r.address=i.address AND r.recorded=i.last AND a.site=? AND """  # noqa: E501
-            + MEASURED
-            + """ ORDER BY r.id DESC LIMIT 1) evidence_id,
-            CASE WHEN EXISTS(SELECT 1 FROM expected e WHERE e.installation=i.installation AND e.site=? AND e.protocol=i.protocol AND e.address=i.address)
-            THEN 'expected' WHEN EXISTS(SELECT 1 FROM reading r JOIN association a ON a.installation=r.installation AND a.session=r.session
-            WHERE r.installation=i.installation AND r.source=i.source AND r.address=i.address AND a.site<>? AND """  # noqa: E501
-            + MEASURED
-            + """)
-            THEN 'known elsewhere' WHEN i.sessions>1 OR EXISTS(SELECT 1 FROM reading r JOIN association a ON a.installation=r.installation AND a.session=r.session
-            WHERE r.installation=i.installation AND r.source=i.source AND r.address=i.address AND r.recorded<i.first AND a.site=? AND """  # noqa: E501
-            + MEASURED
-            + """)
-            THEN 'seen here before' ELSE 'first recorded here' END status FROM identities i)
+        cond, args, col = window(dict(p, site=site))
+        # Choose evidence inside the filtered selection. Re-selecting by a
+        # timestamp alone can attach a different survey's broadcast facts.
+        # Only the historical site comparisons intentionally look beyond it.
+        sql = f"""
+            WITH selection AS (
+              SELECT r.installation,r.source,r.address,r.session,r.id,r.{col} t,
+                     {PROTOCOL} protocol,
+                     row_number() OVER (
+                       PARTITION BY r.installation,r.source,r.address
+                       ORDER BY r.{col} DESC,r.cursor DESC,r.id DESC
+                     ) ranking
+              {JOIN}
+              WHERE {cond} AND {MEASURED} AND r.address<>''
+            ), identities AS (
+              SELECT installation,source,address,protocol,min(t) first,max(t) last,
+                     count(*) samples,count(DISTINCT nullif(session,'')) sessions,
+                     max(CASE WHEN ranking=1 THEN id END) evidence_id
+              FROM selection GROUP BY installation,source,address,protocol
+            ), result AS (
+              SELECT i.*,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM expected e WHERE e.installation=i.installation
+                    AND e.site=? AND e.protocol=i.protocol AND e.address=i.address
+                  ) THEN 'expected'
+                  WHEN EXISTS (
+                    SELECT 1 {JOIN}
+                    WHERE r.installation=i.installation AND r.source=i.source
+                    AND r.address=i.address AND {SITE}<>? AND {MEASURED}
+                  ) THEN 'known elsewhere'
+                  WHEN i.sessions>1 OR EXISTS (
+                    SELECT 1 {JOIN}
+                    WHERE r.installation=i.installation AND r.source=i.source
+                    AND r.address=i.address AND r.{col}<i.first AND {SITE}=? AND {MEASURED}
+                  ) THEN 'seen here before'
+                  ELSE 'first recorded here' END status
+              FROM identities i
+            )
             SELECT result.*,
-              coalesce((SELECT status FROM registry_status rs WHERE rs.installation=result.installation AND rs.protocol=result.protocol AND rs.address=result.address),'unclassified') identity_status,
-              EXISTS(SELECT 1 FROM review_status rs WHERE rs.installation=result.installation AND rs.site=? AND rs.protocol=result.protocol AND rs.address=result.address) reviewed
-            FROM result WHERE status<>'expected' ORDER BY last DESC,address,source LIMIT 41 OFFSET ?"""  # noqa: E501
-        )
-        sql = sql.replace(
-            "FROM reading r JOIN association a ON a.installation=r.installation AND a.session=r.session",  # noqa: E501
-            JOIN,
-        ).replace("AND a.site", "AND " + SITE)
+              coalesce((
+                SELECT status FROM registry_status rs WHERE rs.installation=result.installation
+                AND rs.protocol=result.protocol AND rs.address=result.address
+              ),'unclassified') identity_status,
+              EXISTS(
+                SELECT 1 FROM review_status rs WHERE rs.installation=result.installation
+                AND rs.site=? AND rs.protocol=result.protocol AND rs.address=result.address
+              ) reviewed
+            FROM result WHERE status<>'expected'
+            ORDER BY last DESC,address,source,installation LIMIT 41 OFFSET ?
+        """
         with self.open() as db:
-            out = [
-                dict(r) for r in db.execute(sql, (*args, site, site, site, site, site, page * 40))
-            ]
+            db.execute("BEGIN")
+            out = [dict(r) for r in db.execute(sql, (*args, site, site, site, site, page * 40))]
+            attach(db, out)
             return {"rows": out[:40], "more": len(out) > 40, "page": page, "site": site}
 
     def surveys(self, p):
@@ -379,8 +412,46 @@ def main():
     for key in ("start", "end", "installation", "source", "session", "address"):
         parser.add_argument("--" + key)
     parser.add_argument("--page", default="0")
+    parser.add_argument(
+        "--preview", action="store_true", help="Read an owner-published aggregate once"
+    )
     args = parser.parse_args()
-    result = PocketHistory(args.folder).explore(vars(args))
+    reader = PocketHistory(args.folder)
+    if args.preview:
+        snap = reader.handset_preview()
+        if not snap:
+            print("No recent owner-published handset preview")
+        else:
+            print(
+                "Handset preview ·",
+                snap["state"],
+                "· checked",
+                stamp(snap["checked_ms"]),
+                "· latency",
+                snap["latency_ms"],
+                "ms · outside station history totals",
+            )
+            for g in snap["groups"]:
+                print(
+                    " ",
+                    g["label"],
+                    g["records"],
+                    "in the last 60 s · age",
+                    g["age_ms"],
+                    "ms",
+                    "stale" if g["stale"] else "",
+                    "measurement" if g["measured"] else "context",
+                )
+        return
+    result = reader.explore(vars(args))
+    sync = reader.options()
+    last = next(iter(sync["refresh"]), {})
+    print(
+        "Station sync",
+        sync["sync"].get("outcome") or last.get("outcome", "unknown"),
+        "· last success",
+        stamp(sync["sync"].get("last_success_ms") or last.get("last_success")),
+    )
     print(
         "Historical Pocket journal ·",
         result["total"],
@@ -396,7 +467,65 @@ def main():
             print("  Clock minutes with data", c["minutes"], "· longest interval", text)
     for line in result["markers"]:
         print(line)
+    for trial in result["isolation"]:
+        print(trial["method"])
+        for phase in trial["phases"]:
+            print(phase["label"], phase["basis"], stamp(phase["at"]), phase["issue"])
+            for item in phase["series"]:
+                state = (
+                    "missing"
+                    if item["missing"]
+                    else "stale"
+                    if item["stale"]
+                    else "limited support"
+                    if not item["supported"]
+                    else ""
+                )
+                print(
+                    " ",
+                    item["role"],
+                    item["label"],
+                    item["address"],
+                    "n",
+                    item["n"],
+                    "median",
+                    item["median"],
+                    "dBm",
+                    item["min"],
+                    "…",
+                    item["max"],
+                    "Δ",
+                    item["delta"],
+                    "dB · last lag",
+                    item["lag_ms"],
+                    "ms · largest gap",
+                    item["max_gap_ms"],
+                    "ms",
+                    state,
+                    "reference changed" if item["shifted"] else "",
+                )
     for row in result["rows"]:
+        if "interpretation" in row:
+            facts = row["interpretation"]
+            print(
+                "#" + str(row["id"]),
+                stamp(facts["measured"]),
+                row["source"],
+                row["category"],
+                row["address"],
+                row["rssi"],
+                "dBm" if row["rssi"] is not None else "",
+                facts["title"],
+                "·",
+                facts["level"],
+                "·",
+                facts["v"],
+                "·",
+                facts["state"],
+            )
+            for why in facts["why"]:
+                print("  ", why)
+            print("  Confirm ·", facts["confirm"])
         if "evidence" in row:
             print(stamp(row["event"]), row["source"], row["evidence"])
 

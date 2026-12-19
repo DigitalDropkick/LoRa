@@ -84,6 +84,10 @@
 <section id="pocket-history" data-view="pocket" class="view hidden" aria-label="Pocket History">
   <div class="overview-lead"><div><h2>Field history</h2><p id="ph-sync" class="caption" aria-live="polite">Reading the station index…</p></div>
     <nav class="evidence-nav" aria-label="Pocket History views"><a href="#/home-signals">Home signals</a> <a href="#/pocket/explore">Explore</a> <a href="#/pocket/review">New to baseline</a></nav></div>
+  <details id="ph-preview" class="card"><summary>Check for a private handset preview</summary>
+    <p class="caption">Optional 60-second activity summary published by the operator. This page only reads the station copy. Journal totals stay separate.</p>
+    <button type="button" id="ph-preview-check">Read latest preview</button><div id="ph-preview-info" role="status"></div>
+  </details>
   <form class="card ph-filters" id="ph-form"><label>From (Eastern)<input type="date" name="start"></label><label>Through (Eastern)<input type="date" name="end"></label>
     <label>Site<select name="site"></select></label><label>Source<select name="source"></select></label><label>Classification<select name="category"></select></label>
     <label>Receiver<select name="receiver"></select></label><label>Survey ID<input type="search" name="session" placeholder="All surveys"></label>

@@ -30,8 +30,89 @@
     for(const r of markers){const [cx,cy]=pos(r);const dot=elem('circle',{cx,cy,r:4,fill:'#f3bb65'});const title=elem('title',{});title.textContent='Receiver at '+stamp(r.recorded);dot.append(title);}
     parent.append(svg);
   }
+  function disclosure(label,lines){
+    const box=el('details');box.append(el('summary',label));
+    for(const line of lines)box.append(el('p',line));return box;
+  }
+  function interpretation(root,f){
+    if(!f)return;
+    root.append(el('strong',f.title+' · '+f.level),
+      el('p',f.source+' · measured '+stamp(f.measured)+' · saved #'+f.id+' · '+f.v+' · '+
+        (f.issues.length?f.issues.join(' · '):f.state)),
+      disclosure('Why this label?',f.why.length?f.why:['No eligible public field. Check evidence availability.']),
+      disclosure('What would confirm it?',[f.confirm,'A broadcast alone cannot verify a physical device or its owner.']));
+  }
+  function phasePlot(root,p){
+    const panel=el('details');root.append(panel);
+    panel.append(el('summary',p.label+' · '+stamp(p.at)+' · '+p.basis+(p.issue?' · '+p.issue:'')));
+    const info=[];
+    for(const [k,label] of [['planned_at','Scheduled'],['cue_at','Cue'],['actual_at','Actual'],['end_ms','End (exclusive)']]){
+      if(p[k])info.push(label+' '+stamp(p[k]));
+    }
+    if(p.receiver_moved)info.push('Receiver moved');
+    if(p.references_incomplete)info.push('Reference coverage incomplete');
+    if(p.shifted)info.push(p.shifted+' of '+p.usable_refs+' references shifted ≥6 dB');
+    if(info.length)panel.append(el('p',info.join(' · ')));
+    if(!p.series.length)return;
+    const duration=Math.max(1,Math.min(180,(p.end_ms-p.at)/1000));
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 630 198');svg.setAttribute('role','img');
+    svg.setAttribute('aria-label','One-second mean RSSI in dBm by elapsed second. Missing seconds have no point.');
+    svg.style.maxWidth='790px';svg.style.width='100%';
+    function mark(tag,attrs,text){
+      const n=document.createElementNS(svg.namespaceURI,tag);
+      for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+      if(text!==undefined)n.textContent=text;svg.append(n);return n;
+    }
+    const vals=p.series.flatMap(s=>s.points.map(pt=>pt[1]));
+    const high=Math.max(-20,Math.ceil(Math.max(...vals)/10)*10);
+    const low=Math.min(-110,Math.floor(Math.min(...vals)/10)*10);
+    const y=v=>10+155*(high-v)/(high-low),x=t=>48+552*t/duration;
+    for(let v=low;v<=high;v+=20){
+      mark('line',{x1:48,x2:600,y1:y(v),y2:y(v),stroke:'currentColor',opacity:0.17});
+      mark('text',{x:3,y:y(v)+5,fill:'currentColor','font-size':14},v);
+    }
+    for(const t of [0,Math.floor(duration/2),duration])mark('text',{x:x(t),y:189,'text-anchor':'middle',fill:'currentColor','font-size':14},t+'s');
+    panel.append(svg);
+    const controls=el('div');panel.append(controls);
+    p.series.forEach((s,i)=>{
+      const color=['#73caff','#efad57','#81dbc3','#db93ff','#ff879a','#b3bdff'][i%6];
+      const layer=mark('g',{});let last;
+      for(const [t,mean,n] of s.points){
+        const cx=x(t),cy=y(mean);
+        if(last&&t===last.t+1)layer.append(mark('line',{x1:last.x,y1:last.y,x2:cx,y2:cy,stroke:color,'stroke-width':1.5}));
+        const dot=mark('circle',{cx,cy,r:2.6,fill:color});layer.append(dot);
+        dot.append(mark('title',{},s.label+' · '+t+'s · '+mean.toFixed(1)+' dBm · n='+n));
+        last={t,x:cx,y:cy};
+      }
+      const label=el('label'),show=el('input');show.type='checkbox';show.checked=true;
+      show.onchange=()=>layer.setAttribute('visibility',show.checked?'visible':'hidden');
+      label.append(show,el('span',' ● '+s.role+' · '+s.label+' · '+s.address));label.lastChild.style.color=color;
+      const box=el('p');box.append(label);controls.append(box);
+      const level=s.missing?'No observations':'n='+s.n+' · median '+s.median+' dBm · '+s.min+'…'+s.max+
+        ' · Δ '+(s.delta===null?'unknown':s.delta+' dB')+' · '+s.bins+' occupied 10s bins · final lag '+s.lag_ms/1000+'s · longest gap '+s.max_gap_ms/1000+'s';
+      box.append(el('span',' · '+level+(s.stale?' · stale':'')+(!s.supported?' · limited support':'')+
+        (s.shifted?' · reference shifted':'')+(s.truncated?' · trace limited to 180s':'')));
+    });
+  }
+  function phases(root,trials){
+    for(const trial of trials||[]){
+      root.append(el('h3',trial.timed?'Timed isolation':'Marked isolation'),el('p',trial.method+' Select the traces to compare. A cue cannot confirm movement.'));
+      for(const p of trial.phases)phasePlot(root,p);
+    }
+  }
   async function details(root,id){
-    try{const r=await request('record',{id});const pre=el('pre',JSON.stringify(r.original,null,2));root.replaceChildren(pre);
+    try{const r=await request('record',{id});const pre=el('pre',JSON.stringify(r.original,null,2));root.replaceChildren();
+      interpretation(root,r.interpretation);
+      const a=r.nearby_samples;
+      if(a){
+        root.append(el('p','Same survey, site and receiver · up to 15 minutes through this reading · raw median '+
+          (a.n?a.median+' dBm · n='+a.n:'unavailable')+(a.truncated?' · limited to last 120 readings':'')));
+        if(a.formats.length)root.append(disclosure('Earlier labels on this address · '+a.checked+' samples checked',
+          a.formats.map(x=>stamp(x.measured)+' · '+x.title+' · #'+x.id)));
+      }
+      if(r.evidence)root.append(el('p',r.evidence));
+      const raw=el('details');raw.append(el('summary','Original reading'),pre);root.append(raw);
       if(r.session)root.prepend(button('Open whole survey',()=>{installation=r.installation;const f=get('ph-form').elements;for(const k of ['start','end','source','category','site','receiver'])f[k].value='';
         f.session.value=r.session;page=0;if(review)location.hash='/pocket/explore';else load();}));}
     catch(e){root.textContent=e.message;}
@@ -60,6 +141,7 @@
       if(!review){
         get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
         for(const mark of result.markers||[])get('ph-coverage').append(el('p',mark));
+        phases(get('ph-coverage'),result.isolation);
         for(const x of result.counts){
           const gap=x.max_gap_ms==null?'unknown':(x.max_gap_ms/1000).toFixed(3)+' s';
           const timing=x.minutes==null?'':' · '+fmt(x.minutes)+' clock minutes with data · longest interval '+gap;
@@ -70,15 +152,24 @@
         summary.append(el('strong',review?r.address:r.source+' · '+r.category),
           el('span',review?r.status+' · '+r.identity_status+(r.reviewed?' · reviewed here':'')+' · '+r.source+' · '+fmt(r.samples)+' rows · '+r.sessions+' surveys':stamp(r[result.clock])+(r.rssi===null?'':' · '+r.rssi+' dBm')),
           el('small',review?stamp(r.first)+' — '+stamp(r.last):r.address||r.site||'Open evidence'));
+        if(r.interpretation){
+          const f=r.interpretation;
+          summary.prepend(el('strong',f.title+' · '+f.level));
+          summary.append(el('small','Measured '+stamp(f.measured)+' · '+f.state+' · saved #'+f.id));
+        }
         if(r.evidence)summary.append(el('small',r.evidence));
         const detail=el('div');row.append(summary,detail);row.ontoggle=()=>{if(row.open&&!detail.childNodes.length)details(detail,review?r.evidence_id:r.id);};get('ph-records').append(row);}
       if(!result.rows.length)get('ph-records').append(el('p','No matching saved observations.'));
       const pages=get('ph-pages');
       if(page>0)pages.append(button('Previous',()=>{page--;load();}));
       if(review?result.more:result.total>(page+1)*40)pages.append(button('Next',()=>{page++;load();}));
-      if(!review&&pars.session&&(pars.installation||result.rows.length)){
-        const route=await request('route',{installation:pars.installation||result.rows[0].installation,session:pars.session});
-        if(token!==generation)return;const wrap=get('ph-route');wrap.append(el('h3','Receiver route'),el('p',fmt(route.fixes.length)+' handset fixes · '+fmt(route.packets.length)+' fresh reception markers'+(route.truncated?' · limited to first 10,000 per source':'')));
+      if(!review&&pars.session&&result.ambiguous_session){
+        get('ph-route').textContent='Several installations share this survey ID. Select a recording in Find a survey to see its route and isolation evidence.';
+      }else if(!review&&pars.session&&result.resolved_installation&&result.rows.length){
+        const route=await request('route',{installation:result.resolved_installation,session:pars.session});
+        if(token!==generation)return;const wrap=get('ph-route');wrap.append(el('h3','Receiver route · whole survey'),el('p',fmt(route.fixes.length)+' handset fixes · '+fmt(route.packets.length)+' fresh reception markers'+(route.truncated?' · limited to first 10,000 per source':'')));
+        const excluded=Object.entries(route.excluded||{});
+        if(excluded.length)wrap.append(disclosure('Why some markers were excluded',excluded.map(([reason,n])=>fmt(n)+' · '+reason)));
         graph(wrap,route.fixes,route.packets);
       }
     }catch(e){if(token===generation)get('ph-state').replaceChildren(el('span',e.message+' '),button('Retry',load));}
@@ -116,9 +207,33 @@
       if(data.more)pages.append(button('More files',()=>nativeFiles(n+1)));
     }catch(e){if(token===generation)root.textContent=e.message;}
   }
+  let previewTimer=0,previewRequest=0;
+  async function readPreview(){
+    const root=get('ph-preview-info'),seq=++previewRequest;
+    clearTimeout(previewTimer);root.textContent='Reading local station copy…';
+    try{
+      const s=await request('preview');
+      if(seq!==previewRequest)return;
+      if(!s){root.textContent='No recent handset preview published.';return;}
+      root.textContent='Checked '+stamp(s.checked_ms)+' · latency '+s.latency_ms+' ms · '+s.state;
+      if(s.state!=='available')return;
+      const ttl=Math.min(s.expires_ms-Date.now(),s.expires_ms-s.checked_ms-s.age_ms);
+      if(ttl<=0||ttl>30000||s.checked_ms>Date.now()+1000){
+        root.textContent='Stale preview or clocks disagree · checked '+stamp(s.checked_ms);return;
+      }
+      root.append(el('p',s.field_runs+' open Android channel records · '+s.receiver_runs+' open receiver sessions. Activity alone cannot establish listening time.'));
+      for(const g of s.groups){
+        root.append(el('p',g.label+' · '+fmt(g.records)+' in 60s · last '+stamp(g.last_ms)+
+          (g.stale?' · stale':'')+(g.measured?' · measurement':' · context')));
+      }
+      previewTimer=setTimeout(()=>{root.textContent='Preview expired · last check '+stamp(s.checked_ms);},ttl);
+    }catch(e){if(seq===previewRequest)root.textContent='Preview disconnected. Historical readings remain available.';}
+  }
   async function open(sub){
     review=sub==='review';
-    if(!initialized){initialized=true;get('ph-native').onclick=()=>nativeFiles();get('ph-surveys').onclick=()=>surveys();get('ph-form').onsubmit=e=>{e.preventDefault();page=0;load();};
+    if(!initialized){initialized=true;
+      if(get('ph-preview-check'))get('ph-preview-check').onclick=readPreview;
+      get('ph-native').onclick=()=>nativeFiles();get('ph-surveys').onclick=()=>surveys();get('ph-form').onsubmit=e=>{e.preventDefault();page=0;load();};
       get('ph-clear').onclick=()=>{get('ph-form').reset();page=0;installation='';load();};}
     try{
       {const o=await request('options');
@@ -130,5 +245,5 @@
       page=0;await load();
     }catch(e){get('ph-state').replaceChildren(el('span',e.message+' '),button('Retry',()=>open(sub)));}
   }
-  window.PocketHistoryView={open};
+  window.PocketHistoryView={open,interpretation};
 })();

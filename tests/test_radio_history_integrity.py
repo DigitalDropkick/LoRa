@@ -1,0 +1,454 @@
+"""Synthetic private-history fixtures. No Pocket writer or real radio required."""
+
+import json
+import sqlite3
+import zlib
+from contextlib import closing
+
+import pytest
+
+from meshdeck import home_signals
+from meshdeck.pocket_evidence import LORA, USB, packet
+from meshdeck.pocket_history import PocketHistory
+
+NOW = 1700000000
+RECEIVER = "!0000abcd"
+ORIGIN = "!000000ab"
+BLE = "Bluetooth LE"
+
+
+@pytest.fixture
+def history(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "history.sqlite3")) as db:
+        db.executescript("""
+          PRAGMA user_version=1;
+          CREATE TABLE reading(id INTEGER PRIMARY KEY,installation,cursor,source,category,session,
+            address,recorded,event,journal,rssi,receiver,latitude,longitude,accuracy,block,offset);
+          CREATE TABLE block(id PRIMARY KEY,data);
+          CREATE TABLE survey(installation,session,kind,started,ended,receiver,antenna,body);
+          CREATE TABLE context(installation,kind,ident,body);
+          CREATE TABLE capture_reading(ident,capture);
+          CREATE TABLE association(installation,session,site,evidence);
+          CREATE TABLE segment(installation,session,lo,hi,site);
+          CREATE TABLE refresh(installation,last_success,outcome,session);
+          CREATE TABLE home_signal_day(installation,day,protocol,address,source,samples,
+                                       first_ms,last_ms,evidence_id);
+          CREATE TABLE home_signal_checkpoint(installation,high_id,assignment_digest);
+          CREATE TABLE registry_status(installation,protocol,address,status);
+          CREATE TABLE review_status(installation,site,protocol,address);
+          CREATE TABLE expected(installation,site,protocol,address);
+        """)
+        yield db, PocketHistory(tmp_path)
+
+
+def insert(db, ident, source, data, session="run", inst="phone", event=None, recorded=None):
+    event = event or int(data["rx_time"] * (1000 if source == USB else 1))
+    recorded = recorded or event
+    addr = data.get("addr", data.get("source", "")).upper()
+    coord = data.get("observer_gps", data)
+    rec = {
+        "record_id": f"{inst}/{ident}",
+        "cursor": ident,
+        "source": source,
+        "original_session_id": session,
+        "measurement": {"retained_original": data},
+    }
+    db.execute("INSERT INTO block VALUES(?,?)", (ident, zlib.compress(json.dumps(rec).encode())))
+    db.execute(
+        "INSERT INTO reading VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            ident,
+            inst,
+            ident,
+            source,
+            data.get("class"),
+            session,
+            addr,
+            recorded,
+            event,
+            event,
+            data.get("rssi"),
+            data.get("receiver_node", ""),
+            coord.get("lat"),
+            coord.get("lon"),
+            coord.get("accuracy_m"),
+            ident,
+            0,
+        ),
+    )
+
+
+def radio(pid=101, when=NOW, **extra):
+    return {
+        "source": ORIGIN,
+        "receiver_node": RECEIVER,
+        "via_mqtt": False,
+        "transport": 1,
+        "class": "fresh",
+        "time": when + 1,
+        "rx_time": when,
+        "rssi": -110,
+        "snr": -10.5,
+        "hop_start": 3,
+        "hop_limit": 2,
+        "packet_id": pid,
+        "arrival_phase": "listening",
+        "relay_node": 0xA0,
+        **extra,
+    }
+
+
+def normalized(row):
+    replica = dict(
+        row,
+        addr=row["source"],
+        src=LORA,
+        received=int(row["time"] * 1000),
+        rx_time=int(row["rx_time"] * 1000),
+        ingested_at=(NOW + 3600) * 1000,
+    )
+    del replica["source"], replica["time"]
+    return replica
+
+
+def test_predecessor_over_40_rows_matches_filtered_page_and_detail(history):
+    db, reader = history
+    insert(db, 1, USB, radio())
+    for i in range(2, 43):
+        insert(
+            db,
+            i,
+            BLE,
+            {"src": BLE, "class": "advertisement", "addr": "B", "rssi": -50},
+            event=(NOW + i) * 1000,
+        )
+    insert(db, 43, USB, radio(102, NOW + 43, relay_node=0xB1, hop_limit=1, rssi=-48))
+    db.commit()
+    first = reader.explore({"session": "run"})
+    assert first["total"] == 43 and len(first["rows"]) == 40
+    assert reader.explore({"session": "run", "page": "1"})["rows"][-1]["id"] == 1
+    expected = {"packet": 101, "relay": "0xA0", "hops": 1, "rssi": -110}
+    for row in [
+        first["rows"][0],
+        reader.record(43),
+        reader.explore({"address": ORIGIN.upper()})["rows"][0],
+    ]:
+        assert row["link"]["path_change"] == expected
+        assert row["link"]["rssi"] == -48 and row["link"]["hops"] == 2
+        assert "changed since packet 101" in row["evidence"]
+    assert packet({"relay_node": 0})["relay"] is None
+
+
+def test_only_eligible_same_receiver_survey_event_order_is_compared(history):
+    db, reader = history
+    insert(db, 1, USB, radio())
+    insert(db, 2, USB, radio(102, NOW + 1, relay_node=10), session="other")
+    insert(db, 3, USB, radio(103, NOW + 2, relay_node=11), inst="other")
+    insert(db, 4, USB, radio(104, NOW + 3, relay_node=12, receiver_node="!00001234"))
+    insert(db, 5, USB, radio(105, NOW + 4, relay_node=13, via_mqtt=True))
+    insert(db, 6, USB, radio(106, NOW + 5, relay_node=14, transport=5))
+    insert(db, 7, USB, radio(107, NOW + 6, relay_node=15, **{"class": "historical"}))
+    insert(db, 8, USB, radio(108, NOW + 7, relay_node=16), recorded=(NOW - 20) * 1000)
+    insert(db, 9, USB, radio(109, NOW + 7, relay_node=17))
+    db.commit()
+    for ident in range(1, 8):
+        assert "path_change" not in reader.record(ident)["link"]
+    assert reader.record(8)["link"]["path_change"]["packet"] == 101
+    assert reader.record(9)["link"]["path_change"]["packet"] == 108
+
+
+def test_linkage_does_not_guess_or_count_twice(history):
+    db, reader = history
+    raw = radio()
+    insert(db, 1, USB, raw)
+    insert(db, 2, LORA, normalized(raw), recorded=(NOW + 3600) * 1000)
+    db.commit()
+    result = reader.explore({"session": "run"})
+    assert result["total"] == 2 and result["usb_packets"] == 1
+    assert reader.record(1)["link"]["counterpart"]["id"] == 2
+    assert reader.record(2)["link"]["counterpart"]["id"] == 1
+    insert(db, 3, USB, raw)
+    db.commit()
+    for ident in range(1, 4):
+        assert reader.record(ident)["link"]["counterpart"] is None
+
+    db.executescript("""
+        CREATE TABLE packet_ref(ident PRIMARY KEY,installation,session,source,event_seq);
+        INSERT INTO packet_ref VALUES(1,'phone','run','USB receiving radio',91),
+            (2,'phone','run','LoRa',91),
+            (3,'phone','run','USB receiving radio',92);
+    """)
+    assert reader.record(2)["link"]["counterpart"]["method"] == "event sequence"
+    assert reader.record(2)["link"]["counterpart"]["id"] == 1
+    assert reader.record(3)["link"]["counterpart"] is None
+    db.execute("UPDATE packet_ref SET event_seq=91 WHERE ident=3")
+    db.commit()
+    assert "ambiguous" in reader.record(1)["link"]["pairing"]
+
+
+def test_legacy_link_checks_arrival_and_explicit_conflict(history):
+    db, reader = history
+    raw = radio()
+    insert(db, 1, USB, raw)
+    insert(db, 2, LORA, normalized(radio(time=NOW + 2)))
+    insert(db, 3, LORA, normalized(raw), session="other")
+    db.commit()
+    assert reader.record(1)["link"]["counterpart"] is None
+    insert(db, 4, LORA, normalized(raw))
+    db.executescript("""
+        CREATE TABLE packet_ref(ident PRIMARY KEY,installation,session,source,event_seq);
+        INSERT INTO packet_ref VALUES(1,'phone','run','USB receiving radio',41),
+            (4,'phone','run','LoRa',42);
+    """)
+    assert reader.record(1)["link"]["counterpart"] is None
+    assert reader.record(4)["link"]["counterpart"] is None
+    db.execute("UPDATE packet_ref SET event_seq=41 WHERE ident=4")
+    db.execute("INSERT INTO packet_ref VALUES(2,'phone','run','LoRa',91)")
+    db.commit()
+    assert reader.record(4)["link"]["counterpart"]["id"] == 1
+
+
+def test_map_only_paired_fresh_packet_and_no_session_body_leak(history):
+    db, reader = history
+    fix = {"lat": 0.01, "lon": 0.02, "time": NOW, "accuracy_m": 7}
+    raw = radio(observer_gps=fix, gps_reason="paired")
+    insert(db, 1, USB, raw)
+    insert(db, 2, LORA, normalized(raw))
+    insert(db, 3, "Handset location provider", fix, event=NOW * 1000)
+    for ident, update in enumerate(
+        [
+            {"source": RECEIVER},
+            {"receiver_node": "!0000ffff"},
+            {"transport": 5},
+            {"via_mqtt": True},
+            {"rx_time": 0},
+            {"time": NOW - 3},
+            {"observer_gps": dict(fix, mock=True)},
+            {"observer_gps": dict(fix, time=NOW - 15)},
+            {"gps_reason": "gps_off"},
+            {"observer_gps": dict(fix, accuracy_m=-1)},
+            {"rssi": 10},
+            {"snr": 129},
+            {"rx_time": NOW + 16},
+        ],
+        start=4,
+    ):
+        insert(db, ident, USB, dict(raw, **update), event=NOW * 1000)
+    db.commit()
+    assert reader.route("phone", "run")["packets"] == []
+    body = json.dumps({"id": "run", "body": json.dumps({"node": RECEIVER, "gps": 1})})
+    db.execute(
+        "INSERT INTO survey VALUES('phone','run','receiver_run',0,1,?,'test',?)", (RECEIVER, body)
+    )
+    db.commit()
+    route = reader.route("phone", "run")
+    assert route["total"] == 2
+    assert [p["id"] for p in route["packets"]] == [1]
+    assert [p["id"] for p in route["fixes"]] == [3]
+    assert sum(route["excluded"].values()) == 13
+    assert "body" not in route["survey"]
+    with reader.open() as connection:
+        assert connection.execute("PRAGMA query_only").fetchone()[0] == 1
+
+
+def test_corrected_measurement_phases_reference_drift_and_open_intervals(history):
+    db, reader = history
+    t = NOW * 1000
+    trial = {
+        "id": "case",
+        "session": "run",
+        "started": t,
+        "timed": True,
+        "items": ["Test sensor", "Absent"],
+        "targets": {"0": "A", "1": "M"},
+        "references": ["R", "S", "T"],
+        "marks": [
+            {"at": t, "label": "Baseline"},
+            {"at": t + 20000, "kind": "receiver", "label": "Receiver moved"},
+            {"at": t + 59000, "label": "Away", "basis": "planned", "planned_at": t + 59000},
+            {"at": t + 120000, "label": "Returned", "basis": "planned", "cue_at": t + 120600},
+            {"at": t + 180000, "label": "Second move", "basis": "planned"},
+        ],
+        "edits": [
+            {"index": 2, "action": "correct", "actual_at": t + 60000, "at": t + 120700},
+            {"index": 3, "action": "missed", "at": t + 130000},
+            {"index": 3, "action": "undo", "at": t + 130010},
+        ],
+    }
+    db.execute(
+        "INSERT INTO context VALUES('phone','receipt','isolation/v1/case',?)",
+        (json.dumps({"row": json.dumps(trial)}),),
+    )
+    for ident, (addr, ms, value) in enumerate(
+        [
+            ("A", 0, -40),
+            ("A", 20, -40),
+            ("A", 30000, -63),
+            ("A", 59999, -50),
+            ("A", 60000, -75),
+            ("A", 60050, -85),
+            ("A", 119999, -90),
+            ("A", 120000, -55),
+            ("R", 59990, -70),
+            ("R", 119990, -64),
+            ("S", 59990, -70),
+            ("S", 119990, -78),
+            ("T", 10, -70),
+            ("T", 119950, -80),
+            ("U", 80000, -30),
+        ],
+        start=1,
+    ):
+        insert(
+            db,
+            ident,
+            BLE,
+            {"src": BLE, "class": "advertisement", "rssi": value, "addr": addr},
+            event=t + ms,
+            recorded=t + 900000,
+        )
+    db.commit()
+    result = reader.explore({"session": "run", "address": "A"})
+    baseline, away, back, open_phase = result["isolation"][0]["phases"]
+    assert "Simultaneous" in " ".join(result["markers"])
+    assert baseline["receiver_moved"] and away["index"] == 2
+    assert away["actual_at"] == t + 60000 and away["planned_at"] == t + 59000
+    assert away["shifted"] == 2 and away["usable_refs"] == 2
+    assert away["references_incomplete"] and away["samples"] == 7
+    series = {s["address"]: s for s in away["series"]}
+    assert series["M"]["missing"] and series["M"]["delta"] is None
+    assert series["A"]["n"] == 3 and series["A"]["median"] == -85
+    assert series["A"]["min"] == -90 and series["A"]["max"] == -75
+    assert series["A"]["delta"] == -40 and series["A"]["lag_ms"] == 1
+    assert series["A"]["points"] == [[0, -80.0, 2], [59, -90.0, 1]]
+    assert series["A"]["bins"] == 2 and not series["A"]["supported"]
+    assert back["basis"] == "planned" and back["actual_at"] is None
+    assert "unconfirmed" in back["issue"] and back["samples"] == 1
+    assert open_phase["end_ms"] is None and open_phase["series"] == []
+    insert(db, 80, BLE, {"class": "advertisement", "addr": "A", "rssi": -42}, inst="other", event=t)
+    db.commit()
+    assert not reader.explore({"session": "run"})["isolation"]
+
+
+def test_home_drilldown_uses_newest_measurement_and_only_its_installation(history):
+    db, reader = history
+    db.executescript("""
+        INSERT INTO home_signal_checkpoint VALUES('phone',99,'digest');
+        INSERT INTO association VALUES('phone','run','home','reviewed'),
+                                      ('other','run','home','reviewed');
+        INSERT INTO home_signal_day VALUES
+            ('phone','2026-12-01','wifi','A','Native Wi-Fi',1,5000,5000,1),
+            ('phone','2026-12-01','wifi','A','Android Wi-Fi',1,4000,4000,2),
+            ('other','2026-12-01','wifi','A','Android Wi-Fi',1,3000,3000,3);
+    """)
+    insert(db, 1, "Native Wi-Fi", {"class": "beacon", "addr": "A"}, event=5000)
+    insert(db, 2, "Android Wi-Fi", {"class": "platform_update", "addr": "A"}, event=4000)
+    insert(
+        db, 3, "Android Wi-Fi", {"class": "platform_update", "addr": "A"}, event=3000, inst="other"
+    )
+    db.commit()
+    with reader.open() as conn:
+        (row,) = home_signals.report(conn, {"end": "2026-12-01"})["rows"]
+    assert row["evidence_id"] == 1 and row["samples"] == 3
+    with reader.open() as conn:
+        recordings = home_signals.recordings(conn, {"id": 1})["rows"]
+    assert len(recordings) == 2 and {r["installation"] for r in recordings} == {"phone"}
+
+
+def test_explicit_sequence_handles_absent_packet_id_but_never_conflicting_hops(history):
+    db, reader = history
+    raw = radio()
+    del raw["packet_id"]
+    insert(db, 1, USB, raw)
+    insert(db, 2, LORA, dict(normalized(raw), packet_id=0))
+    db.commit()
+    assert reader.record(1)["link"]["counterpart"] is None
+    db.executescript("""
+        CREATE TABLE packet_ref(ident PRIMARY KEY,installation,session,source,event_seq);
+        INSERT INTO packet_ref VALUES(1,'phone','run','USB receiving radio',23),
+            (2,'phone','run','LoRa',23);
+    """)
+    assert reader.record(1)["link"]["counterpart"]["id"] == 2
+    insert(db, 3, LORA, dict(normalized(raw), packet_id=0, hop_limit=1))
+    db.execute("UPDATE packet_ref SET ident=3 WHERE ident=2")
+    db.commit()
+    assert "conflicts" in reader.record(1)["link"]["pairing"]
+
+
+def test_unknown_radio_time_and_exhausted_predecessors_remain_unknown(history):
+    db, reader = history
+    insert(db, 1, USB, radio())
+    for ident in range(2, 35):
+        insert(db, ident, USB, radio(ident, NOW + ident, via_mqtt=True))
+    insert(db, 35, USB, radio(35, NOW + 35, relay_node=10))
+    insert(db, 36, USB, radio(36, NOW + 36, relay_node=11, rx_time=None), event=(NOW + 36) * 1000)
+    db.commit()
+    for ident in (35, 36):
+        row = reader.record(ident)
+        assert "Path comparison unavailable" in row["evidence"]
+        assert "path_change" not in row["link"]
+
+
+def test_bounded_phase_points_retain_raw_statistics_and_long_gaps():
+    from meshdeck.pocket_evidence import measure
+
+    series = measure(
+        "A",
+        ("target", "Test"),
+        [(0, -40), (10000, -41), (20000, -42), (200000, -60)],
+        0,
+        201000,
+        {},
+    )
+    assert series["max_gap_ms"] == 180000 and not series["supported"]
+    assert series["truncated"] and len(series["points"]) == 3
+    assert series["n"] == 4 and series["median"] == -41.5 and series["lag_ms"] == 1000
+    assert not series["stale"]
+
+
+def test_review_attaches_only_the_selected_session_receiver_and_clock(history):
+    db, reader = history
+    db.executemany(
+        "INSERT INTO association VALUES('phone',?,'home','reviewed')", [("run",), ("else",)]
+    )
+    target = {
+        "class": "advertisement",
+        "addr": "A",
+        "receiver_node": "one",
+        "metadata": {"raw_hex": "07ff4c0010020300"},
+    }
+    other = dict(target, receiver_node="two", metadata={"raw_hex": "03032818"})
+    insert(db, 1, BLE, target, event=800, recorded=900)
+    insert(db, 2, BLE, other, session="else", event=700, recorded=900)
+    db.commit()
+    for filters in ({"session": "run"}, {"receiver": "one"}):
+        (row,) = reader.review({"site": "home", **filters})["rows"]
+        assert row["evidence_id"] == 1 and row["samples"] == 1
+        assert row["interpretation"]["title"] == "Apple Nearby Info"
+        assert row["interpretation"]["measured"] == 800
+    (recording,) = reader.review({"site": "home"})["rows"]
+    assert recording["evidence_id"] == 2 and recording["last"] == 900
+    assert recording["sessions"] == 2 and recording["samples"] == 2
+    for clock in ("event", "journal"):
+        (row,) = reader.review({"site": "home", "clock": clock})["rows"]
+        assert (row["first"], row["last"], row["evidence_id"]) == (700, 800, 1)
+
+
+def test_route_installation_never_comes_from_filtered_page(history):
+    db, reader = history
+    insert(db, 1, USB, radio())
+    db.commit()
+    selection = {"session": "run", "address": ORIGIN.upper()}
+    assert reader.explore(selection)["resolved_installation"] == "phone"
+    # A second installation may have a survey header before its readings arrive.
+    db.execute("INSERT INTO survey VALUES('other','run','receiver_run',1,2,'','','{}')")
+    db.commit()
+    result = reader.explore(selection)
+    assert result["ambiguous_session"] and result["resolved_installation"] is None
+    assert result["total"] == 1
+    insert(db, 2, USB, radio(source="!0000fedc"), inst="other")
+    db.commit()
+    assert reader.explore(selection)["resolved_installation"] is None
+    resolved = reader.explore({**selection, "installation": "phone"})
+    assert resolved["resolved_installation"] == "phone" and not resolved["ambiguous_session"]
+    assert reader.explore({"installation": "phone"})["resolved_installation"] is None

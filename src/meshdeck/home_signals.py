@@ -4,6 +4,7 @@ import datetime as dt
 import json
 
 from meshdeck.pocket_history import ET, JOIN, SITE
+from meshdeck.pocket_interpretation import attach
 
 PROTOCOLS = ("wifi", "ble", "classic")
 SOURCES = {
@@ -107,11 +108,16 @@ def report(db, params):
         raise ValueError("Unknown Home filter")
     assets, links, relations, statuses, expected, local = _site_context(db)
     sql = """
+        WITH ranked AS (
+          SELECT *,row_number() OVER (
+            PARTITION BY installation,protocol,address ORDER BY last_ms DESC,evidence_id DESC
+          ) ranking FROM home_signal_day WHERE day=?
+        )
         SELECT d.installation,d.protocol,d.address,sum(d.samples) samples,min(d.first_ms) first_ms,
-               max(d.last_ms) last_ms,max(d.evidence_id) evidence_id,
+               max(d.last_ms) last_ms,max(CASE WHEN d.ranking=1 THEN d.evidence_id END) evidence_id,
                min((SELECT min(h.day) FROM home_signal_day h
                     WHERE h.protocol=d.protocol AND h.address=d.address)) first_day
-        FROM home_signal_day d WHERE d.day=? GROUP BY d.installation,d.protocol,d.address
+        FROM ranked d GROUP BY d.installation,d.protocol,d.address
         """
     combined = {}
     for row in db.execute(sql, (selected,)):
@@ -141,8 +147,9 @@ def report(db, params):
         )
         rec["samples"] += row["samples"]
         rec["first_ms"] = min(rec["first_ms"], row["first_ms"])
-        rec["last_ms"] = max(rec["last_ms"], row["last_ms"])
-        rec["evidence_id"] = max(rec["evidence_id"], row["evidence_id"])
+        if (row["last_ms"], row["evidence_id"]) > (rec["last_ms"], rec["evidence_id"]):
+            rec["last_ms"] = row["last_ms"]
+            rec["evidence_id"] = row["evidence_id"]
         rec["expected"] |= key in expected
         if key in statuses:
             rec["statuses"].add(statuses[key])
@@ -202,6 +209,8 @@ def report(db, params):
             rows.append(rec)
     rows.sort(key=lambda r: (not r["new"], -r["last_ms"], r["protocol"], r["address"]))
     page = max(0, min(int(params.get("page", 0)), max(0, (len(rows) - 1) // PAGE_SIZE)))
+    selected_rows = rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+    attach(db, selected_rows)
     sync = db.execute("SELECT max(last_success) FROM refresh").fetchone()[0]
     return {
         "ready": True,
@@ -209,7 +218,7 @@ def report(db, params):
         "series": series,
         "selected": selected,
         "counts": counts,
-        "rows": rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE],
+        "rows": selected_rows,
         "page": page,
         "more": (page + 1) * PAGE_SIZE < len(rows),
         "sync": sync,
@@ -390,12 +399,12 @@ def recordings(db, params):
         "SELECT r.source,r.installation,r.session,r.receiver,min(r.journal) first_ms,"
         "max(r.journal) last_ms,count(*) samples,max(r.id) id"
         + JOIN
-        + "WHERE r.address=? AND r.session<>'' AND r.journal IS NOT NULL AND "
+        + "WHERE r.installation=? AND r.address=? AND r.session<>'' AND r.journal IS NOT NULL AND "
         + SITE
         + "='home' AND ("
         + where
         + ") GROUP BY r.source,r.installation,r.session,r.receiver "
         "ORDER BY last_ms DESC,id DESC LIMIT 21 OFFSET ?",
-        (address, *args, page * 20),
+        (selected["installation"], address, *args, page * 20),
     ).fetchall()
     return {"rows": [dict(r) for r in rows[:20]], "more": len(rows) > 20, "page": page}

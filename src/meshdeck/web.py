@@ -325,6 +325,7 @@ def create_app(
     def pocket(
         kind: Literal[
             "options",
+            "preview",
             "explore",
             "record",
             "route",
@@ -351,6 +352,10 @@ def create_app(
                     if kind == "home-roster":
                         return home_signals.roster(db)
                     return home_signals.report(db, p)
+            if kind == "preview":
+                if p:
+                    raise ValueError("Handset preview takes no arguments")
+                return JSONResponse(history.handset_preview(), headers={"Cache-Control":"no-store"})
             if kind == "options":
                 return history.options()
             if kind == "record":
