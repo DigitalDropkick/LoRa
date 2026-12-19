@@ -58,13 +58,16 @@
       get('ph-state').textContent=review?'Exact radio identities observed at '+pars.site+' outside its expected membership.':
         fmt(result.total)+' journal rows · '+f.elements.clock.selectedOptions[0].text+' · Eastern time';
       if(!review){
-        for(const x of result.counts){const z=button(x.source+' · '+x.category+' · '+fmt(x.rows),()=>{f.elements.source.value=x.source;f.elements.category.value=x.category;page=0;load();});get('ph-coverage').append(z);}
+        get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link.'));
+        for(const mark of result.markers||[])get('ph-coverage').append(el('p',mark));
+        for(const x of result.counts){const z=button(x.source+' · '+x.category+' · '+fmt(x.rows)+' · '+stamp(x.first)+' — '+stamp(x.last),()=>{f.elements.source.value=x.source;f.elements.category.value=x.category;page=0;load();});get('ph-coverage').append(z);}
         timeline(result.timeline);
       }
       for(const r of result.rows){const row=el('details');row.className='ph-record';const summary=el('summary');
         summary.append(el('strong',review?r.address:r.source+' · '+r.category),
           el('span',review?r.status+' · '+r.identity_status+(r.reviewed?' · reviewed here':'')+' · '+r.source+' · '+fmt(r.samples)+' rows · '+r.sessions+' surveys':stamp(r[result.clock])+(r.rssi===null?'':' · '+r.rssi+' dBm')),
           el('small',review?stamp(r.first)+' — '+stamp(r.last):r.address||r.site||'Open evidence'));
+        if(r.evidence)summary.append(el('small',r.evidence));
         const detail=el('div');row.append(summary,detail);row.ontoggle=()=>{if(row.open&&!detail.childNodes.length)details(detail,review?r.evidence_id:r.id);};get('ph-records').append(row);}
       if(!result.rows.length)get('ph-records').append(el('p','No matching saved observations.'));
       const pages=get('ph-pages');

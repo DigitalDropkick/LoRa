@@ -9,6 +9,8 @@ import zlib
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .pocket_evidence import enrich, experiments, stamp
+
 ET = ZoneInfo("America/New_York")
 CLOCKS = {"recording": "recorded", "event": "event", "journal": "journal"}
 PROTOCOL = """CASE r.source WHEN 'Android Wi-Fi' THEN 'wifi' WHEN 'Native Wi-Fi' THEN 'wifi' WHEN 'Bluetooth LE' THEN 'ble' WHEN 'Bluetooth Classic' THEN 'classic' ELSE '' END"""  # noqa: E501
@@ -159,7 +161,8 @@ class PocketHistory:
             counts = [
                 dict(x)
                 for x in db.execute(
-                    "SELECT r.source,r.category,count(*) AS rows"
+                    "SELECT r.source,r.category,count(*) AS rows,"
+                    "min(r.journal) AS first,max(r.journal) AS last"
                     + JOIN
                     + "WHERE "
                     + cond
@@ -182,6 +185,12 @@ class PocketHistory:
                     (*args, page * 40),
                 )
             ]
+            enrich(db, rows)
+            installations = {row["installation"] for row in rows}
+            inst = p.get("installation")
+            if p.get("session") and not inst and len(installations) == 1:
+                inst = next(iter(installations))
+            markers = experiments(db, inst, p.get("session"))
             bins = [
                 list(x)
                 for x in db.execute(
@@ -200,6 +209,10 @@ class PocketHistory:
             return {
                 "total": sum(x["rows"] for x in counts),
                 "counts": counts,
+                "markers": markers,
+                "usb_packets": sum(
+                    x["rows"] for x in counts if x["source"] == "USB receiving radio"
+                ),
                 "rows": rows,
                 "timeline": bins,
                 "page": page,
@@ -337,3 +350,34 @@ class PocketHistory:
             for r in rows:
                 r.pop("body", None)
             return {"rows": rows[:40], "more": len(rows) > 40}
+
+
+def main():
+    """Read the same local history index used by the web service."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Private Pocket history, Eastern time")
+    parser.add_argument("--folder", default="~/.local/share/meshdeck/pocket-history")
+    for key in ("start", "end", "installation", "source", "session", "address"):
+        parser.add_argument("--" + key)
+    parser.add_argument("--page", default="0")
+    args = parser.parse_args()
+    result = PocketHistory(args.folder).explore(vars(args))
+    print(
+        "Historical Pocket journal ·",
+        result["total"],
+        "rows ·",
+        result["usb_packets"],
+        "USB packet rows",
+    )
+    for c in result["counts"]:
+        print(c["source"], c["category"], c["rows"], stamp(c["first"]), "-", stamp(c["last"]))
+    for line in result["markers"]:
+        print(line)
+    for row in result["rows"]:
+        if "evidence" in row:
+            print(stamp(row["event"]), row["source"], row["evidence"])
+
+
+if __name__ == "__main__":
+    main()

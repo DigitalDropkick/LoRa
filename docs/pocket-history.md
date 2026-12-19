@@ -46,3 +46,11 @@ The release preimage is `59dbaa2`. On ser3d, the following reverts the three Hom
 ```
 
 To roll back only cycle receipt synchronization, atomically repoint `~/.local/share/dd-pocket-history-releases/current` to `0db6670b0d22a9ca9c7da9da9c42eadc2bf2abd52c1bd0fa111dfcd5dda856df`. The writer before both Home signals releases is `fbb9379b50670866d67b12940327cd81af045f54f7ebcdab94b19cf9b972849e`. Keep the index in place so newer observations survive. The pre-update private station index backup was checked with SQLite before rollout.
+
+## Field evidence
+
+Pocket History → Explore shows the first and last journal timestamps per source and class. Open a whole BLE survey for isolation markers and per-phase counts when its private receipts are available. The older index can still be read without markers. The USB count uses original receiver events only. LoRa observation rows remain available for inspection. Packet details separate origin, receiver, relay byte, hop budget, RSSI, SNR, MQTT and arrival phase. A path change compares eligible receptions of the same origin at the same receiver on the displayed page. A relay byte can collide. Last-link signal strength cannot locate the origin.
+
+For a terminal view use `python -m meshdeck.pocket_history --source 'USB receiving radio' --start YYYY-MM-DD --end YYYY-MM-DD` in the MeshDeck environment. The optional `--folder` selects a private staging index. Use `--session` and `--installation` for one BLE run. Pages begin at zero and contain up to 40 journal records. These are private historical readings. The command has no collector dependency.
+
+Use the matching Pocket history writer for isolation receipts. A web-only reload is required for a deployed Python change. Keep the previous web bundle and writer for rollback. No collector restart or history schema migration is needed.
