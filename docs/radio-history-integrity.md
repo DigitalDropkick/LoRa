@@ -25,6 +25,15 @@ Choose one installation and survey. A survey ID shared across installations requ
 * Support requires a 30 second interval, three occupied epoch-aligned ten-second bins and no gap over 30 seconds, including both edges. Last-reading lag over 30 seconds is stale. The reference warning is descriptive and uses fresh baseline and phase medians even when support is limited. A shift of at least 6 dB in two or more distinct references triggers a simultaneous change warning.
 * A planned cue cannot verify movement. A correction provides an operator timestamp. Missed steps stay excluded from confirmation. Corrections and undo records append to the original markers. Sealed trials accept further edits only. The reader preserves raw times alongside effective times.
 
+Open a phase and tap its plot, or use the elapsed-second slider and the keyboard.
+The readout shows the selected traces, mean RSSI and sample count. An empty second
+has no point or connecting line. Hide and restore traces using their checkboxes.
+Use `python -m meshdeck.pocket_history --session SESSION --phase-traces` to print
+the same per-second comparison. Add `--installation INSTALLATION` when needed.
+The terminal key `[1]` refers to the first listed series for that phase. Missing
+cells remain explicit. Run `node scripts/test-pocket-phases.cjs` with Playwright
+available to exercise the web controls using only synthetic data.
+
 ## Continuity and recovery
 
 The paired Pocket writer verifies cursor order and gaps before committing each batch. A missing earlier sequence must have a corresponding later removal in the captured journal. A failed transfer retries after the last committed batch. Manual archive imports leave the live checkpoint alone. The next routine refresh rebuilds the derived Home daily counts using Eastern measurement days. Exact evidence links follow the latest measured reading, even for delayed arrivals. Association and baseline records remain unchanged.

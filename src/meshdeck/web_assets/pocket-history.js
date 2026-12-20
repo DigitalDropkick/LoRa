@@ -43,7 +43,7 @@
       disclosure('What would confirm it?',[f.confirm,'A broadcast alone cannot verify a physical device or its owner.']));
   }
   function phasePlot(root,p){
-    const panel=el('details');root.append(panel);
+    const panel=el('details');panel.className='ph-phase';root.append(panel);
     panel.append(el('summary',p.label+' · '+stamp(p.at)+' · '+p.basis+(p.issue?' · '+p.issue:'')));
     const info=[];
     for(const [k,label] of [['planned_at','Scheduled'],['cue_at','Cue'],['actual_at','Actual'],['end_ms','End (exclusive)']]){
@@ -51,14 +51,18 @@
     }
     if(p.receiver_moved)info.push('Receiver moved');
     if(p.references_incomplete)info.push('Reference coverage incomplete');
-    if(p.shifted)info.push(p.shifted+' of '+p.usable_refs+' references shifted ≥6 dB');
+    if(p.shifted)info.push(p.shifted+' of '+p.usable_refs+' recently heard references shifted ≥6 dB');
     if(info.length)panel.append(el('p',info.join(' · ')));
     if(!p.series.length)return;
     const duration=Math.max(1,Math.min(180,(p.end_ms-p.at)/1000));
+    const lastSecond=Math.ceil(duration)-1;
+    const labelFor=s=>s.label&&s.label.toUpperCase()!==s.address.toUpperCase()?s.label+' · '+s.address:s.address;
+    panel.append(el('p','One-second mean RSSI in dBm. Gaps have no sample. Statistics use all raw readings.'+
+      (p.end_ms-p.at>180000?' Trace limited to the first 180 seconds.':'')));
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-    svg.setAttribute('viewBox','0 0 630 198');svg.setAttribute('role','img');
+    svg.setAttribute('viewBox','0 0 540 226');svg.setAttribute('role','img');
     svg.setAttribute('aria-label','One-second mean RSSI in dBm by elapsed second. Missing seconds have no point.');
-    svg.style.maxWidth='790px';svg.style.width='100%';
+    svg.classList.add('ph-chart');
     function mark(tag,attrs,text){
       const n=document.createElementNS(svg.namespaceURI,tag);
       for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
@@ -67,33 +71,65 @@
     const vals=p.series.flatMap(s=>s.points.map(pt=>pt[1]));
     const high=Math.max(-20,Math.ceil(Math.max(...vals)/10)*10);
     const low=Math.min(-110,Math.floor(Math.min(...vals)/10)*10);
-    const y=v=>10+155*(high-v)/(high-low),x=t=>48+552*t/duration;
-    for(let v=low;v<=high;v+=20){
-      mark('line',{x1:48,x2:600,y1:y(v),y2:y(v),stroke:'currentColor',opacity:0.17});
-      mark('text',{x:3,y:y(v)+5,fill:'currentColor','font-size':14},v);
+    const y=v=>20+160*(high-v)/(high-low),x=t=>65+461*t/duration;
+    const levels=[high];
+    for(let v=high-20;v>low;v-=20)if(y(low)-y(v)>21)levels.push(v);
+    levels.push(low);
+    for(const v of levels){
+      mark('line',{x1:65,x2:526,y1:y(v),y2:y(v),stroke:'currentColor',opacity:0.19});
+      mark('text',{x:54,y:y(v)+6,fill:'currentColor','text-anchor':'end'},v);
     }
-    for(const t of [0,Math.floor(duration/2),duration])mark('text',{x:x(t),y:189,'text-anchor':'middle',fill:'currentColor','font-size':14},t+'s');
+    for(const t of (duration>=2?[0,Math.floor(duration/2),duration]:[0,duration])){
+      const anchor=t===0?'start':t===duration?'end':'middle';
+      mark('text',{x:x(t),y:214,'text-anchor':anchor,fill:'currentColor'},Number(t.toFixed(3))+'s');
+    }
     panel.append(svg);
-    const controls=el('div');panel.append(controls);
+    const guide=mark('line',{y1:12,y2:182,stroke:'currentColor','stroke-width':1.5,'stroke-dasharray':'3 3'});
+    const inspect=el('label'),slider=el('input'),time=el('span'),readings=el('output');
+    slider.type='range';slider.min=0;slider.max=lastSecond;slider.value=0;slider.step=1;
+    slider.setAttribute('aria-label','Elapsed second in '+p.label);
+    inspect.append(time,slider);panel.append(inspect,readings);
+    const controls=el('div'),traces=[];panel.append(controls);
+    function update(){
+      const t=Number(slider.value);
+      time.textContent='Inspect second '+t;
+      guide.setAttribute('x1',x(t));guide.setAttribute('x2',x(t));
+      const parts=[];
+      for(const {show,name,points} of traces){
+        if(!show.checked)continue;
+        const pt=points.get(t);
+        parts.push(name+' · '+(pt?pt[1].toFixed(1)+' dBm · n='+pt[2]:'no sample'));
+      }
+      readings.replaceChildren(...(parts.length?parts:['Select a trace to inspect.']).map(text=>el('span',text)));
+    }
+    slider.oninput=update;
+    svg.onclick=event=>{
+      const point=svg.createSVGPoint();point.x=event.clientX;point.y=event.clientY;
+      const px=point.matrixTransform(svg.getScreenCTM().inverse()).x;
+      slider.value=Math.max(0,Math.min(lastSecond,Math.round((px-65)*duration/461)));update();
+    };
     p.series.forEach((s,i)=>{
       const color=['#73caff','#efad57','#81dbc3','#db93ff','#ff879a','#b3bdff'][i%6];
       const layer=mark('g',{});let last;
+      const name=s.role+' · '+labelFor(s);
       for(const [t,mean,n] of s.points){
         const cx=x(t),cy=y(mean);
         if(last&&t===last.t+1)layer.append(mark('line',{x1:last.x,y1:last.y,x2:cx,y2:cy,stroke:color,'stroke-width':1.5}));
         const dot=mark('circle',{cx,cy,r:2.6,fill:color});layer.append(dot);
-        dot.append(mark('title',{},s.label+' · '+t+'s · '+mean.toFixed(1)+' dBm · n='+n));
+        dot.append(mark('title',{},name+' · '+t+'s · '+mean.toFixed(1)+' dBm · n='+n));
         last={t,x:cx,y:cy};
       }
       const label=el('label'),show=el('input');show.type='checkbox';show.checked=true;
-      show.onchange=()=>layer.setAttribute('visibility',show.checked?'visible':'hidden');
-      label.append(show,el('span',' ● '+s.role+' · '+s.label+' · '+s.address));label.lastChild.style.color=color;
+      traces.push({show,name,points:new Map(s.points.map(point=>[point[0],point]))});
+      show.onchange=()=>{layer.setAttribute('visibility',show.checked?'visible':'hidden');update();};
+      label.append(show,el('span',' ● '+name));label.lastChild.style.color=color;
       const box=el('p');box.append(label);controls.append(box);
-      const level=s.missing?'No observations':'n='+s.n+' · median '+s.median+' dBm · '+s.min+'…'+s.max+
+      const level=s.missing?'No observations':'n='+s.n+' · raw median '+s.median+' dBm · '+s.min+'…'+s.max+
         ' · Δ '+(s.delta===null?'unknown':s.delta+' dB')+' · '+s.bins+' occupied 10s bins · final lag '+s.lag_ms/1000+'s · longest gap '+s.max_gap_ms/1000+'s';
-      box.append(el('span',' · '+level+(s.stale?' · stale':'')+(!s.supported?' · limited support':'')+
-        (s.shifted?' · reference shifted':'')+(s.truncated?' · trace limited to 180s':'')));
+      box.append(el('span',level+(s.stale?' · stale':'')+(!s.supported?' · limited support':'')+
+        (s.shifted?' · reference shifted':'')));
     });
+    update();
   }
   function phases(root,trials){
     for(const trial of trials||[]){

@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import sqlite3
 import zlib
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -416,6 +417,59 @@ class PocketHistory:
             return {"rows": rows[:40], "more": len(rows) > 40}
 
 
+def phase_lines(phase, traces=False):
+    """Show whole-phase raw statistics separately from the bounded display trace."""
+    for key, name in (
+        ("planned_at", "Scheduled"),
+        ("cue_at", "Cue"),
+        ("actual_at", "Actual"),
+        ("end_ms", "End (exclusive)"),
+    ):
+        if phase.get(key) is not None:
+            yield f"  {name} {stamp(phase[key])}"
+    if phase["receiver_moved"]:
+        yield "  Receiver moved"
+    if phase["references_incomplete"]:
+        yield "  Reference coverage incomplete"
+    series = phase["series"]
+    for i, item in enumerate(series, 1):
+        name, addr = item["label"], item["address"]
+        title = addr if not name or name.upper() == addr.upper() else f"{name} · {addr}"
+        head = f"  [{i}] {item['role']} {title}"
+        if item["missing"]:
+            yield head + " · missing · n=0"
+            continue
+        delta = "unknown" if item["delta"] is None else f"{item['delta']} dB"
+        state = (
+            " · stale" if item["stale"] else " · limited support" if not item["supported"] else ""
+        )
+        if item["shifted"]:
+            state += " · reference changed"
+        yield (
+            f"{head} · n={item['n']} · raw median {item['median']} dBm · "
+            f"{item['min']}…{item['max']} · Δ {delta} · {item['bins']} occupied 10s bins · "
+            f"last lag {item['lag_ms']} ms · largest gap {item['max_gap_ms']} ms{state}"
+        )
+    if not traces or not series or phase["end_ms"] is None:
+        return
+    seconds = (phase["end_ms"] - phase["at"] + 999) // 1000
+    yield "  One-second means in dBm · elapsed from phase start · [trace] mean (sample count)"
+    if seconds > 180:
+        yield "  Trace limited to the first 180 seconds. Statistics use all raw readings."
+    columns = [{sec: (mean, n) for sec, mean, n in item["points"]} for item in series]
+    for tick in range(min(seconds, 180)):
+        values = []
+        for i, col in enumerate(columns, 1):
+            if tick in col:
+                mean, n = col[tick]
+                # Match the web trace at exact half-tenths, including negative values.
+                rounded = Decimal(mean).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                values.append(f"[{i}] {rounded} ({n})")
+            else:
+                values.append(f"[{i}] missing")
+        yield f"  +{tick:03d}s  " + "  ".join(values)
+
+
 def main():
     """Read the same local history index used by the web service."""
     import argparse
@@ -436,7 +490,16 @@ def main():
         action="store_true",
         help="List retained native reports with channel timing by file page",
     )
+    parser.add_argument(
+        "--phase-traces",
+        action="store_true",
+        help="Show up to 180 elapsed seconds per isolation phase",
+    )
     args = parser.parse_args()
+    if args.phase_traces and (
+        not args.session or args.native or args.preview or args.record is not None
+    ):
+        parser.error("--phase-traces requires a survey selected with --session")
     reader = PocketHistory(args.folder)
     if args.native:
         listing = reader.native({"page": args.page})
@@ -553,39 +616,10 @@ def main():
         print(trial["method"])
         for phase in trial["phases"]:
             print(phase["label"], phase["basis"], stamp(phase["at"]), phase["issue"])
-            for item in phase["series"]:
-                state = (
-                    "missing"
-                    if item["missing"]
-                    else "stale"
-                    if item["stale"]
-                    else "limited support"
-                    if not item["supported"]
-                    else ""
-                )
-                print(
-                    " ",
-                    item["role"],
-                    item["label"],
-                    item["address"],
-                    "n",
-                    item["n"],
-                    "median",
-                    item["median"],
-                    "dBm",
-                    item["min"],
-                    "…",
-                    item["max"],
-                    "Δ",
-                    item["delta"],
-                    "dB · last lag",
-                    item["lag_ms"],
-                    "ms · largest gap",
-                    item["max_gap_ms"],
-                    "ms",
-                    state,
-                    "reference changed" if item["shifted"] else "",
-                )
+            for line in phase_lines(phase, args.phase_traces):
+                print(line)
+    if args.phase_traces and not result["isolation"]:
+        print("No isolation phases for this selection. Check the installation and session.")
     for row in result["rows"]:
         if "interpretation" in row:
             facts = row["interpretation"]

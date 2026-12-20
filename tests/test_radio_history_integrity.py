@@ -251,7 +251,11 @@ def test_map_only_paired_fresh_packet_and_no_session_body_leak(history):
         assert connection.execute("PRAGMA query_only").fetchone()[0] == 1
 
 
-def test_corrected_measurement_phases_reference_drift_and_open_intervals(history):
+def test_corrected_measurement_phases_reference_drift_and_open_intervals(
+    history, monkeypatch, capsys
+):
+    from meshdeck.pocket_history import main, phase_lines
+
     db, reader = history
     t = NOW * 1000
     trial = {
@@ -325,6 +329,25 @@ def test_corrected_measurement_phases_reference_drift_and_open_intervals(history
     assert back["basis"] == "planned" and back["actual_at"] is None
     assert "unconfirmed" in back["issue"] and back["samples"] == 1
     assert open_phase["end_ms"] is None and open_phase["series"] == []
+    plain = list(phase_lines(away))
+    assert not any("+000s" in line or "None" in line for line in plain)
+    assert any("reference R · n=1" in line and "reference changed" in line for line in plain)
+    assert any("target Absent · M · missing · n=0" in line for line in plain)
+    assert any("raw median -85 dBm" in line for line in plain)
+    assert any("Reference coverage incomplete" in line for line in plain)
+    detail = [s for s in phase_lines(away, True) if s.startswith("  +")]
+    assert len(detail) == 60
+    assert "[4] -80.0 (2)" in detail[0] and "[5] missing" in detail[0]
+    assert detail[1].count("missing") == 5
+    half = dict(series["A"], points=[[0, -61.25, 4]])
+    assert any("-61.3 (4)" in line for line in phase_lines(dict(away, series=[half]), True))
+    assert "[4] -90.0 (1)" in detail[-1]
+    assert not any("One-second" in line for line in phase_lines(open_phase, True))
+    command = ["history", "--folder", str(reader.folder), "--session", "run", "--phase-traces"]
+    monkeypatch.setattr("sys.argv", command)
+    main()
+    output = capsys.readouterr().out
+    assert detail[0] in output and detail[-1] in output and "Receiver moved" in output
     insert(db, 80, BLE, {"class": "advertisement", "addr": "A", "rssi": -42}, inst="other", event=t)
     db.commit()
     assert not reader.explore({"session": "run"})["isolation"]
@@ -867,3 +890,18 @@ def test_reject_impossible_overlap_receipts(history, change):
     insert(db, 1, "Receiver journal", entry, event=NOW)
     db.commit()
     assert "Unverified" in reader.explore({"session": "run"})["capture"]["status"]
+
+
+def test_trace_limit_preserves_unplotted_sample_count():
+    from meshdeck.pocket_evidence import measure
+    from meshdeck.pocket_history import phase_lines
+
+    item = measure("B", ("target", "Beacon"), [(0, -32), (190000, -78)], 0, 190001, {})
+    phase = dict(
+        at=0, end_ms=190001, series=[item], receiver_moved=False, references_incomplete=False
+    )
+    lines = list(phase_lines(phase, True))
+    assert sum(line.startswith("  +") for line in lines) == 180
+    assert any("n=2 · raw median -55" in line for line in lines)
+    assert "179s" in lines[-1] and "missing" in lines[-1]
+    assert any("first 180 seconds" in line for line in lines)

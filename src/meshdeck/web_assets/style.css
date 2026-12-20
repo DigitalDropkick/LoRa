@@ -190,6 +190,16 @@ body.phone nav.bottom-bar small{font-size:11px}.archive-link{color:var(--cyan);t
 .ph-bars meter { writing-mode:vertical-lr;direction:rtl;min-width:2px;width:100%;height:60px }
 @media(max-width:650px){.ph-record summary{grid-template-columns:1fr;gap:.2rem}.ph-filters label{max-width:100%;flex:1 1 8rem}}
 
+/* Individual isolation phases can share a narrow phone with long operator labels. */
+.ph-counts .ph-phase { flex:1 0 100%; min-width:0; overflow-wrap:anywhere; container-type:inline-size }
+.ph-phase summary { cursor:pointer; padding:.5rem 0 }
+.ph-phase .ph-chart { display:block; width:min(100%,790px); font-size:14px; cursor:crosshair }
+.ph-phase input[type=range] { display:block; width:min(100%,790px); margin:0; min-height:44px }
+.ph-phase output { display:block; padding:.45rem .7rem; background:#10222c; border-left:3px solid #73caff }
+.ph-phase output span, .ph-phase label { display:block }
+@container (max-width:580px) { .ph-phase .ph-chart { font-size:17px } }
+@container (max-width:430px) { .ph-phase .ph-chart { font-size:21px } }
+
 /* Daily Home signals and controlled, single-interface evidence. */
 #home-signals { --hs-new: #f5ba72; --hs-return: #55d4c2; }
 #home-signals [hidden] { display: none; }
