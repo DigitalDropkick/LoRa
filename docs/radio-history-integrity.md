@@ -102,3 +102,20 @@ republish on migration. A historical USB and normalized pair may be linked using
 unambiguous session evidence even if the original omits the receiver. The relay requires
 an explicit matching receiver on the USB original before publishing a new map position
 or packet. A later contradiction does not erase a pre-existing station receipt.
+
+## Native Wi-Fi channel timing
+
+Open **Saved native Wi-Fi reports**, a native observation, or its whole survey.
+The terminal equivalent is `python -m meshdeck.pocket_history --native --page 0`.
+A sealed channel report has the requested seconds, reported listening milliseconds
+and final state. This timer starts when the local capture tool announces readiness.
+It cannot measure over-air losses. Beacon timestamps can fall outside that interval.
+The record shows the signed offset from the nearest edge and preserves the sample.
+
+Only verified files from the same installation, capture and frequency can supply
+timing on a row. A session can include channels with no observations. The session
+view lists timers for whole linked captures, even with other filters applied.
+The file view can also show captures with no linked rows at all. Captures without
+timing receipts retain unknown listening time. A cancelled report stays cancelled
+even if its elapsed time exceeds the request. No sidecar adds a beacon, advances a
+phone cursor, identifies a client or assigns a site.

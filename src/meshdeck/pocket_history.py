@@ -2,7 +2,6 @@
 
 import contextlib
 import datetime as dt
-import hashlib
 import json
 import sqlite3
 import zlib
@@ -10,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .pocket_coverage import capture, clue_lines, clues, coverage_lines
+from .pocket_dwell import attach_dwell, evidence, survey_dwell, verified
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
 from .pocket_preview import preview
@@ -152,22 +152,11 @@ class PocketHistory:
             if params.get("digest"):
                 digest = params["digest"]
                 row = db.execute(
-                    "SELECT name,bytes FROM native_file WHERE digest=? LIMIT 1", (digest,)
+                    "SELECT name,digest,bytes FROM native_file WHERE digest=? LIMIT 1", (digest,)
                 ).fetchone()
                 if row is None:
                     raise KeyError("Unknown native report")
-                if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
-                    raise ValueError("Invalid digest")
-                path = self.folder / "native" / digest
-                if (
-                    path.is_symlink()
-                    or path.stat().st_size != row["bytes"]
-                    or row["bytes"] > 8388608
-                ):
-                    raise ValueError("Native metadata changed")
-                body = path.read_bytes()
-                if hashlib.sha256(body).hexdigest() != digest:
-                    raise ValueError("Native metadata failed verification")
+                body = verified(self.folder, row)
                 return {"name": row["name"], "digest": digest, "original": body.decode("utf-8")}
             rows = [
                 dict(r)
@@ -176,6 +165,10 @@ class PocketHistory:
                     (page * 40,),
                 )
             ]
+            for report in rows[:40]:
+                timing = evidence(self.folder, report)
+                if timing:
+                    report["dwell"] = timing
             return {"rows": rows[:40], "more": len(rows) > 40}
 
     def explore(self, p):
@@ -249,6 +242,9 @@ class PocketHistory:
                 ambiguous = len(installs) > 1
             evidence = clues(db, inst, cond, args, JOIN, PROTOCOL)
             receipt = capture(db, inst, p.get("session"), p)
+            timing = []
+            if any(c["source"] == "Native Wi-Fi" for c in counts):
+                timing = survey_dwell(db, self.folder, inst, p.get("session"))
             isolation = []
             markers = experiments(db, inst, p.get("session"), isolation)
             bins = [
@@ -272,6 +268,7 @@ class PocketHistory:
                 "markers": markers,
                 "isolation": isolation,
                 "capture": receipt,
+                "dwell_lines": timing,
                 "broadcast_counts": evidence,
                 "broadcast_lines": clue_lines(evidence),
                 "coverage_lines": coverage_lines(receipt),
@@ -307,6 +304,7 @@ class PocketHistory:
             out["original"] = original
             enrich(db, [out])
             attach(db, [out])
+            attach_dwell(db, self.folder, out)
             recent(db, out, JOIN, SITE)
             return out
 
@@ -425,8 +423,20 @@ def main():
     parser.add_argument(
         "--preview", action="store_true", help="Read an owner-published aggregate once"
     )
+    parser.add_argument(
+        "--native",
+        action="store_true",
+        help="List retained native reports with channel timing by file page",
+    )
     args = parser.parse_args()
     reader = PocketHistory(args.folder)
+    if args.native:
+        listing = reader.native({"page": args.page})
+        for report in listing["rows"]:
+            print(report["capture"], report["name"], report.get("dwell", {}).get("line", ""))
+        if listing["more"]:
+            print("Next file page · --native --page", max(0, int(args.page)) + 1)
+        return
     if args.preview:
         snap = reader.handset_preview()
         if not snap:
@@ -510,6 +520,8 @@ def main():
             print("  Clock minutes with data", c["minutes"], "· longest interval", text)
     for line in result.get("broadcast_lines", []):
         print(line)
+    for line in result.get("dwell_lines", []):
+        print(line)
     for line in result.get("coverage_lines", []):
         print(line)
     receipt = result.get("capture")
@@ -588,6 +600,8 @@ def main():
             for why in facts["why"]:
                 print("  ", why)
             print("  Confirm ·", facts["confirm"])
+        if "dwell" in row:
+            print("  ", row["dwell"]["line"])
         if "evidence" in row:
             print(stamp(row["event"]), row["source"], row["evidence"])
 

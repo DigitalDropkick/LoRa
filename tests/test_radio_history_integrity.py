@@ -702,3 +702,93 @@ def test_paired_listener_modes_are_requests_and_gaps_are_explicit(history):
     assert "1 balanced" in str(result["coverage_lines"])
     assert "Known BLE scan gaps · 1" in str(result["coverage_lines"])
     assert result["capture"]["rf_loss"] == "unknown"
+
+
+def test_channel_timing_is_per_capture_and_installation(history, monkeypatch, capsys):
+    import hashlib
+
+    from meshdeck.pocket_history import main
+
+    db, reader = history
+    start = NOW * 1000
+    native = reader.folder / "native"
+    native.mkdir()
+    db.execute("CREATE TABLE native_file(installation,capture,name,digest,bytes)")
+    for ident, time in enumerate((start - 2, start, start + 60000), 1):
+        raw = {"class": "beacon", "mhz": 2412, "survey": "bench", "at": time, "addr": "A"}
+        insert(db, ident, "Native Wi-Fi", raw, event=time)
+        db.execute("INSERT INTO capture_reading VALUES(?, 'bench')", (ident,))
+
+    def report(mhz, ms, state="complete", inst="phone"):
+        data = json.dumps(
+            dict(
+                frequency_mhz=mhz,
+                started_ms=start,
+                listening_ms=ms,
+                requested_seconds=60,
+                state=state,
+            )
+        ).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        (native / digest).write_bytes(data)
+        db.execute(
+            "INSERT INTO native_file VALUES(?, 'bench', ?, ?, ?)",
+            (inst, f"{mhz}.dwell.json", digest, len(data)),
+        )
+        db.commit()
+        return native / digest
+
+    report(2412, 2300, "cancelled", "second")
+    assert not reader.record(2)["dwell"]["verified"]
+    current = report(2412, 60000)
+    report(5180, 8315, "cancelled")
+    assert "-2 ms" in reader.record(1)["dwell"]["line"]
+    assert reader.record(2)["dwell"]["inside"]
+    assert not reader.record(3)["dwell"]["inside"]
+    found = reader.explore({"session": "run"})
+    assert found["total"] == 3
+    assert "2.300 s" not in str(found["dwell_lines"])
+    assert "5180 MHz" in str(found["dwell_lines"])  # No beacon required.
+    assert "shorter than requested" in str(found["dwell_lines"])
+    for args, word in [
+        (["--native"], "8.315 s"),
+        (["--record", "1"], "-2 ms"),
+        (["--session", "run"], "5180 MHz"),
+    ]:
+        monkeypatch.setattr("sys.argv", ["pocket-history", "--folder", str(reader.folder), *args])
+        main()
+        assert word in capsys.readouterr().out
+    current.write_bytes(b"x" * current.stat().st_size)
+    assert "failed verification" in reader.record(2)["dwell"]["line"]
+    # An unavailable sidecar may never hide the original or substitute another installation.
+    current.unlink()
+    assert reader.record(2)["original"]["measurement"]["retained_original"]["mhz"] == 2412
+    assert not reader.record(2)["dwell"]["verified"]
+
+
+def test_malformed_channel_duration_cannot_be_promoted(tmp_path):
+    import hashlib
+
+    from meshdeck.pocket_dwell import evidence
+
+    (tmp_path / "native").mkdir()
+    for edits in (
+        dict(frequency_mhz=2437),
+        dict(requested_seconds=True),
+        dict(listening_ms=-1),
+        dict(state="listening"),
+        dict(started_ms=None),
+    ):
+        raw = dict(
+            frequency_mhz=2412,
+            started_ms=NOW,
+            listening_ms=60000,
+            requested_seconds=60,
+            state="complete",
+        )
+        raw.update(edits)
+        data = json.dumps(raw).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        (tmp_path / "native" / digest).write_bytes(data)
+        row = dict(name="2412.dwell.json", digest=digest, bytes=len(data))
+        assert not evidence(tmp_path, row)["verified"]

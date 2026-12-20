@@ -104,6 +104,7 @@
   async function details(root,id){
     try{const r=await request('record',{id});const pre=el('pre',JSON.stringify(r.original,null,2));root.replaceChildren();
       interpretation(root,r.interpretation);
+      if(r.dwell)root.append(el('p',r.dwell.line));
       const a=r.nearby_samples;
       if(a){
         root.append(el('p','Same survey, site and receiver · up to 5 minutes through this reading · raw median '+
@@ -141,6 +142,8 @@
       if(!review){
         get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
         for(const line of result.broadcast_lines||[])get('ph-coverage').append(el('p',line));
+        if(result.dwell_lines?.length)get('ph-coverage').append(
+          disclosure('Channel timing · requested and recorded listening',result.dwell_lines));
         const receipt=result.capture;
         if(receipt){
           for(const line of result.coverage_lines||[])get('ph-coverage').append(el('p',line));
@@ -208,7 +211,9 @@
       const data=await request('native',{page:n});if(token!==generation)return;
       for(const file of data.rows){
         const item=el('details'),content=el('div');item.className='ph-record';
-        item.append(el('summary',file.capture+' · '+file.name+' · '+fmt(file.bytes)+' bytes'),content);
+        const title=el('summary',file.capture+' · '+file.name+' · '+fmt(file.bytes)+' bytes');
+        if(file.dwell)title.append(el('small',file.dwell.line));
+        item.append(title,content);
         item.ontoggle=async()=>{if(!item.open||content.childNodes.length)return;
           content.textContent='Verifying original…';
           try{const result=await request('native',{digest:file.digest});
