@@ -1035,3 +1035,189 @@ def test_receiver_and_clock_terminal(history, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", base + ["--surveys", "--clock", "event"])
     with pytest.raises(SystemExit):
         main()
+
+
+def simultaneous_timers(history, *, ble=None, high=None):
+    """Separate source sessions, one native capture with a quiet second channel."""
+    import hashlib
+
+    db, reader = history
+    start = NOW - 100000
+    native = reader.folder / "native"
+    native.mkdir()
+    db.execute("CREATE TABLE native_file(installation,capture,name,digest,bytes)")
+    for mhz, offset in ((2412, 1), (5180, 40000)):
+        timer = dict(
+            frequency_mhz=mhz,
+            requested_seconds=30,
+            listening_ms=30000,
+            state="complete",
+            started_ms=start + offset,
+        )
+        if mhz == 5180:
+            timer.update(high or {})
+        payload = json.dumps(timer).encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        dest = native / digest
+        dest.write_bytes(payload)
+        db.execute(
+            "INSERT INTO native_file VALUES('phone','bench',?,?,?)",
+            (f"{mhz}.dwell.json", digest, len(payload)),
+        )
+    insert(db, 1, "Native Wi-Fi", {"class": "beacon"}, session="wifi", event=start + 2300)
+    db.execute("INSERT INTO capture_reading VALUES(1,'bench')")
+    # Admission time falls outside each hold. Only journal time is eligible.
+    offsets = [9999, 10000, 10001, 19999, 30000, 40000, 60000, 70000]
+    for i, offset in enumerate(offsets, 2):
+        insert(db, i, BLE, {"class": "advertisement"}, event=start + offset, recorded=NOW + 2000)
+    insert(db, 10, BLE, {"class": "advertisement"}, session="unrelated", event=start + 40000)
+    receipt = recorder_report()
+    receipt["capture"].update(
+        intervals=[[start, NOW, 100000]],
+        active_ms=100000,
+        inserted=8,
+        accepted=8,
+        callbacks=8,
+        duplicates=0,
+        filtered_callbacks=0,
+        ble_scan_gaps=0,
+        ble_overlap_version=1,
+        ble_overlap_callbacks=0,
+        ble_overlap_max_skew_ns=0,
+    )
+    receipt["capture"].update(ble or {})
+    insert(db, 11, "Receiver journal", receipt, event=NOW)
+    db.commit()
+    return dest
+
+
+def test_ble_during_wifi_uses_full_measured_bins_and_never_fills_gaps(history, monkeypatch, capsys):
+    from meshdeck.pocket_history import main
+
+    db, reader = history
+    dest = simultaneous_timers(history)
+    p = {"session": "run"}
+    result = reader.explore(p)
+    lines = result["ble_wifi_lines"]
+    assert result["total"] == 9
+    assert "2.4 GHz · 3 ads · 1/2 bins" in lines[3]
+    assert "2/20 seconds" in lines[3] and "median 3" in lines[3]
+    assert "5 GHz · 2 ads · 2/3 bins" in lines[4]
+    assert "2/30 seconds" in lines[4] and "median 1" in lines[4]
+    assert "private diagnostic" not in str(lines)
+    assert "cannot establish interference" in lines[-1]
+    for col in ("event", "recording", "journal"):
+        assert reader.explore(dict(p, clock=col, page="1", source=BLE))["ble_wifi_lines"] == lines
+    for filt in (
+        {"address": "A"},
+        {"site": "home"},
+        {"start": "1970-01-01"},
+        {"source": "Receiver journal"},
+    ):
+        assert not reader.explore(dict(p, **filt))["ble_wifi_lines"]
+    monkeypatch.setattr(
+        "sys.argv", ["pocket-history", "--folder", str(reader.folder), "--session", "run"]
+    )
+    main()
+    out = capsys.readouterr().out
+    assert all(line in out for line in lines)
+    insert(db, 12, BLE, {"class": "advertisement"}, inst="other", event=NOW - 60000)
+    db.commit()
+    assert not reader.explore(p)["ble_wifi_lines"]
+    assert reader.explore(dict(p, installation="phone"))["ble_wifi_lines"] == lines
+    dest.write_bytes(b"x" * dest.stat().st_size)
+    broken = reader.explore(dict(p, installation="phone"))["ble_wifi_lines"]
+    assert len(broken) == 1 and "unavailable" in broken[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ble_overlap_version": 0},
+        {"ble_scan_gaps": 1},
+        {"inserted": 7, "accepted": 7},
+        {"accepted": 9},
+        {"omitted_intervals": 1},
+        {"interrupted": True},
+        {"failed": 1},
+        {"rejected": 1},
+        {"intervals": [[NOW - 110000, NOW, 100000]]},
+        {"intervals": [[NOW - 150000, NOW - 100000, 50000], [NOW - 50000, NOW, 50000]]},
+    ],
+)
+def test_exclude_interrupted_incomplete_or_unaccounted_listeners(history, change):
+    _, reader = history
+    simultaneous_timers(history, ble=change)
+    assert reader.explore({"session": "run"})["ble_wifi_lines"] == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"listening_ms": 29000},
+        {"state": "cancelled"},
+        {"started_ms": NOW - 1000},
+    ],
+)
+def test_partial_channel_does_not_create_band_comparison(history, change):
+    _, reader = history
+    simultaneous_timers(history, high=change)
+    assert reader.explore({"session": "run"})["ble_wifi_lines"] == []
+
+
+def test_band_comparison_rejects_conflicting_timers_and_unrelated_handset(history):
+    db, reader = history
+    simultaneous_timers(history, high={"started_ms": NOW - 80000})
+    lines = reader.explore({"session": "run"})["ble_wifi_lines"]
+    assert len(lines) == 1 and "inconsistent" in lines[0]
+    db.execute("UPDATE reading SET installation='elsewhere' WHERE id=1")
+    db.commit()
+    assert not reader.explore({"session": "run"})["ble_wifi_lines"]
+
+
+def test_no_ble_measurement_is_not_a_zero_median(history):
+    db, reader = history
+    simultaneous_timers(history)
+    db.execute("UPDATE reading SET journal=? WHERE source=? AND session='run'", (NOW - 60000, BLE))
+    db.commit()
+    lines = reader.explore({"session": "run"})["ble_wifi_lines"]
+    assert "0/2 bins with readings" in lines[3] and "median unavailable" in lines[3]
+    assert "1/3 bins with readings" in lines[4] and "median 8" in lines[4]
+
+
+@pytest.mark.parametrize(
+    "selection", [BLE, "Bluetooth Classic", "Android Wi-Fi", "BLE + Android Wi-Fi"]
+)
+def test_survey_picker_distinguishes_requested_field_sources(
+    history, selection, monkeypatch, capsys
+):
+    from meshdeck.pocket_history import main
+
+    db, reader = history
+    header = dict(id="run", started=NOW - 1000, ended=NOW, sources=selection, note="private")
+    db.execute(
+        "INSERT INTO survey VALUES('phone','run','field_run',?,?,?,?,?)",
+        (header["started"], NOW, "", "", json.dumps(header)),
+    )
+    db.commit()
+    result = reader.surveys({})
+    assert result["rows"][0]["field_source"] == selection
+    assert "private" not in str(result) and "body" not in result["rows"][0]
+    monkeypatch.setattr("sys.argv", ["pocket-history", "--folder", str(reader.folder), "--surveys"])
+    main()
+    assert "Field survey · " + selection in capsys.readouterr().out
+    # A requested source gives no evidence of reception.
+    assert reader.explore({"session": "run"})["total"] == 0
+    for change in (
+        dict(id="wrong"),
+        dict(started=NOW),
+        dict(ended=NOW + 1),
+        dict(sources="private"),
+    ):
+        db.execute("UPDATE survey SET body=?", (json.dumps(dict(header, **change)),))
+        db.commit()
+        rows = reader.surveys({})["rows"]
+        assert "field_source" not in rows[0] and "private" not in str(rows)
+    db.execute("ALTER TABLE survey DROP COLUMN body")
+    db.commit()
+    assert "field_source" not in reader.surveys({})["rows"][0]

@@ -10,8 +10,15 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .pocket_coverage import capture, clue_lines, clues, coverage_lines, receiver_coverage
-from .pocket_dwell import attach_dwell, evidence, survey_dwell, verified
+from .pocket_coverage import (
+    capture,
+    clue_lines,
+    clues,
+    coverage_lines,
+    field_source,
+    receiver_coverage,
+)
+from .pocket_dwell import attach_dwell, ble_during_wifi, evidence, survey_dwell, verified
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
 from .pocket_preview import preview
@@ -282,6 +289,7 @@ class PocketHistory:
                 "capture": receipt,
                 "receiver_lines": receiver_coverage(db, inst, p.get("session"), p),
                 "dwell_lines": timing,
+                "ble_wifi_lines": ble_during_wifi(db, self.folder, inst, p, receipt),
                 "broadcast_counts": evidence,
                 "broadcast_lines": clue_lines(evidence),
                 "coverage_lines": coverage_lines(receipt),
@@ -425,6 +433,10 @@ class PocketHistory:
                     lines = receiver_coverage(db, r["installation"], r["session"])
                     if lines:
                         r["gps_summary"] = lines[0]
+                elif r["kind"] == "field_run":
+                    source = field_source(db, r["installation"], r["session"])
+                    if source:
+                        r["field_source"] = source
             return {"rows": rows[:40], "more": len(rows) > 40}
 
 
@@ -543,6 +555,8 @@ def main():
         print("Saved surveys by start time · GPS counts reflect station history")
         for entry in listing["rows"]:
             label = "Receiver survey" if entry["kind"] == "receiver_run" else "Field survey"
+            if entry.get("field_source"):
+                label += " · " + entry["field_source"]
             scope = (entry["installation"], entry["session"])
             selection = "Open in the web view"
             if all(
@@ -648,6 +662,8 @@ def main():
     for line in result.get("broadcast_lines", []):
         print(line)
     for line in result.get("dwell_lines", []):
+        print(line)
+    for line in result.get("ble_wifi_lines", []):
         print(line)
     for line in result.get("receiver_lines", []):
         print(line)

@@ -181,6 +181,8 @@
         for(const line of result.receiver_lines||[])get('ph-coverage').append(el('p',line));
         if(result.dwell_lines?.length)get('ph-coverage').append(
           disclosure('Channel timing · requested and recorded listening',result.dwell_lines));
+        if(result.ble_wifi_lines?.length)get('ph-coverage').append(
+          disclosure('BLE readings during native Wi-Fi',result.ble_wifi_lines));
         const receipt=result.capture;
         if(receipt){
           for(const line of result.coverage_lines||[])get('ph-coverage').append(el('p',line));
@@ -237,7 +239,9 @@
     for(const label of ['ph-coverage','ph-timeline','ph-route','ph-pages'])get(label).replaceChildren();
     try{const o=await request('surveys',{...params,page:n});if(token!==generation)return;root.replaceChildren();
       for(const row of o.rows){
-        const label=stamp(row.started)+' · '+row.kind+' · '+(row.antenna||row.site||'Unassigned');
+        const kind=row.kind==='field_run'?'Field survey'+(row.field_source?' · '+row.field_source:''):
+          row.kind==='receiver_run'?'Receiver survey':row.kind;
+        const label=stamp(row.started)+' · '+kind+' · '+(row.antenna||row.site||'Unassigned');
         root.append(button(label+(row.gps_summary?' · '+row.gps_summary:''),()=>{
         f.reset();installation=row.installation;f.elements.session.value=row.session;page=0;
         if(review)location.hash='/pocket/explore';else load();}));}

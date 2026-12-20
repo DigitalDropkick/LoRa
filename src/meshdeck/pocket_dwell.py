@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from statistics import median
 
 from .pocket_evidence import stamp
 
@@ -86,6 +87,116 @@ def available(db):
     return db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_file'"
     ).fetchone()
+
+
+def ble_during_wifi(db, folder, installation, filters, receipt):
+    """Compare recorded BLE density only where two independent timers overlap."""
+    session = filters.get("session")
+    if (
+        not installation
+        or not session
+        or not receipt
+        or receipt.get("source") != "Bluetooth LE"
+        or filters.get("source") not in (None, "", "Bluetooth LE")
+        or filters.get("category") not in (None, "", "advertisement")
+        or any(filters.get(k) for k in ("site", "start", "end", "address", "receiver"))
+        or not available(db)
+    ):
+        return []
+    # Earlier recorders could count one advertisement on two subscriptions.
+    # Restrict the comparison to one closed, uninterrupted listener interval.
+    if (
+        receipt.get("ble_overlap_version") != 1
+        or receipt.get("ble_scan_gaps") != 0
+        or receipt["state"] not in ("complete", "stopped")
+        or receipt["interrupted"]
+        or receipt["clock_changed"]
+        or receipt["omitted_intervals"]
+        or receipt["failed"]
+        or receipt["rejected"]
+        or receipt["accepted"] != receipt["inserted"]
+        or receipt["inserted"] != receipt["retained"]
+        or len(receipt["intervals"]) != 1
+    ):
+        return []
+    start, end, _ = receipt["intervals"][0]
+    if not 0 < start < end:
+        return []
+    # Native and BLE session IDs differ. Anchor the capture to an indexed native
+    # measurement on this installation, then include its quiet channels too.
+    rows = db.execute(
+        """
+        SELECT name, digest, bytes FROM native_file WHERE installation=?
+        AND name GLOB '[0-9][0-9][0-9][0-9].dwell.json'
+        AND capture IN (
+            SELECT c.capture FROM reading r JOIN capture_reading c ON c.ident=r.id
+            WHERE r.installation=? AND r.source='Native Wi-Fi' AND r.category='beacon'
+            AND r.event>=? AND r.event<? AND r.event=r.journal
+        ) LIMIT ?
+        """,
+        (installation, installation, start, end, LIMIT + 1),
+    ).fetchall()
+    if not rows:
+        return []
+    if len(rows) > LIMIT:
+        return ["BLE comparison unavailable · too many channel timers for one comparison."]
+    holds = []
+    invalid = ["BLE comparison unavailable · channel timing incomplete or inconsistent."]
+    for row in rows:
+        info = evidence(folder, row)
+        if not info or not info["verified"]:
+            return invalid
+        if info["state"] != "complete" or info["short"]:
+            continue
+        a, mhz = info["started_ms"], info["mhz"]
+        b = a + info["listening_ms"]
+        if 2400 <= mhz <= 2500:
+            band = "2.4 GHz"
+        elif 5000 <= mhz < 5900:
+            band = "5 GHz"
+        else:
+            continue
+        if start <= a < b <= end:
+            holds.append((a, b, band))
+    # Allocate only complete wall-clock bins. Measured t belongs to [a,b).
+    bands = {}
+    previous = start
+    for a, b, band in sorted(holds):
+        if a < previous:
+            return invalid
+        previous = b
+        for bucket in range((a + 9999) // 10000, b // 10000):
+            bands[bucket] = band
+    if len(set(bands.values())) < 2:
+        return []
+    samples = db.execute(
+        """
+        SELECT journal/10000, count(*), count(DISTINCT journal/1000)
+        FROM reading WHERE installation=? AND session=? AND source='Bluetooth LE'
+        AND category='advertisement' AND journal>=? AND journal<? GROUP BY journal/10000
+        """,
+        (installation, session, start, end),
+    )
+    occupied = {k: (count, seconds) for k, count, seconds in samples if k in bands}
+    lines = [
+        "Saved BLE during native Wi-Fi · same installation, separate sessions.",
+        "Measurement time · full 10 s bins inside completed holds and a single BLE interval.",
+        "Medians count advertisements per occupied bin. Empty bins are shown separately.",
+    ]
+    for name in ("2.4 GHz", "5 GHz"):
+        keys = [k for k, band in bands.items() if band == name]
+        totals = [occupied[k][0] for k in keys if k in occupied]
+        seconds = sum(occupied[k][1] for k in keys if k in occupied)
+        typical = f"{median(totals):g}" if totals else "unavailable"
+        lines.append(
+            f"{name} · {sum(totals):,} ads · {len(totals)}/{len(keys)} bins with readings"
+            f" · {seconds}/{len(keys) * 10} seconds with readings · median {typical}"
+        )
+    lines.append(
+        "Channel order, screen state and activity can"
+        " differ. This comparison cannot establish interference or count missed packets."
+    )
+    return lines
 
 
 def survey_dwell(db, folder, installation, session):

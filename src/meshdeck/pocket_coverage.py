@@ -24,6 +24,31 @@ def natural(x):
     return type(x) is int and 0 <= x < (1 << 53)
 
 
+def field_source(db, installation, session):
+    """Only expose a known recorder choice from a matching survey header."""
+    rows = db.execute(
+        "SELECT * FROM survey WHERE installation=? AND session=? LIMIT 2",
+        (installation, session),
+    ).fetchall()
+    if len(rows) != 1 or rows[0]["kind"] != "field_run":
+        return None
+    row = dict(rows[0])
+    try:
+        header = json.loads(row["body"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
+    if (
+        isinstance(header, dict)
+        and header.get("id") == session
+        and natural(header.get("started"))
+        and header["started"] == row["started"]
+        and header.get("ended") == row["ended"]
+        and header.get("sources") in (*SOURCES, "BLE + Android Wi-Fi")
+    ):
+        return header["sources"]
+    return None
+
+
 def receiver_coverage(db, installation, session, filters=None):
     """Compare one explicit GPS request with its own indexed fixes, including zero."""
     if not installation or not session:
