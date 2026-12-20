@@ -12,6 +12,25 @@ For older archives the reader checks for exactly one event and one normalized ob
 
 The path comparison follows radio measurement time within one installation, survey, receiving radio and packet origin. Equal timestamps use the journal cursor. Paging, display order and filters do not constrain this lookup. It skips ineligible rows and reports when 32 prior candidates were insufficient. A change in a known relay byte or consumed hop count is evidence that the observed forwarding path changed. A zero relay byte is unspecified. Neither a byte nor an RSSI measurement identifies a relay. RSSI and SNR describe the receiving radio's last link.
 
+## Receiver coverage and clocks
+
+Saved surveys now show whether the receiver survey requested GPS and how many
+handset fixes have reached history. Opening one complete survey in Explore or
+the terminal adds elapsed time and the first and last measurement offsets.
+A request can yield zero fixes. Check the last successful sync and the phone’s
+last saved fix before interpreting a gap. A missing or conflicting request
+stays unknown. An open survey has no final count. The reader never counts a
+packet's attached position or its normalized copy as another handset fix.
+These counts include stored fixes before map quality checks. No coordinates
+or operator notes are copied into the summary.
+
+A source's first and last times follow the clock selected for filtering.
+When those bounds differ, the original journal range appears separately.
+Elapsed gaps and the number of clock minutes containing measured data always
+use the original measurement timestamps. A gap may include deliberate pauses.
+Select one installation for timing if session identifiers collide. Date or
+address filters narrow the selected rows and suppress whole-survey GPS details.
+
 ## Receiver route
 
 Fresh USB map markers require matching session receiver metadata, an enabled GPS session, a nonlocal origin, supported transport, explicitly non-MQTT reception, valid signal measurements and a paired handset fix. The fix must be within 15 seconds of the radio measurement and between zero and 15 seconds old at phone arrival. Invalid coordinates, mock fixes and invalid accuracy are excluded. The route API returns exclusion counts for candidates considered by the route query. A private backfill without matching receiver session metadata may show handset fixes and no reception markers. The graph depicts the receiver. Each source is capped at 10,000 displayed points.

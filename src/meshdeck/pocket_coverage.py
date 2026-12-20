@@ -3,7 +3,7 @@
 import json
 
 from . import radio_id
-from .pocket_evidence import originals
+from .pocket_evidence import originals, stamp
 from .pocket_interpretation import attach
 
 SOURCES = {
@@ -22,6 +22,78 @@ LIMIT = 512
 
 def natural(x):
     return type(x) is int and 0 <= x < (1 << 53)
+
+
+def receiver_coverage(db, installation, session, filters=None):
+    """Compare one explicit GPS request with its own indexed fixes, including zero."""
+    if not installation or not session:
+        return []
+    if filters and (
+        any(filters.get(k) for k in ("start", "end", "site", "address", "receiver"))
+        or filters.get("source") not in (None, "", "Handset location provider", "Receiver journal")
+        or filters.get("category") not in (None, "", "fix", "receipt")
+    ):
+        return []
+    rows = db.execute(
+        "SELECT * FROM survey WHERE installation=? AND session=? LIMIT 2",
+        (installation, session),
+    ).fetchall()
+    if len(rows) != 1 or rows[0]["kind"] != "receiver_run":
+        return []
+    row = dict(rows[0])
+    start, end = row["started"], row["ended"]
+    unavailable = ["GPS request unavailable"]
+    try:
+        header = json.loads(row["body"])
+        config = header["body"]
+        if isinstance(config, str):
+            config = json.loads(config)
+        if (
+            header.get("id") != session
+            or header.get("started") != start
+            or header.get("ended") != end
+            or not isinstance(config, dict)
+            or config.get("id") != session
+            or type(config.get("gps")) is not int
+            or config["gps"] not in (0, 1)
+        ):
+            return unavailable
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return unavailable
+
+    enabled = config["gps"] == 1
+    label = "GPS requested" if enabled else "GPS off for this survey"
+    if not natural(start) or start >= 253402214400000:
+        return [label + " · start time unverified"]
+    if end is None or (type(end) is int and end == 0):
+        return [label + " · no survey end in history"]
+    if not natural(end) or not start < end < 253402214400000:
+        return [label + " · survey times inconsistent"]
+    # Coordinates on a packet or a normalized copy never count as another fix.
+    count, valid, first, last = db.execute(
+        "SELECT count(*), count(CASE WHEN typeof(journal)='integer' AND journal>=? "
+        "AND journal<? THEN 1 END), min(journal), max(journal) FROM reading "
+        "WHERE installation=? AND session=? AND source='Handset location provider' "
+        "AND category='fix'",
+        (start, end, installation, session),
+    ).fetchone()
+    if (not enabled and count) or count != valid:
+        return [label + " · conflicting fix records, check original timestamps and settings"]
+    if not enabled:
+        return [label]
+    lines = [f"{label} · {count:,} {'fix' if count == 1 else 'fixes'} in history"]
+    if filters is None:
+        return lines
+    lines.append(f"Whole receiver survey · {(end - start) / 1000:,.1f} s elapsed")
+    if not count:
+        lines.append("No station fix to plot. Check sync status and the handset's last saved fix.")
+    else:
+        lines.append(
+            f"First fix {stamp(first)} · {(first - start) / 1000:,.1f} s after start · "
+            f"last fix {stamp(last)} · {(end - last) / 1000:,.1f} s before end"
+        )
+        lines.append("Counts include saved fixes before map quality checks.")
+    return lines
 
 
 def summarize(raw, session, timestamp):

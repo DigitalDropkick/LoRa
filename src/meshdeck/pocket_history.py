@@ -3,13 +3,14 @@
 import contextlib
 import datetime as dt
 import json
+import re
 import sqlite3
 import zlib
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .pocket_coverage import capture, clue_lines, clues, coverage_lines
+from .pocket_coverage import capture, clue_lines, clues, coverage_lines, receiver_coverage
 from .pocket_dwell import attach_dwell, evidence, survey_dwell, verified
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
@@ -202,6 +203,7 @@ class PocketHistory:
                 dict(x)
                 for x in db.execute(
                     "SELECT r.source,r.category,count(*) AS rows,"
+                    f"min(r.{col}) AS clock_first,max(r.{col}) AS clock_last,"
                     "min(r.journal) AS first,max(r.journal) AS last"
                     + scope
                     + "WHERE "
@@ -212,7 +214,7 @@ class PocketHistory:
             ]
             # A span alone hides long silent periods. Only compare successive
             # measurements within one installation, session, source and category.
-            if p.get("session"):
+            if p.get("session") and not ambiguous:
                 timing = db.execute(
                     "WITH samples AS (SELECT r.source,r.category,r.journal AS t,"
                     "lag(r.journal) OVER (PARTITION BY r.installation,r.session,"
@@ -220,9 +222,10 @@ class PocketHistory:
                     + scope
                     + "WHERE "
                     + cond
-                    + " AND "
+                    + " AND ("
                     + MEASURED
-                    + " AND r.journal IS NOT NULL) "
+                    + " OR (r.source='Handset location provider' AND r.category='fix')) "
+                    "AND r.journal IS NOT NULL) "
                     "SELECT source,category,count(DISTINCT t/60000),max(t-prev) "
                     "FROM samples GROUP BY source,category",
                     args,
@@ -277,6 +280,7 @@ class PocketHistory:
                 "markers": markers,
                 "isolation": isolation,
                 "capture": receipt,
+                "receiver_lines": receiver_coverage(db, inst, p.get("session"), p),
                 "dwell_lines": timing,
                 "broadcast_counts": evidence,
                 "broadcast_lines": clue_lines(evidence),
@@ -394,6 +398,9 @@ class PocketHistory:
         if end:
             conds.append("s.started<?")
             args.append(midnight(dt.date.fromisoformat(end) + dt.timedelta(days=1)))
+        if p.get("installation"):
+            conds.append("s.installation=?")
+            args.append(p["installation"])
         if p.get("receiver"):
             conds.append("s.receiver=?")
             args.append(p["receiver"])
@@ -403,6 +410,7 @@ class PocketHistory:
         where = " WHERE " + " AND ".join(conds) if conds else ""
         page = max(0, min(100000, int(p.get("page", "0"))))
         with self.open() as db:
+            db.execute("BEGIN")
             rows = [
                 dict(r)
                 for r in db.execute(
@@ -412,8 +420,11 @@ class PocketHistory:
                     (*args, page * 40),
                 )
             ]
-            for r in rows:
-                r.pop("body", None)
+            for r in rows[:40]:
+                if r["kind"] == "receiver_run":
+                    lines = receiver_coverage(db, r["installation"], r["session"])
+                    if lines:
+                        r["gps_summary"] = lines[0]
             return {"rows": rows[:40], "more": len(rows) > 40}
 
 
@@ -470,6 +481,17 @@ def phase_lines(phase, traces=False):
         yield f"  +{tick:03d}s  " + "  ".join(values)
 
 
+def print_sync(reader):
+    sync = reader.options()
+    last = next(iter(sync["refresh"]), {})
+    print(
+        "Station sync",
+        sync["sync"].get("outcome") or last.get("outcome", "unknown"),
+        "· last success",
+        stamp(sync["sync"].get("last_success_ms") or last.get("last_success")),
+    )
+
+
 def main():
     """Read the same local history index used by the web service."""
     import argparse
@@ -478,6 +500,10 @@ def main():
     parser.add_argument("--folder", default="~/.local/share/meshdeck/pocket-history")
     for key in ("start", "end", "installation", "source", "session", "address"):
         parser.add_argument("--" + key)
+    parser.add_argument("--clock", choices=tuple(CLOCKS), default="recording")
+    parser.add_argument(
+        "--surveys", action="store_true", help="List saved surveys by start time and GPS request"
+    )
     parser.add_argument("--page", default="0")
     parser.add_argument(
         "--record", type=int, help="Open a station row number with its bounded signal history"
@@ -501,6 +527,33 @@ def main():
     ):
         parser.error("--phase-traces requires a survey selected with --session")
     reader = PocketHistory(args.folder)
+    if args.surveys:
+        if (
+            args.source
+            or args.session
+            or args.address
+            or args.preview
+            or args.native
+            or args.record is not None
+            or args.clock != "recording"
+        ):
+            parser.error("--surveys accepts --start, --end, --installation, --folder and --page")
+        listing = reader.surveys(vars(args))
+        print_sync(reader)
+        print("Saved surveys by start time · GPS counts reflect station history")
+        for entry in listing["rows"]:
+            label = "Receiver survey" if entry["kind"] == "receiver_run" else "Field survey"
+            scope = (entry["installation"], entry["session"])
+            selection = "Open in the web view"
+            if all(
+                isinstance(k, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,179}", k)
+                for k in scope
+            ):
+                selection = f"--installation {scope[0]} --session {scope[1]}"
+            print(stamp(entry["started"]), entry.get("gps_summary", label), "·", selection)
+        if listing["more"]:
+            print("Next survey page · --surveys --page", max(0, int(args.page)) + 1)
+        return
     if args.native:
         listing = reader.native({"page": args.page})
         for report in listing["rows"]:
@@ -568,14 +621,7 @@ def main():
                 print("  Earlier", stamp(item["measured"]), item["title"], "#" + str(item["id"]))
     else:
         result = reader.explore(vars(args))
-    sync = reader.options()
-    last = next(iter(sync["refresh"]), {})
-    print(
-        "Station sync",
-        sync["sync"].get("outcome") or last.get("outcome", "unknown"),
-        "· last success",
-        stamp(sync["sync"].get("last_success_ms") or last.get("last_success")),
-    )
+    print_sync(reader)
     print(
         "Historical Pocket journal ·",
         result["total"],
@@ -584,14 +630,26 @@ def main():
         "USB packet rows",
     )
     for c in result["counts"]:
-        print(c["source"], c["category"], c["rows"], stamp(c["first"]), "-", stamp(c["last"]))
+        print(
+            c["source"],
+            c["category"],
+            c["rows"],
+            result["clock"],
+            stamp(c["clock_first"]),
+            "-",
+            stamp(c["clock_last"]),
+        )
+        if (c["first"], c["last"]) != (c["clock_first"], c["clock_last"]):
+            print("  Original journal", stamp(c["first"]), "-", stamp(c["last"]))
         if "minutes" in c:
             gap = c["max_gap_ms"]
             text = "unknown" if gap is None else f"{gap / 1000:.3f} s"
-            print("  Clock minutes with data", c["minutes"], "· longest interval", text)
+            print("  Journal minutes with measurements", c["minutes"], "· largest gap", text)
     for line in result.get("broadcast_lines", []):
         print(line)
     for line in result.get("dwell_lines", []):
+        print(line)
+    for line in result.get("receiver_lines", []):
         print(line)
     for line in result.get("coverage_lines", []):
         print(line)

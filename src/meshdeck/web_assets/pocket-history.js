@@ -178,6 +178,7 @@
       if(!review){
         get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
         for(const line of result.broadcast_lines||[])get('ph-coverage').append(el('p',line));
+        for(const line of result.receiver_lines||[])get('ph-coverage').append(el('p',line));
         if(result.dwell_lines?.length)get('ph-coverage').append(
           disclosure('Channel timing · requested and recorded listening',result.dwell_lines));
         const receipt=result.capture;
@@ -196,8 +197,12 @@
         phases(get('ph-coverage'),result.isolation);
         for(const x of result.counts){
           const gap=x.max_gap_ms==null?'unknown':(x.max_gap_ms/1000).toFixed(3)+' s';
-          const timing=x.minutes==null?'':' · '+fmt(x.minutes)+' clock minutes with data · longest interval '+gap;
-          const z=button(x.source+' · '+x.category+' · '+fmt(x.rows)+' · '+stamp(x.first)+' — '+stamp(x.last)+timing,()=>{f.elements.source.value=x.source;f.elements.category.value=x.category;page=0;load();});get('ph-coverage').append(z);}
+          const timing=x.minutes==null?'':' · '+fmt(x.minutes)+' journal minutes with measurements · largest gap '+gap;
+          const range=(first,last)=>stamp(first)+' — '+stamp(last);
+          const selected='clock_first' in x?range(x.clock_first,x.clock_last):range(x.first,x.last);
+          const journal=range(x.first,x.last);
+          const extra=selected===journal?'':' · Original journal '+journal;
+          const z=button(x.source+' · '+x.category+' · '+fmt(x.rows)+' · '+selected+extra+timing,()=>{f.elements.source.value=x.source;f.elements.category.value=x.category;page=0;load();});get('ph-coverage').append(z);}
         timeline(result.timeline);
       }
       for(const r of result.rows){const row=el('details');row.className='ph-record';const summary=el('summary');
@@ -231,7 +236,9 @@
     const token=++generation;get('ph-state').textContent='Saved surveys · start date in Eastern time';
     for(const label of ['ph-coverage','ph-timeline','ph-route','ph-pages'])get(label).replaceChildren();
     try{const o=await request('surveys',{...params,page:n});if(token!==generation)return;root.replaceChildren();
-      for(const row of o.rows){root.append(button(stamp(row.started)+' · '+row.kind+' · '+(row.antenna||row.site||'Unassigned'),()=>{
+      for(const row of o.rows){
+        const label=stamp(row.started)+' · '+row.kind+' · '+(row.antenna||row.site||'Unassigned');
+        root.append(button(label+(row.gps_summary?' · '+row.gps_summary:''),()=>{
         f.reset();installation=row.installation;f.elements.session.value=row.session;page=0;
         if(review)location.hash='/pocket/explore';else load();}));}
       if(!o.rows.length)root.append(el('p','No survey summaries started in this interval.'));

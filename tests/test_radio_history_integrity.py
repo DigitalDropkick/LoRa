@@ -905,3 +905,133 @@ def test_trace_limit_preserves_unplotted_sample_count():
     assert any("n=2 · raw median -55" in line for line in lines)
     assert "179s" in lines[-1] and "missing" in lines[-1]
     assert any("first 180 seconds" in line for line in lines)
+
+
+def gps_header(db, enabled=1, start=1000, end=61000, inst="phone", session="run", **config):
+    private = {"gps": enabled, "id": session, "detail": "private owner note", **config}
+    header = {"id": session, "started": start, "ended": end, "body": json.dumps(private)}
+    db.execute(
+        "INSERT INTO survey VALUES(?,?,'receiver_run',?,?,'','',?)",
+        (inst, session, start, end, json.dumps(header)),
+    )
+
+
+def test_empty_receiver_request_distinct_from_disabled_and_sync_in_progress(history):
+    db, reader = history
+    gps_header(db)
+    gps_header(db, 0, session="off")
+    gps_header(db, end=0, session="open")
+    gps_header(db, end=995, session="clock")
+    db.commit()
+    surveys = reader.surveys({})
+    labels = {row["session"]: row["gps_summary"] for row in surveys["rows"]}
+    assert labels == {
+        "run": "GPS requested · 0 fixes in history",
+        "off": "GPS off for this survey",
+        "open": "GPS requested · no survey end in history",
+        "clock": "GPS requested · survey times inconsistent",
+    }
+    result = reader.explore({"session": "run"})
+    assert result["total"] == 0
+    assert result["receiver_lines"][0] == labels["run"]
+    assert "60.0 s elapsed" in result["receiver_lines"][1]
+    assert "Check sync" in result["receiver_lines"][2]
+    assert "private owner note" not in json.dumps([surveys, result])
+
+
+def test_receiver_history_scope_and_fix_rows_only(history):
+    db, reader = history
+    gps_header(db)
+    gps_header(db, inst="other")
+    fix = {"class": "fix", "accuracy_m": 99, "mock": True}
+    insert(db, 1, "Handset location provider", fix, event=1000, recorded=2000)
+    insert(db, 2, "Handset location provider", fix, event=60500, recorded=62000)
+    insert(db, 3, "Handset location provider", fix, inst="other", event=5000)
+    insert(db, 4, USB, radio(observer_gps=fix))
+    insert(db, 5, LORA, dict(radio(), fix=fix))
+    db.commit()
+    assert not reader.explore({"session": "run"})["receiver_lines"]
+    selected = {"session": "run", "installation": "phone"}
+    lines = reader.explore(selected)["receiver_lines"]
+    assert lines[0] == "GPS requested · 2 fixes in history"
+    assert "0.0 s after start" in lines[2] and "0.5 s before end" in lines[2]
+    assert "before map quality checks" in lines[3]
+    other = reader.explore({**selected, "installation": "other"})
+    assert other["receiver_lines"][0] == "GPS requested · 1 fix in history"
+    for key, val in (("start", "1970-01-01"), ("site", "home"), ("address", "!a"), ("source", BLE)):
+        assert not reader.explore({**selected, key: val})["receiver_lines"]
+
+
+@pytest.mark.parametrize(("enabled", "at"), [(0, 1000), (1, 999), (1, 61000)])
+def test_conflicting_settings_or_fix_outside_receiver_survey(history, enabled, at):
+    db, reader = history
+    gps_header(db, enabled)
+    insert(db, 1, "Handset location provider", {"class": "fix"}, event=at)
+    db.commit()
+    lines = reader.explore({"session": "run"})["receiver_lines"]
+    assert len(lines) == 1 and "conflicting fix records" in lines[0]
+
+
+@pytest.mark.parametrize("invalid", [None, True, 2, "0", "1", 0.0])
+def test_missing_and_unverified_receiver_config(history, invalid):
+    db, reader = history
+    gps_header(db, invalid)
+    gps_header(db, session="other", id="run")
+    db.execute("INSERT INTO survey VALUES('phone','z','receiver_run',1,2,'','','truncated')")
+    db.commit()
+    assert {s["gps_summary"] for s in reader.surveys({})["rows"]} == {"GPS request unavailable"}
+    db.execute("ALTER TABLE survey DROP COLUMN body")
+    db.commit()
+    assert reader.explore({"session": "run"})["receiver_lines"] == ["GPS request unavailable"]
+
+
+def test_selected_clock_bounds_are_distinct_from_observation_gaps(history):
+    db, reader = history
+    for ident, t, saved in ((1, 59999, 75000), (2, 60001, 76000)):
+        insert(db, ident, BLE, {"class": "advertisement"}, event=t, recorded=saved)
+    db.execute("UPDATE reading SET event=event+20000")
+    db.commit()
+    for clock, bounds in (
+        ("recording", (75000, 76000)),
+        ("journal", (59999, 60001)),
+        ("event", (79999, 80001)),
+    ):
+        (row,) = reader.explore({"clock": clock, "session": "run"})["counts"]
+        assert (row["clock_first"], row["clock_last"]) == bounds
+        assert (row["first"], row["last"]) == (59999, 60001)
+        assert (row["minutes"], row["max_gap_ms"]) == (2, 2)
+    insert(db, 3, BLE, {"class": "advertisement"}, event=99999, inst="other")
+    db.commit()
+    assert "minutes" not in reader.explore({"session": "run"})["counts"][0]
+
+
+def test_receiver_and_clock_terminal(history, monkeypatch, capsys):
+    import sys
+
+    from meshdeck.pocket_history import main
+
+    db, reader = history
+    gps_header(db)
+    gps_header(db, inst="other", enabled=0)
+    gps_header(db, session="bad\033[2J")
+    insert(db, 1, BLE, {"class": "advertisement"}, event=3000, recorded=72000, session="ble")
+    db.commit()
+    base = ["pocket-history", "--folder", str(reader.folder)]
+    monkeypatch.setattr(sys, "argv", base + ["--surveys", "--installation", "phone"])
+    main()
+    text = capsys.readouterr().out
+    assert "Station sync" in text and "GPS requested · 0 fixes in history" in text
+    assert "--installation phone --session run" in text
+    assert "other" not in text and "bad" not in text and "private owner" not in text
+    monkeypatch.setattr(sys, "argv", base + ["--session", "run", "--installation", "phone"])
+    main()
+    assert "Check sync" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", base + ["--session", "ble", "--clock", "recording"])
+    main()
+    assert "Original journal" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", base + ["--session", "ble", "--clock", "event"])
+    main()
+    assert "Original journal" not in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", base + ["--surveys", "--clock", "event"])
+    with pytest.raises(SystemExit):
+        main()
