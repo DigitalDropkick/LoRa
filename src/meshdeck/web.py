@@ -355,7 +355,9 @@ def create_app(
             if kind == "preview":
                 if p:
                     raise ValueError("Handset preview takes no arguments")
-                return JSONResponse(history.handset_preview(), headers={"Cache-Control":"no-store"})
+                return JSONResponse(
+                    history.handset_preview(), headers={"Cache-Control": "no-store"}
+                )
             if kind == "options":
                 return history.options()
             if kind == "record":

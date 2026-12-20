@@ -452,3 +452,253 @@ def test_route_installation_never_comes_from_filtered_page(history):
     resolved = reader.explore({**selection, "installation": "phone"})
     assert resolved["resolved_installation"] == "phone" and not resolved["ambiguous_session"]
     assert reader.explore({"installation": "phone"})["resolved_installation"] is None
+
+
+def test_legacy_pair_uses_only_matched_closed_session_and_never_invents_receiver(history):
+    db, reader = history
+    row = radio()
+    del row["receiver_node"]
+    other = normalized(row)
+    del other["via_mqtt"]
+    insert(db, 1, USB, row)
+    insert(db, 2, LORA, other)
+    db.commit()
+    assert reader.record(1)["link"]["counterpart"] is None
+    db.execute("INSERT INTO survey VALUES('phone','run','receiver_run',1,2,?,'','{}')", (RECEIVER,))
+    db.commit()
+    for ident in (1, 2):
+        item = reader.record(ident)["link"]
+        assert item["receiver"] is None
+        assert item["counterpart"]["id"] == 3 - ident
+        assert "session receiver only" in item["pairing"]
+    insert(db, 3, USB, dict(row))
+    db.commit()
+    assert reader.record(2)["link"]["counterpart"] is None
+
+
+@pytest.mark.parametrize(
+    "source,category,invalid",
+    [
+        ("Bluetooth LE", "advertisement", -159),
+        ("Bluetooth Classic", "classic_response", 127),
+        ("Android Wi-Fi", "platform_update", 66),
+        ("Native Wi-Fi", "beacon", 1),
+    ],
+)
+def test_same_ms_median_respects_immutable_order_and_source_bounds(
+    history, source, category, invalid
+):
+    db, reader = history
+    for ident, level in enumerate((-9, invalid, -60, -62), 1):
+        insert(
+            db,
+            ident,
+            source,
+            {"src": source, "addr": "A", "class": category, "rssi": level},
+            event=NOW,
+        )
+    # A later cursor arrived via a manual backfill before the selected row.
+    db.execute("UPDATE reading SET cursor=5 WHERE id=1")
+    db.commit()
+    samples = reader.record(4)["nearby_samples"]
+    assert samples["median"] == -61 and samples["n"] == 2 and samples["checked"] == 2
+
+
+@pytest.mark.parametrize(
+    "source,category", [("Android Wi-Fi", "platform_cache"), ("Native Wi-Fi", "dwell")]
+)
+def test_cached_or_aggregate_signal_is_not_current_raw_history(history, source, category):
+    db, reader = history
+    insert(db, 1, source, {"src": source, "addr": "A", "class": category, "rssi": -55}, event=NOW)
+    db.commit()
+    assert "nearby_samples" not in reader.record(1)
+
+
+def recorder_report():
+    return {
+        "state": "capture_summary",
+        "receipt_id": "capture_summary-run",
+        "at": NOW,
+        "class": "receipt",
+        "capture": {
+            "version": 1,
+            "source": BLE,
+            "session": "run",
+            "state": "complete",
+            "listener_registered": False,
+            "interrupted": False,
+            "active_ms": 4000,
+            "intervals": [[NOW - 9000, NOW - 7000, 2000], [NOW - 2000, NOW, 2000]],
+            "omitted_intervals": 0,
+            "callbacks": 4,
+            "filtered_callbacks": 2,
+            "accepted": 2,
+            "inserted": 2,
+            "cached": 0,
+            "duplicates": 2,
+            "rejected": 0,
+            "failed": 0,
+            "queue_peak": 1,
+            "commit_lag_count": 2,
+            "commit_lag_total_ms": 305,
+            "max_commit_lag_ms": 200,
+            "last_callback_ms": NOW - 100,
+            "last_commit_ms": NOW - 50,
+            "committed_measurement_ms": NOW - 200,
+            "detail": "private diagnostic",
+            "rf_loss": "untrusted claim",
+        },
+    }
+
+
+def test_whole_receipt_is_scoped_separately_from_observations(history):
+    db, reader = history
+    for i in range(1, 3):
+        insert(db, i, BLE, {"class": "advertisement", "addr": "A"}, event=NOW - 500 * i)
+    insert(db, 3, "Receiver journal", recorder_report(), event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run", "source": BLE})
+    assert len(result["rows"]) == result["total"] == 2
+    c = result["capture"]
+    assert c["retained"] == c["inserted"] == 2
+    assert c["rf_loss"] == "unknown" and c["mean_commit_lag_ms"] == 152.5
+    assert c["active_ms"] == 4000 and c["duplicates"] == 2
+    assert "private diagnostic" not in str(c) and "private diagnostic" not in str(
+        result["coverage_lines"]
+    )
+    assert "source" not in reader.explore({"session": "run", "address": "A"})["capture"]
+    assert reader.explore({})["capture"] is None
+    insert(db, 4, "Receiver journal", recorder_report(), event=NOW)
+    db.commit()
+    assert "Conflicting" in reader.explore({"session": "run"})["capture"]["status"]
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"version": True},
+        {"source": "LoRa"},
+        {"state": ["complete"]},
+        {"session": "other"},
+        {"callbacks": 1},
+        {"active_ms": 3000},
+        {"commit_lag_count": 7},
+        {"commit_lag_count": True},
+        {"max_commit_lag_ms": 120},
+        {"intervals": [[0, None, 1]]},
+        {"last_commit_ms": 10**30},
+        {"last_commit_ms": 253402214400000},
+        {"interval_modes": ["low_power"]},
+        {"interval_modes": ["operator secret", "balanced"]},
+        {"interval_modes": [[], "balanced"]},
+        {"ble_scan_gaps": True},
+    ],
+)
+def test_invalid_recorder_timings_have_no_fallback_to_previous_session(history, edits):
+    db, reader = history
+    value = recorder_report()
+    value["capture"].update(edits)
+    insert(db, 1, "Receiver journal", value, event=NOW)
+    db.commit()
+    assert "Unverified" in reader.explore({"session": "run"})["capture"]["status"]
+
+
+def test_clock_change_keeps_elapsed_duration_and_missing_rows_visible(history):
+    db, reader = history
+    value = recorder_report()
+    value["capture"].update(interrupted=True, intervals=[[NOW + 20000, NOW, 4000]])
+    insert(db, 1, "Receiver journal", value, event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run"})
+    assert result["capture"]["clock_changed"] and result["capture"]["interrupted"]
+    assert result["capture"]["active_ms"] == 4000
+    assert "Counts differ" in str(result["coverage_lines"])
+
+
+def test_station_raw_median_uses_five_minutes_through_selected_row(history, monkeypatch, capsys):
+    from meshdeck.pocket_history import main
+
+    db, reader = history
+    for i in range(1, 260):
+        insert(
+            db,
+            i,
+            BLE,
+            {"class": "advertisement", "addr": "A", "rssi": -49 if i > 3 else -90},
+            event=NOW - 260 + i,
+        )
+    db.commit()
+    d = reader.record(259)["nearby_samples"]
+    assert d["truncated"] and d["n"] == 256
+    monkeypatch.setattr(
+        "sys.argv", ["pocket-history", "--folder", str(reader.folder), "--record", "259"]
+    )
+    main()
+    assert "raw median -49" in capsys.readouterr().out
+    db.execute("UPDATE reading SET journal=? WHERE id<258", (NOW - 300010,))
+    db.commit()
+    assert reader.record(259)["nearby_samples"]["n"] == 2
+
+
+def test_selected_session_counts_roles_and_distinguishes_latest_labels(history):
+    db, reader = history
+    model = "1eff4c000719011020" + "00" * 22
+    for ident, addr, frame in (
+        (1, "A", model),
+        (2, "A", "020106"),
+        (3, "B", model),
+        (4, "C", model),
+    ):
+        insert(
+            db,
+            ident,
+            BLE,
+            {"class": "advertisement", "addr": addr, "metadata": {"raw_hex": frame}},
+            event=NOW + ident,
+        )
+    insert(db, 5, "Android Wi-Fi", {"class": "platform_cache", "addr": "C"}, event=NOW)
+    insert(
+        db, 6, "Native Wi-Fi", {"class": "beacon", "addr": "D", "role": "client_heard"}, event=NOW
+    )
+    insert(db, 7, BLE, {"class": "advertisement", "addr": "E"}, event=NOW)
+    insert(db, 8, BLE, {"class": "advertisement", "addr": "G"}, session="before", event=NOW)
+    for addr, status in (("B", "verified"), ("C", "disputed"), ("D", "verified")):
+        proto = "wifi" if addr == "D" else "ble"
+        db.execute(
+            "INSERT INTO registry_status VALUES ('phone',?,?,?)",
+            (proto, addr, status + " equipment association"),
+        )
+        db.execute(
+            "INSERT INTO context VALUES ('phone','asset_identity',?,?)",
+            (addr, json.dumps({"addr": addr, "protocol": proto, "asset_id": addr})),
+        )
+    db.commit()
+    result = reader.explore({"session": "run"})
+    stats = result["broadcast_counts"]
+    assert stats["measurements"] == 6
+    assert stats["exact"] == stats["checked"] == stats["lanes"] == 5
+    assert stats["models"] == 1 and stats["formats"] == 1 and stats["unknown"] == 1
+    assert stats["verified_registry"] == 1
+    assert reader.explore({"session": "run", "address": "A"})["broadcast_counts"]["models"] == 0
+    assert reader.explore({"session": "run", "source": "Android Wi-Fi"})["broadcast_counts"] is None
+    assert reader.explore({"session": "run", "page": "2"})["broadcast_counts"] == stats
+    assert reader.explore({})["broadcast_counts"] is None
+
+
+def test_paired_listener_modes_are_requests_and_gaps_are_explicit(history):
+    db, reader = history
+    value = recorder_report()
+    value["capture"].update(
+        state="partial",
+        interval_modes=["balanced", "low_power"],
+        ble_balanced_requests=1,
+        ble_low_power_requests=1,
+        ble_scan_gaps=1,
+    )
+    insert(db, 1, "Receiver journal", value, event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run"})
+    assert result["capture"]["interval_modes"] == ["balanced", "low_power"]
+    assert "1 balanced" in str(result["coverage_lines"])
+    assert "Known BLE scan gaps · 1" in str(result["coverage_lines"])
+    assert result["capture"]["rf_loss"] == "unknown"

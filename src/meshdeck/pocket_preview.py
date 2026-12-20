@@ -104,7 +104,14 @@ def _groups(data, now):
 def preview(folder):
     """Suppress expired groups, briefly retaining status so stale data is unmistakable."""
     try:
-        data = _read(folder)
+        return validate(_read(folder))
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def validate(data):
+    """Validate the same strict aggregate for a relay transfer and a local read."""
+    try:
         if not isinstance(data, dict) or data.keys() != FIELDS or not _valid(data["schema"], 1, 1):
             return None
         checked = data["checked_ms"]

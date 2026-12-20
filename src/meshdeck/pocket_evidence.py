@@ -187,8 +187,38 @@ def packet_identity(source, data, *, explicit=False):
 def counterpart(db, raw, row, data, refs):
     """Prove a one-to-one correspondence in either direction, or leave both rows separate."""
     inst, sid = row["installation"], row["session"]
-    if not sid or not row["event"] or not row["receiver"]:
+    if not sid or not row["event"]:
         return None, "insufficient packet evidence"
+    session_receiver = None
+    if not row["receiver"]:
+        # Early packets and their normalized copies both omitted the node.
+        # Use only a single closed session's node to scope the pair. The packet
+        # itself still has unknown receiver and remains ineligible for routing.
+        sessions = db.execute(
+            "SELECT receiver FROM survey WHERE installation=? AND session=? "
+            "AND kind='receiver_run' AND ended>0 LIMIT 2",
+            (inst, sid),
+        ).fetchall()
+        if len(sessions) != 1 or not NODE.fullmatch(sessions[0][0] or ""):
+            return None, "insufficient packet evidence"
+        session_receiver = sessions[0][0]
+
+    def identity(source, original, *, explicit=False):
+        if not isinstance(original, dict):
+            return None
+        if session_receiver:
+            if original.get("receiver_node"):
+                return None
+            original = dict(original, receiver_node=session_receiver)
+            # In this legacy writer, normalized rows could omit the false
+            # MQTT flag. Require an explicit false on the USB original.
+            if source == LORA and "via_mqtt" not in original:
+                original["via_mqtt"] = False
+        return packet_identity(source, original, explicit=explicit)
+
+    def method(label):
+        return label + " · session receiver only" if session_receiver else label
+
     seq = None
     if refs:
         seq = db.execute("SELECT event_seq FROM packet_ref WHERE ident=?", (row["id"],)).fetchone()
@@ -204,16 +234,16 @@ def counterpart(db, raw, row, data, refs):
             if len(candidates) != 2 or {r[2] for r in candidates} != {USB, LORA}:
                 return None, "ambiguous event sequence"
             ident, cursor, source = next(r for r in candidates if r[0] != row["id"])
-            key = packet_identity(row["source"], data, explicit=True)
-            if not key or packet_identity(source, raw(ident, inst), explicit=True) != key:
+            key = identity(row["source"], data, explicit=True)
+            if not key or identity(source, raw(ident, inst), explicit=True) != key:
                 return None, "event sequence conflicts with original"
             return dict(
-                id=ident, cursor=cursor, source=source, method="event sequence"
-            ), "event sequence"
+                id=ident, cursor=cursor, source=source, method=method("event sequence")
+            ), method("event sequence")
 
     # Legacy exports omit USB event_seq. Never link by packet ID or nearest
     # timestamp alone. Require a single match on BOTH sides in the same scope.
-    key = packet_identity(row["source"], data)
+    key = identity(row["source"], data)
     if not key:
         return None, "insufficient packet evidence"
     candidates = db.execute(
@@ -227,7 +257,7 @@ def counterpart(db, raw, row, data, refs):
     matches = [
         (ident, cursor, source)
         for ident, cursor, source in candidates
-        if packet_identity(source, raw(ident, inst)) == key
+        if identity(source, raw(ident, inst)) == key
     ]
     if len(matches) < 2:
         return None, "no matching original available"
@@ -247,8 +277,8 @@ def counterpart(db, raw, row, data, refs):
             ).fetchone()
         ):
             return None, "conflicting event sequences"
-    method = "unique matching packet and arrival"
-    return dict(id=ident, cursor=cursor, source=source, method=method), method
+    reason = method("unique matching packet and arrival")
+    return dict(id=ident, cursor=cursor, source=source, method=reason), reason
 
 
 def enrich(db, rows):

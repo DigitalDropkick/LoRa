@@ -1,0 +1,285 @@
+"""Read final recorder measurements without treating them as additional observations."""
+
+import json
+
+from . import radio_id
+from .pocket_evidence import originals
+from .pocket_interpretation import attach
+
+SOURCES = {
+    "Bluetooth LE": "advertisement",
+    "Bluetooth Classic": "classic_response",
+    "Android Wi-Fi": "platform_update",
+}
+COUNTS = (
+    "active_ms omitted_intervals callbacks filtered_callbacks accepted inserted cached duplicates "
+    "rejected failed queue_peak commit_lag_count commit_lag_total_ms"
+).split()
+TIMES = "last_callback_ms last_commit_ms committed_measurement_ms".split()
+TERMINAL = {"complete", "stopped", "interrupted", "partial", "failed", "cancelled"}
+LIMIT = 512
+
+
+def natural(x):
+    return type(x) is int and 0 <= x < (1 << 53)
+
+
+def summarize(raw, session, timestamp):
+    """Only fixed fields from a single, closed, versioned receipt may enter an aggregate."""
+    c = raw.get("capture")
+    if (
+        raw.get("receipt_id") != "capture_summary-" + session
+        or not natural(raw.get("at"))
+        or raw["at"] >= 253402214400000
+        or raw["at"] != timestamp
+        or not isinstance(c, dict)
+        or type(c.get("version")) is not int
+        or c["version"] != 1
+        or c.get("session") != session
+        or c.get("source") not in tuple(SOURCES)
+        or c.get("state") not in tuple(TERMINAL)
+        or c.get("listener_registered") is not False
+        or type(c.get("interrupted")) is not bool
+        or not all(natural(c.get(k)) for k in COUNTS + TIMES)
+        or any(c[k] >= 253402214400000 for k in TIMES)
+    ):
+        raise ValueError("Incomplete capture summary")
+    spans = c.get("intervals")
+    if (
+        not isinstance(spans, list)
+        or len(spans) > 64
+        or not all(
+            isinstance(s, list)
+            and len(s) == 3
+            and all(map(natural, s))
+            and max(s[:2]) < 253402214400000
+            for s in spans
+        )
+    ):
+        raise ValueError("Invalid listener intervals")
+    duration = sum(s[2] for s in spans)
+    lag, total, peak = c["commit_lag_count"], c["commit_lag_total_ms"], c.get("max_commit_lag_ms")
+    if (
+        duration > c["active_ms"]
+        or (not c["omitted_intervals"] and duration != c["active_ms"])
+        or c["inserted"] > c["accepted"]
+        or lag > c["inserted"]
+        or c["filtered_callbacks"] > c["callbacks"]
+        or type(peak) is not int
+        or (not lag and (peak != -1 or total))
+        or (lag and not (0 <= peak <= total <= lag * peak))
+    ):
+        raise ValueError("Inconsistent recorder totals")
+    requests = {}
+    if c["source"] == "Bluetooth LE":
+        for key in ("ble_balanced_requests", "ble_low_power_requests", "ble_scan_gaps"):
+            if key in c:
+                if not natural(c[key]):
+                    raise ValueError("Invalid BLE request counters")
+                requests[key] = c[key]
+        if "interval_modes" in c:
+            modes = c["interval_modes"]
+            if (
+                not isinstance(modes, list)
+                or len(modes) != len(spans)
+                or any(v not in ("low_power", "balanced", "unknown") for v in modes)
+            ):
+                raise ValueError("Invalid BLE interval modes")
+            requests["interval_modes"] = modes
+    return dict(
+        **requests,
+        **{k: c[k] for k in COUNTS + TIMES},
+        source=c["source"],
+        state=c["state"],
+        interrupted=c["interrupted"],
+        mean_commit_lag_ms=round(total / lag, 1) if lag else None,
+        max_commit_lag_ms=peak if lag else None,
+        clock_changed=any(abs(end - start - ms) > 2000 for start, end, ms in spans),
+        intervals=spans,
+        rf_loss="unknown",
+    )
+
+
+def capture(db, installation, session, filters):
+    """Scope summaries to a resolved private session. Never scale a receipt to a time window."""
+    if not session or not installation:
+        return None
+    if any(filters.get(k) for k in ("start", "end", "site", "address", "receiver")):
+        return {"status": "Open the whole survey to see listener timing"}
+    rows = db.execute(
+        "SELECT id,journal FROM reading WHERE installation=? AND session=? AND "
+        "source='Receiver journal' AND category='receipt' ORDER BY cursor DESC LIMIT ?",
+        (installation, session, LIMIT + 1),
+    ).fetchall()
+    if len(rows) > LIMIT:
+        return {"status": "Too many receipts to verify a single final summary"}
+    get = originals(db, private=True)
+    final = []
+    for ident, t in rows:
+        raw = get(ident, installation)
+        if isinstance(raw, dict) and raw.get("state") == "capture_summary":
+            final.append((ident, raw, t))
+    if not final:
+        return {"status": "Final recorder timing unavailable · RF loss unknown"}
+    if len(final) != 1:
+        return {"status": "Conflicting final receipts · timing unavailable"}
+    ident, raw, timestamp = final[0]
+    try:
+        info = summarize(raw, session, timestamp)
+    except ValueError:
+        return {"status": "Unverified recorder receipt · timing unavailable"}
+    source = info["source"]
+    if filters.get("source") and filters["source"] not in (source, "Receiver journal"):
+        return None
+    (retained,) = db.execute(
+        "SELECT count(*) FROM reading WHERE installation=? AND session=? "
+        "AND source=? AND category=?",
+        (installation, session, source, SOURCES[source]),
+    ).fetchone()
+    return dict(info, id=ident, status="Whole survey · final receipt", retained=retained)
+
+
+def coverage_lines(info):
+    if not info:
+        return []
+    lines = [info["status"]]
+    if "source" not in info:
+        return lines
+    c = info
+    lines.append(
+        f"{c['source']} · {c['state']} · listener {c['active_ms'] / 1000:.3f} s"
+        + (" since restart · gap" if c["interrupted"] else "")
+        + f" · {c['callbacks']} callbacks · {c['inserted']} fresh commits"
+        + f" · {c['retained']} fresh rows in history · {c['cached']} cache entries"
+    )
+    lines.append(
+        f"{c['duplicates']} repeats · {c['rejected']} excluded · {c['failed']} failed writes"
+        + f" · peak queue {c['queue_peak']} batches · RF loss unknown"
+    )
+    if "ble_balanced_requests" in c and "ble_low_power_requests" in c:
+        lines.append(
+            f"BLE starts requested · {c['ble_balanced_requests']} balanced · "
+            f"{c['ble_low_power_requests']} low power · Android controls delivery"
+        )
+    if c.get("ble_scan_gaps"):
+        lines.append(f"Known BLE scan gaps · {c['ble_scan_gaps']} · coverage incomplete")
+    lag = c["commit_lag_count"]
+    lines.append(
+        f"Callback to commit · mean {c['mean_commit_lag_ms']} ms"
+        + f" · max {c['max_commit_lag_ms']} ms · n={lag}"
+        if lag
+        else "Callback to commit unavailable"
+    )
+    if c["clock_changed"]:
+        lines.append("Wall clock changed · listener duration uses elapsed time")
+    if c["omitted_intervals"]:
+        lines.append(f"{c['omitted_intervals']} earlier intervals outside receipt detail")
+    if c["retained"] != c["inserted"]:
+        lines.append("Counts differ · check interruption, partial history or sync progress")
+    return lines
+
+
+def verified_assets(db, installation, keys):
+    """Match current registry records only. Absence of synced owner context is unknown."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='context'").fetchone():
+        return None
+    claims = {}
+    for (body,) in db.execute(
+        "SELECT body FROM context WHERE installation=? AND kind='asset_identity'",
+        (installation,),
+    ):
+        item = json.loads(body)
+        key = item["protocol"], item["addr"].upper()
+        claims.setdefault(key, set()).add(item.get("asset_id"))
+    if not claims:
+        return None
+    ids = set()
+    for proto, addr, status in db.execute(
+        "SELECT protocol,address,status FROM registry_status WHERE installation=?",
+        (installation,),
+    ):
+        key = proto, addr.upper()
+        linked = claims.get(key, set())
+        if key in keys and status == "verified equipment association" and len(linked) == 1:
+            ids.update(v for v in linked if isinstance(v, str) and v)
+    return len(ids)
+
+
+def clues(db, installation, condition, args, join, protocol):
+    """Newest selected measurement per exact receiver lane, independent of page and address rate."""
+    if not installation:
+        return None
+    # Bound on-demand decoding on stations that lack a current disposable projection.
+    selection = f"""
+        WITH current AS (
+            SELECT r.id,r.installation,r.source,r.category,r.journal,r.address,
+                {protocol} protocol,
+                count(*) OVER () AS measurements,
+                row_number() OVER (
+                    PARTITION BY r.source,upper(r.address),r.receiver
+                    ORDER BY r.journal DESC,r.cursor DESC,r.id DESC
+                ) AS ranking
+            {join}
+            WHERE {condition} AND r.installation=? AND r.address<>'' AND r.journal IS NOT NULL
+              AND ((r.source='Bluetooth LE' AND r.category='advertisement')
+                OR (r.source='Bluetooth Classic' AND r.category='classic_response')
+                OR (r.source='Android Wi-Fi' AND r.category='platform_update')
+                OR (r.source='Native Wi-Fi' AND r.category='beacon'))
+        )
+        SELECT *,count(*) OVER () AS lanes FROM current WHERE ranking=1
+        ORDER BY journal DESC,id DESC LIMIT 512
+    """
+    rows = [dict(r) for r in db.execute(selection, (*args, installation))]
+    if not rows:
+        return None
+    attach(db, rows)
+    interfaces, register, formats, types, models = set(), set(), set(), set(), set()
+    unknown = 0
+    for row in rows:
+        desc = row.get("interpretation", {})
+        unknown += desc.get("level", "unknown") == "unknown"
+        codes = {key for key, _, _ in desc.get("facts", [])}
+        proto = row["protocol"]
+        if proto == "wifi" and codes.intersection(("wifi.client", "wifi.search", "wifi.ambiguous")):
+            proto = "client or unclear"
+        key = proto, row["address"].upper()
+        interfaces.add(key)
+        if desc and proto != "client or unclear" and desc["state"] != "withheld":
+            register.add(key)
+        for code in codes:
+            rule = radio_id.RULES[code]
+            if rule.level in ("format", "protocol", "service"):
+                formats.add(rule.label)
+            elif rule.level == "claimed type":
+                types.add(rule.label)
+            elif rule.level == "model candidate":
+                models.add(rule.label)
+    return dict(
+        measurements=rows[0]["measurements"],
+        lanes=rows[0]["lanes"],
+        checked=len(rows),
+        exact=len(interfaces),
+        formats=len(formats),
+        types=len(types),
+        models=len(models),
+        unknown=unknown,
+        verified_registry=verified_assets(db, installation, register),
+    )
+
+
+def clue_lines(c):
+    if not c:
+        return []
+    registry = c["verified_registry"]
+    verified = (
+        "registry unavailable"
+        if registry is None
+        else f"{registry} current verified registry matches"
+    )
+    return [
+        f"{c['measurements']} measured BLE, Classic and Wi-Fi rows · "
+        f"checked {c['checked']} of {c['lanes']} latest readings by source, address and receiver",
+        f"Within those readings · {c['exact']} exact radio identities · {c['formats']} distinct "
+        f"formats or services · {c['types']} advertised types · {c['models']} model candidates",
+        f"{verified} · {c['unknown']} unclassified readings · physical device count unknown",
+    ]

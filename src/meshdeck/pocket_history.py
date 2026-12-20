@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .pocket_coverage import capture, clue_lines, clues, coverage_lines
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
 from .pocket_preview import preview
@@ -246,6 +247,8 @@ class PocketHistory:
                 if len(installs) == 1:
                     inst = installs[0][0]
                 ambiguous = len(installs) > 1
+            evidence = clues(db, inst, cond, args, JOIN, PROTOCOL)
+            receipt = capture(db, inst, p.get("session"), p)
             isolation = []
             markers = experiments(db, inst, p.get("session"), isolation)
             bins = [
@@ -268,6 +271,10 @@ class PocketHistory:
                 "counts": counts,
                 "markers": markers,
                 "isolation": isolation,
+                "capture": receipt,
+                "broadcast_counts": evidence,
+                "broadcast_lines": clue_lines(evidence),
+                "coverage_lines": coverage_lines(receipt),
                 "resolved_installation": inst,
                 "ambiguous_session": ambiguous,
                 "usb_packets": sum(
@@ -413,6 +420,9 @@ def main():
         parser.add_argument("--" + key)
     parser.add_argument("--page", default="0")
     parser.add_argument(
+        "--record", type=int, help="Open a station row number with its bounded signal history"
+    )
+    parser.add_argument(
         "--preview", action="store_true", help="Read an owner-published aggregate once"
     )
     args = parser.parse_args()
@@ -443,7 +453,40 @@ def main():
                     "measurement" if g["measured"] else "context",
                 )
         return
-    result = reader.explore(vars(args))
+    if args.record is not None:
+        row = reader.record(args.record)
+        result = {
+            "rows": [row],
+            "counts": [],
+            "markers": [],
+            "isolation": [],
+            "total": 1,
+            "usb_packets": int(row["source"] == "USB receiving radio"),
+        }
+        print(
+            "Station record",
+            row["id"],
+            "· measured",
+            stamp(row["journal"]),
+            "· recorded",
+            stamp(row["recorded"]),
+            "· receiver",
+            row["receiver"] or "unspecified",
+        )
+        samples = row.get("nearby_samples")
+        if samples:
+            level = str(samples["median"]) + " dBm" if samples["n"] else "unavailable"
+            print(
+                "Same survey, site and receiver · up to 5 minutes · raw median",
+                level,
+                "· n",
+                samples["n"],
+                "· capped at 256" if samples["truncated"] else "",
+            )
+            for item in samples["formats"]:
+                print("  Earlier", stamp(item["measured"]), item["title"], "#" + str(item["id"]))
+    else:
+        result = reader.explore(vars(args))
     sync = reader.options()
     last = next(iter(sync["refresh"]), {})
     print(
@@ -465,6 +508,25 @@ def main():
             gap = c["max_gap_ms"]
             text = "unknown" if gap is None else f"{gap / 1000:.3f} s"
             print("  Clock minutes with data", c["minutes"], "· longest interval", text)
+    for line in result.get("broadcast_lines", []):
+        print(line)
+    for line in result.get("coverage_lines", []):
+        print(line)
+    receipt = result.get("capture")
+    if receipt and "source" in receipt:
+        print(
+            "  Last callback",
+            stamp(receipt["last_callback_ms"]),
+            "· latest saved measurement",
+            stamp(receipt["committed_measurement_ms"]),
+            "· last commit",
+            stamp(receipt["last_commit_ms"]),
+        )
+        for i, (start, end, ms) in enumerate(receipt["intervals"]):
+            mode = ""
+            if "interval_modes" in receipt:
+                mode = " · requested mode " + receipt["interval_modes"][i].replace("_", " ")
+            print("  Listener", stamp(start), "—", stamp(end), f"· {ms / 1000:.3f} s" + mode)
     for line in result["markers"]:
         print(line)
     for trial in result["isolation"]:

@@ -106,8 +106,8 @@
       interpretation(root,r.interpretation);
       const a=r.nearby_samples;
       if(a){
-        root.append(el('p','Same survey, site and receiver · up to 15 minutes through this reading · raw median '+
-          (a.n?a.median+' dBm · n='+a.n:'unavailable')+(a.truncated?' · limited to last 120 readings':'')));
+        root.append(el('p','Same survey, site and receiver · up to 5 minutes through this reading · raw median '+
+          (a.n?a.median+' dBm · n='+a.n:'unavailable')+(a.truncated?' · limited to last 256 readings':'')));
         if(a.formats.length)root.append(disclosure('Earlier labels on this address · '+a.checked+' samples checked',
           a.formats.map(x=>stamp(x.measured)+' · '+x.title+' · #'+x.id)));
       }
@@ -140,6 +140,19 @@
         fmt(result.total)+' journal rows · '+f.elements.clock.selectedOptions[0].text+' · Eastern time';
       if(!review){
         get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
+        for(const line of result.broadcast_lines||[])get('ph-coverage').append(el('p',line));
+        const receipt=result.capture;
+        if(receipt){
+          for(const line of result.coverage_lines||[])get('ph-coverage').append(el('p',line));
+          if(receipt.source){
+            get('ph-coverage').append(el('p','Last callback '+stamp(receipt.last_callback_ms)+
+              ' · latest saved measurement '+stamp(receipt.committed_measurement_ms)+
+              ' · last commit '+stamp(receipt.last_commit_ms)));
+            get('ph-coverage').append(disclosure('Listener intervals · receipt #'+receipt.id,
+              receipt.intervals.map(([start,end,ms],i)=>stamp(start)+' — '+stamp(end)+' · '+ms/1000+' s'+
+                (receipt.interval_modes?' · requested mode '+receipt.interval_modes[i].replace('_',' '):''))));
+          }
+        }
         for(const mark of result.markers||[])get('ph-coverage').append(el('p',mark));
         phases(get('ph-coverage'),result.isolation);
         for(const x of result.counts){

@@ -57,3 +57,48 @@ In Pocket History, open **Check for a private handset preview** and select **Rea
 The reader accepts only a bounded, owner-private aggregate. It suppresses data on disconnect, clock uncertainty and expiry. Group freshness uses Pocket's source windows of 20 seconds for native Wi-Fi, 30 for BLE, 45 for Bluetooth Classic and 90 for managed Wi-Fi. A sample itself expires after at most 30 seconds, even when a source has a longer freshness window. The stale status disappears two minutes after the last check. The most recent expired file can remain on disk until the next explicit request. It is never imported or counted as history. Existing station sync remains authoritative.
 
 Run `PYTHONPATH=src python -m pytest -q tests/test_pocket_preview.py` to check expiry, empty and disconnected states, malformed inputs and privacy boundaries with synthetic data.
+
+## Acer relay and versioned interpretations
+
+If the authorized phone connection belongs to the Acer relay, use its existing private
+configuration. From the installed relay directory run `python3 -B -Es sync.py --preview`
+or `python3 -B -Es sync.py --preview-watch`. This is a separate lock and an explicit
+request. The relay forwards the bounded aggregate over the existing pinned station
+connection. The receiving helper validates the fields and freshness before replacement.
+A failed relay may leave an older aggregate until expiry. No new port or phone key on the
+station is needed.
+
+A complete rollout needs compatible copies of the Pocket history writer, radio rules,
+index and preview modules, this project's `pocket_evidence.py` beside the relay, the
+updated private receiving helper and reader package. Check them together on copies first.
+The reader continues to support version 1 history. When a rule revision finishes indexing,
+the relay includes the completed revision in the publication version even if the cursor
+holds. An interrupted pass keeps the previous completion marker. Repeating an unchanged
+publication must add zero observations. Preserve the ordinary sync checkpoint when reverting.
+
+## Reading a session
+
+Web session details and `python -m meshdeck.pocket_history --session SESSION` report
+fresh measurement counts separately from the latest example per source, address and
+receiver. Classification totals use up to 512 such examples. Current verified registry
+matches require an exact interface. These counts cannot estimate the number of physical
+devices. A median shown with an individual record uses up to 256 measurements in the
+five minutes through the selected observation with the same source, session, receiver
+and radio identity. Older formats are evidence for their own readings only.
+
+A linked, closed, version 1 capture summary can establish registered time, callback
+and insert counts, queue pressure and callback-to-commit delays. Wall-clock endpoints
+can shift while elapsed time remains valid. Cache entries and local adapter rows stay
+separate. Missing or inconsistent receipts cannot establish coverage. Registration time
+does not measure RF airtime. A closed receipt contributes no additional observation.
+
+For supported BLE receipts the reader also displays the requested mode for each
+registration and any known scan outages. These describe application requests and
+detected failures. Missing telemetry leaves upstream losses unknown.
+
+A private replay can introduce a packet reference without moving the journal cursor.
+The publication version includes the ordered packet-link digest, causing a one-time
+republish on migration. A historical USB and normalized pair may be linked using
+unambiguous session evidence even if the original omits the receiver. The relay requires
+an explicit matching receiver on the USB original before publishing a new map position
+or packet. A later contradiction does not erase a pre-existing station receipt.
