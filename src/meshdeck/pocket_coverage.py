@@ -106,9 +106,11 @@ def capture(db, installation, session, filters):
         return None
     if any(filters.get(k) for k in ("start", "end", "site", "address", "receiver")):
         return {"status": "Open the whole survey to see listener timing"}
+    # Every receipt is checked or the scope is rejected. Sorting by cursor can
+    # make SQLite walk the entire installation to find an absent summary.
     rows = db.execute(
         "SELECT id,journal FROM reading WHERE installation=? AND session=? AND "
-        "source='Receiver journal' AND category='receipt' ORDER BY cursor DESC LIMIT ?",
+        "source='Receiver journal' AND category='receipt' LIMIT ?",
         (installation, session, LIMIT + 1),
     ).fetchall()
     if len(rows) > LIMIT:

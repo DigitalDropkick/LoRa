@@ -792,3 +792,30 @@ def test_malformed_channel_duration_cannot_be_promoted(tmp_path):
         (tmp_path / "native" / digest).write_bytes(data)
         row = dict(name="2412.dwell.json", digest=digest, bytes=len(data))
         assert not evidence(tmp_path, row)["verified"]
+
+
+def test_session_scope_uses_entire_installation_before_filtered_counts(history):
+    db, reader = history
+    row = {"class": "advertisement", "addr": "A"}
+    for i in range(1, 43):
+        insert(db, i, BLE, row, event=NOW + i)
+    db.execute("INSERT INTO association VALUES('phone','run','home','reviewed')")
+    db.execute("INSERT INTO segment VALUES('phone','run',?,?, 'car')", (NOW + 1, NOW + 5))
+    db.commit()
+    small = {"session": "run", "page": "1", "source": BLE}
+    whole = reader.explore(small)
+    assert whole == reader.explore(dict(small, installation="phone"))
+    assert whole["total"] == 42 and len(whole["rows"]) == 2
+    assert all(r["site"] == "car" for r in whole["rows"])
+    assert sum(n for _, n in whole["timeline"]) == 42
+    subset = reader.explore({"session": "run", "site": "home"})
+    assert subset["total"] == 38 and subset["broadcast_counts"]["measurements"] == 38
+    assert sum(n for _, n in subset["timeline"]) == 38
+    # A second pending header creates a collision even with zero readings on this page.
+    db.execute("INSERT INTO survey VALUES('other','run','field',0,0,'','','{}')")
+    db.commit()
+    collision = reader.explore(small)
+    assert collision["ambiguous_session"] and not collision["resolved_installation"]
+    assert not collision["broadcast_counts"] and not collision["capture"]
+    assert reader.explore(dict(small, installation="phone")) == whole
+    assert reader.explore(dict(small, installation="other"))["total"] == 0

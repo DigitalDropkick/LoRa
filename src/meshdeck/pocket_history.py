@@ -176,12 +176,33 @@ class PocketHistory:
         page = max(0, min(1000000, int(p.get("page", "0"))))
         with self.open() as db:
             db.execute("BEGIN")
+            inst = p.get("installation") if p.get("session") else None
+            ambiguous = False
+            if p.get("session") and not inst:
+                # Neither a page nor an address filter establishes which phone
+                # recorded a session. Include survey headers still catching up.
+                installs = db.execute(
+                    "SELECT installation FROM reading WHERE session=? "
+                    "UNION SELECT installation FROM survey WHERE session=? LIMIT 2",
+                    (p["session"], p["session"]),
+                ).fetchall()
+                if len(installs) == 1:
+                    inst = installs[0][0]
+                    # Use the existing installation/session index for every page and
+                    # aggregate, but only after checking the whole station for collisions.
+                    if inst:
+                        cond += " AND r.installation=?"
+                        args.append(inst)
+                ambiguous = len(installs) > 1
+            # Unfiltered activity counts need no site assignment. The page and
+            # filtered counts still apply the exact same installation and site joins.
+            scope = JOIN if p.get("site") else " FROM reading r "
             counts = [
                 dict(x)
                 for x in db.execute(
                     "SELECT r.source,r.category,count(*) AS rows,"
                     "min(r.journal) AS first,max(r.journal) AS last"
-                    + JOIN
+                    + scope
                     + "WHERE "
                     + cond
                     + " GROUP BY r.source,r.category",
@@ -195,7 +216,7 @@ class PocketHistory:
                     "WITH samples AS (SELECT r.source,r.category,r.journal AS t,"
                     "lag(r.journal) OVER (PARTITION BY r.installation,r.session,"
                     "r.source,r.category ORDER BY r.journal) AS prev"
-                    + JOIN
+                    + scope
                     + "WHERE "
                     + cond
                     + " AND "
@@ -227,20 +248,7 @@ class PocketHistory:
             ]
             enrich(db, rows)
             attach(db, rows)
-            inst = p.get("installation") if p.get("session") else None
-            ambiguous = False
-            if p.get("session") and not inst:
-                # Neither a page nor an address filter establishes which phone
-                # recorded a session. Include survey headers still catching up.
-                installs = db.execute(
-                    "SELECT installation FROM reading WHERE session=? "
-                    "UNION SELECT installation FROM survey WHERE session=? LIMIT 2",
-                    (p["session"], p["session"]),
-                ).fetchall()
-                if len(installs) == 1:
-                    inst = installs[0][0]
-                ambiguous = len(installs) > 1
-            evidence = clues(db, inst, cond, args, JOIN, PROTOCOL)
+            evidence = clues(db, inst, cond, args, scope, PROTOCOL)
             receipt = capture(db, inst, p.get("session"), p)
             timing = []
             if any(c["source"] == "Native Wi-Fi" for c in counts):
@@ -253,7 +261,7 @@ class PocketHistory:
                     "SELECT r."
                     + col
                     + "/3600000 AS hour,count(*)"
-                    + JOIN
+                    + scope
                     + "WHERE "
                     + cond
                     + " AND r."
