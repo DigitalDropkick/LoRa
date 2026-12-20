@@ -60,7 +60,9 @@ def attach(db, rows):
         if not facts:
             raw = original(ident, info["installation"])
             facts = radio_id.decode(
-                dict(raw, src=info["source"]) if isinstance(raw, dict) else None
+                {**raw, "src": info["source"], "class": raw.get("class") or info["category"]}
+                if isinstance(raw, dict)
+                else None
             )
         row["interpretation"] = dict(
             radio_id.present(facts), measured=info["journal"], source=info["source"], id=ident
@@ -74,6 +76,15 @@ def recent(db, row, join, site):
         or not row.get("address")
         or not row.get("session")
         or not row.get("journal")
+        or not row.get("cursor")
+        or (row["source"], row["category"])
+        not in {
+            ("Bluetooth LE", "advertisement"),
+            ("Bluetooth Classic", "classic_response"),
+            ("Android Wi-Fi", "platform_update"),
+            ("Native Wi-Fi", "beacon"),
+            ("USB receiving radio", "fresh"),
+        }
     ):
         return
     rows = [
@@ -83,9 +94,9 @@ def recent(db, row, join, site):
             + join
             + "WHERE r.installation=? AND r.source=? AND r.category=? AND r.address=? "
             "AND r.receiver=? AND r.session=? AND r.journal BETWEEN ? AND ? "
-            "AND (r.journal<? OR r.id<=?) AND "
+            "AND (r.journal<? OR r.cursor<=?) AND "
             + site
-            + " IS ? ORDER BY r.journal DESC,r.id DESC LIMIT 121",
+            + " IS ? ORDER BY r.journal DESC,r.cursor DESC LIMIT 257",
             (
                 row["installation"],
                 row["source"],
@@ -93,24 +104,27 @@ def recent(db, row, join, site):
                 row["address"],
                 row["receiver"],
                 row["session"],
-                row["journal"] - 900000,
+                row["journal"] - 300000,
                 row["journal"],
                 row["journal"],
-                row["id"],
+                row["cursor"],
                 row["site"],
             ),
         )
     ]
+    low, high = (-127, 126) if row["source"] in ("Bluetooth LE", "Bluetooth Classic") else (-160, 0)
     values = [
         r["rssi"]
-        for r in rows[:120]
-        if type(r["rssi"]) in (float, int) and -160 <= r["rssi"] <= 126
+        for r in rows[:256]
+        if type(r["rssi"]) in (float, int) and low <= r["rssi"] <= high
     ]
     earlier = rows[1:41]
     attach(db, earlier)
     seen = set()
     formats = []
     for r in earlier:
+        if not r.get("interpretation"):
+            continue
         title = r["interpretation"]["title"]
         if title not in seen:
             seen.add(title)
@@ -120,7 +134,7 @@ def recent(db, row, join, site):
     row["nearby_samples"] = dict(
         n=len(values),
         median=statistics.median(values) if values else None,
-        truncated=len(rows) > 120,
+        truncated=len(rows) > 256,
         formats=formats,
         checked=len(earlier),
     )

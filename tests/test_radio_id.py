@@ -6,13 +6,19 @@ from meshdeck.pocket_interpretation import projection
 
 
 def test_public_catalog_uses_originals_only():
-    for c in json.loads(Path(__file__).with_name("radio-id.json").read_text()):
-        raw = {
-            "src": radio.BLE,
-            "class": "advertisement",
-            "metadata": c["meta"],
-            "name": "Misleading",
-        }
+    cases = json.loads(Path(__file__).with_name("radio-id.json").read_text())
+    assert {rule for c in cases for rule in c["rules"]} == set(radio.RULES)
+    for c in cases:
+        raw = (
+            c["row"]
+            if "row" in c
+            else {
+                "src": radio.BLE,
+                "class": "advertisement",
+                "metadata": c["meta"],
+                "name": "Misleading",
+            }
+        )
         f = radio.decode(raw)
         assert f["state"] == c["state"], c["test"]
         assert [v[0] for v in f["facts"]] == c["rules"], c["test"]
