@@ -601,6 +601,7 @@ def test_phone_cost_is_scoped_and_shared_by_reader_and_terminal(history, monkeyp
     insert(db, 1, BLE, {"class": "advertisement", "addr": "A"}, event=NOW - 300)
     for i, tick in enumerate((40_000, 10_000), 2):
         row = operating_sample(tick)
+        row.update(plugged=1, interactive=tick == 10_000, battery_pct=62 if tick == 40_000 else 59)
         insert(db, i, "Receiver journal", row, event=row["at"])
     insert(db, 4, "Receiver journal", recorder_report(), event=NOW)
     insert(db, 5, "Receiver journal", operating_sample(10_000), session="other", event=NOW)
@@ -613,11 +614,49 @@ def test_phone_cost_is_scoped_and_shared_by_reader_and_terminal(history, monkeyp
     assert "instrument" not in reader.explore({"session": "run", "address": "A"})["capture"]
     lines = result["coverage_lines"]
     assert "battery peak 37.1 °C" in str(lines) and "10.0% of one core" in str(lines)
+    assert "external power 2/2" in str(lines) and "noninteractive 1/2" in str(lines)
+    assert "median current sign disagree" in str(lines)
     cmd = ["pocket-history", "--folder", str(reader.folder), "--source", BLE, "--session", "run"]
     monkeypatch.setattr(sys, "argv", cmd)
     main()
     terminal = capsys.readouterr().out
     assert all(line in terminal for line in lines)
+
+
+@pytest.mark.parametrize(
+    "delta,current,warning",
+    [(2, -550, True), (-3, 560, True), (1, -580, False), (3, 540, False), (-5, 0, False)],
+)
+def test_power_check_separates_measurements_from_missing_states(history, delta, current, warning):
+    db, reader = history
+    for i, (power, awake) in enumerate(((0, False), (2, True), (False, 0), (42, None)), 1):
+        row = operating_sample(i * 10_000)
+        row.update(plugged=power, interactive=awake, reported_current_ua=current)
+        if i == 4:
+            row["battery_pct"] += delta
+        insert(db, i, "Receiver journal", row, event=row["at"])
+    insert(db, 5, "Receiver journal", recorder_report(), event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run"})
+    lines = str(result["coverage_lines"])
+    assert "external power 1/2 (2 unknown)" in lines
+    assert "noninteractive 1/2 (2 unknown)" in lines
+    assert ("median current sign disagree" in lines) == warning
+
+
+def test_missing_current_cannot_support_sign_check_or_screen_coverage(history):
+    db, reader = history
+    for i in range(1, 4):
+        row = operating_sample(i * 10_000)
+        row["battery_pct"] += i
+        if i == 2:
+            del row["reported_current_ua"]
+        insert(db, i, "Receiver journal", row, event=row["at"])
+    insert(db, 4, "Receiver journal", recorder_report(), event=NOW)
+    db.commit()
+    lines = str(reader.explore({"session": "run"})["coverage_lines"])
+    assert "external power unknown" in lines and "noninteractive unknown" in lines
+    assert "median current sign disagree" not in lines
 
 
 @pytest.mark.parametrize("edits", [{"anchor": "another"}, {"version": True}, {"at": -1}])

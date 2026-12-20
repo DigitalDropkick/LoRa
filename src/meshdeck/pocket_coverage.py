@@ -239,6 +239,19 @@ def _instrument(rows, source):
         samples[tick] = row
     ordered = sorted(samples)
     out = {"count": len(ordered)}
+    # A health tick can lack either platform reading. Preserve the denominator
+    # separately so missing values never become battery or interactive time.
+    power = [row.get("plugged") for row in samples.values()]
+    valid_power = [v for v in power if type(v) is int and v in (0, 1, 2, 4, 8)]
+    interactive = [
+        row["interactive"] for row in samples.values() if type(row.get("interactive")) is bool
+    ]
+    out.update(
+        power_samples=len(valid_power),
+        external_power_count=sum(v != 0 for v in valid_power),
+        screen_samples=len(interactive),
+        noninteractive_count=interactive.count(False),
+    )
     for field, low, high in (
         ("battery_pct", 0, 100),
         ("battery_deci_c", -500, 1000),
@@ -325,6 +338,18 @@ def _instrument_lines(data):
     if h := data.get("thermal_status"):
         parts.append(f"peak Android thermal status {h['high']}")
     lines = [" · ".join(parts)]
+    observed = []
+    for label, key, total in (
+        ("external power", "external_power_count", "power_samples"),
+        ("noninteractive", "noninteractive_count", "screen_samples"),
+    ):
+        known = data[total]
+        missing = data["count"] - known
+        text = f"{label} {data[key]}/{known}" if known else f"{label} unknown"
+        if known and missing:
+            text += f" ({missing} unknown)"
+        observed.append(text)
+    lines.append("Phone samples · " + " · ".join(observed) + " · sampled states only")
     if "app_cpu_one_core_pct" in data:
         lines.append(
             f"Pocket CPU · {data['app_cpu_one_core_pct']:.1f}% of one core"
@@ -332,9 +357,16 @@ def _instrument_lines(data):
         )
     if v := data.get("reported_current_ua"):
         lines.append(
-            f"Android net battery reading · median {v['median']:g} µA · n={v['count']}"
-            " · sensor calibration unverified"
+            f"Android current field · median {v['median']:g} µA as reported · n={v['count']}"
+            " · sign and scale unverified"
         )
+        if b and b["count"] == v["count"] == data["count"]:
+            change = b["last"] - b["first"]
+            if abs(change) >= 2 and change * v["median"] < 0:
+                lines.append(
+                    "Charge trend and median current sign disagree. Check sensor calibration "
+                    "before estimating battery life."
+                )
     return lines
 
 

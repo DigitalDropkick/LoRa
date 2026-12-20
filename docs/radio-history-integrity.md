@@ -23,6 +23,14 @@ establish. CPU usage describes the Pocket process over matched elapsed
 intervals. The battery reading comes from Android and can depend on device
 calibration. These diagnostic receipts never increase radio observation counts.
 
+Power and noninteractive counts use only samples with a known value. Missing
+values are labeled separately. They describe individual checks during a run.
+Use the callback evidence for the delivery state of a particular advertisement.
+The current field retains Android's reported sign and units. When every sample
+contains both readings, a charge change of at least two percentage points
+opposite the median current sign triggers a calibration warning. This is a
+consistency check only. Changes in load and rounding can affect it too.
+
 A valid final receipt can report insufficient measurements. Check the listener
 interval and cache counts before interpreting an empty measurement window.
 
