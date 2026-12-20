@@ -167,7 +167,12 @@ def ble_during_wifi(db, folder, installation, filters, receipt):
         previous = b
         for bucket in range((a + 9999) // 10000, b // 10000):
             bands[bucket] = band
-    if len(set(bands.values())) < 2:
+    if not bands:
+        return []
+    single = len(set(bands.values())) == 1
+    # A partial, short or cropped second band must not turn into a clean
+    # single-band result. Account for every linked timer before reporting one.
+    if single and (len(holds) != len(rows) or len({h[2] for h in holds}) != 1):
         return []
     samples = db.execute(
         """
@@ -185,6 +190,8 @@ def ble_during_wifi(db, folder, installation, filters, receipt):
     ]
     for name in ("2.4 GHz", "5 GHz"):
         keys = [k for k, band in bands.items() if band == name]
+        if not keys:
+            continue
         totals = [occupied[k][0] for k in keys if k in occupied]
         seconds = sum(occupied[k][1] for k in keys if k in occupied)
         typical = f"{median(totals):g}" if totals else "unavailable"
@@ -192,10 +199,17 @@ def ble_during_wifi(db, folder, installation, filters, receipt):
             f"{name} · {sum(totals):,} ads · {len(totals)}/{len(keys)} bins with readings"
             f" · {seconds}/{len(keys) * 10} seconds with readings · median {typical}"
         )
-    lines.append(
-        "Channel order, screen state and activity can"
-        " differ. This comparison cannot establish interference or count missed packets."
-    )
+    if single:
+        lines.append(
+            f"One band in {len(holds)} verified {'hold' if len(holds) == 1 else 'holds'} · "
+            "no cross-band comparison. These counts cannot establish interference, "
+            "missed packets or successful Wi-Fi recovery."
+        )
+    else:
+        lines.append(
+            "Channel order, screen state and activity can"
+            " differ. This comparison cannot establish interference or count missed packets."
+        )
     return lines
 
 

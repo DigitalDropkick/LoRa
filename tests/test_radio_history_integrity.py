@@ -1116,7 +1116,7 @@ def test_receiver_and_clock_terminal(history, monkeypatch, capsys):
         main()
 
 
-def simultaneous_timers(history, *, ble=None, high=None):
+def simultaneous_timers(history, *, ble=None, high=None, frequencies=(2412, 5180)):
     """Separate source sessions, one native capture with a quiet second channel."""
     import hashlib
 
@@ -1125,7 +1125,7 @@ def simultaneous_timers(history, *, ble=None, high=None):
     native = reader.folder / "native"
     native.mkdir()
     db.execute("CREATE TABLE native_file(installation,capture,name,digest,bytes)")
-    for mhz, offset in ((2412, 1), (5180, 40000)):
+    for mhz, offset in zip(frequencies, (1, 40000), strict=False):
         timer = dict(
             frequency_mhz=mhz,
             requested_seconds=30,
@@ -1168,6 +1168,37 @@ def simultaneous_timers(history, *, ble=None, high=None):
     insert(db, 11, "Receiver journal", receipt, event=NOW)
     db.commit()
     return dest
+
+
+@pytest.mark.parametrize(
+    "frequencies,band,total,hits,seconds,typical",
+    [
+        ((2412,), "2.4 GHz", 3, "1/2", "2/20", 3),
+        ((2412, 2437), "2.4 GHz", 5, "3/5", "4/50", 1),
+        ((5180, 5240), "5 GHz", 5, "3/5", "4/50", 1),
+    ],
+)
+def test_single_band_ble_summary_keeps_quiet_holds_and_scope(
+    history, monkeypatch, capsys, frequencies, band, total, hits, seconds, typical
+):
+    from meshdeck.pocket_history import main
+
+    _, reader = history
+    simultaneous_timers(history, frequencies=frequencies)
+    p = {"session": "run"}
+    lines = reader.explore(p)["ble_wifi_lines"]
+    assert len(lines) == 5
+    assert f"{band} · {total} ads · {hits} bins" in lines[3]
+    assert f"{seconds} seconds" in lines[3] and f"median {typical}" in lines[3]
+    assert f"One band in {len(frequencies)} verified" in lines[4]
+    assert "no cross-band comparison" in lines[4] and "Wi-Fi recovery" in lines[4]
+    assert reader.explore(dict(p, address="A"))["ble_wifi_lines"] == []
+    monkeypatch.setattr(
+        "sys.argv", ["pocket-history", "--folder", str(reader.folder), "--session", "run"]
+    )
+    main()
+    text = capsys.readouterr().out
+    assert all(line in text for line in lines)
 
 
 def test_ble_during_wifi_uses_full_measured_bins_and_never_fills_gaps(history, monkeypatch, capsys):
@@ -1236,6 +1267,7 @@ def test_exclude_interrupted_incomplete_or_unaccounted_listeners(history, change
         {"listening_ms": 29000},
         {"state": "cancelled"},
         {"started_ms": NOW - 1000},
+        {"requested_seconds": 5, "listening_ms": 5000},
     ],
 )
 def test_partial_channel_does_not_create_band_comparison(history, change):
