@@ -1,6 +1,8 @@
 """Read final recorder measurements without treating them as additional observations."""
 
 import json
+from itertools import pairwise
+from statistics import median
 
 from . import radio_id
 from .pocket_evidence import originals, stamp
@@ -16,7 +18,7 @@ COUNTS = (
     "rejected failed queue_peak commit_lag_count commit_lag_total_ms"
 ).split()
 TIMES = "last_callback_ms last_commit_ms committed_measurement_ms".split()
-TERMINAL = {"complete", "stopped", "interrupted", "partial", "failed", "cancelled"}
+TERMINAL = {"complete", "stopped", "interrupted", "partial", "failed", "cancelled", "insufficient"}
 LIMIT = 512
 
 
@@ -160,6 +162,7 @@ def summarize(raw, session, timestamp):
         duration > c["active_ms"]
         or (not c["omitted_intervals"] and duration != c["active_ms"])
         or c["inserted"] > c["accepted"]
+        or (c["state"] == "insufficient" and c["inserted"])
         or lag > c["inserted"]
         or c["filtered_callbacks"] > c["callbacks"]
         or type(peak) is not int
@@ -214,6 +217,56 @@ def summarize(raw, session, timestamp):
     )
 
 
+def _instrument(rows, source):
+    """Use only the selected recording's own diagnostic anchors, never adjacent sessions."""
+    samples = {}
+    for t, row in rows:
+        tick = row.get("elapsed_ms")
+        sources = row.get("sources")
+        if (
+            not natural(row.get("version"))
+            or row["version"] != 1
+            or not natural(t)
+            or not natural(row.get("at"))
+            or row["at"] != t
+            or not natural(tick)
+            or tick in samples
+            or row.get("anchor") != source
+            or not isinstance(sources, dict)
+            or not isinstance(sources.get(source), dict)
+        ):
+            return {"unverified": True}
+        samples[tick] = row
+    ordered = sorted(samples)
+    out = {"count": len(ordered)}
+    for field, low, high in (
+        ("battery_pct", 0, 100),
+        ("battery_deci_c", -500, 1000),
+        ("thermal_status", 0, 6),
+        ("reported_current_ua", -30_000_000, 30_000_000),
+    ):
+        values = [samples[t][field] for t in ordered if field in samples[t]]
+        if values and all(type(v) is int and low <= v <= high for v in values):
+            out[field] = {
+                "count": len(values),
+                "first": values[0],
+                "last": values[-1],
+                "high": max(values),
+                "median": median(values),
+            }
+    cpu = elapsed = 0
+    for a, b in pairwise(ordered):
+        step = samples[b].get("interval_ms")
+        busy = samples[b].get("app_cpu_ms")
+        if natural(step) and natural(busy) and step == b - a:
+            cpu += busy
+            elapsed += step
+    if elapsed:
+        out.update(app_cpu_one_core_pct=round(100 * cpu / elapsed, 2), covered_ms=elapsed)
+    out["longest_gap_ms"] = max((b - a for a, b in pairwise(ordered)), default=None)
+    return out
+
+
 def capture(db, installation, session, filters):
     """Scope summaries to a resolved private session. Never scale a receipt to a time window."""
     if not session or not installation:
@@ -230,11 +283,13 @@ def capture(db, installation, session, filters):
     if len(rows) > LIMIT:
         return {"status": "Too many receipts to verify a single final summary"}
     get = originals(db, private=True)
-    final = []
+    final, diagnostics = [], []
     for ident, t in rows:
         raw = get(ident, installation)
         if isinstance(raw, dict) and raw.get("state") == "capture_summary":
             final.append((ident, raw, t))
+        if isinstance(raw, dict) and raw.get("state") == "sweep_health":
+            diagnostics.append((t, raw))
     if not final:
         return {"status": "Final recorder timing unavailable · RF loss unknown"}
     if len(final) != 1:
@@ -252,7 +307,35 @@ def capture(db, installation, session, filters):
         "AND source=? AND category=?",
         (installation, session, source, SOURCES[source]),
     ).fetchone()
+    if diagnostics:
+        info["instrument"] = _instrument(diagnostics, source)
     return dict(info, id=ident, status="Whole survey · final receipt", retained=retained)
+
+
+def _instrument_lines(data):
+    if data.get("unverified"):
+        return ["Phone health unverified · check the original recording receipts"]
+    parts = [f"Phone health · {data['count']} readings"]
+    if data["longest_gap_ms"] is not None:
+        parts.append(f"largest internal gap {data['longest_gap_ms'] / 1000:.1f} s")
+    if t := data.get("battery_deci_c"):
+        parts.append(f"battery peak {t['high'] / 10:.1f} °C")
+    if b := data.get("battery_pct"):
+        parts.append(f"charge {b['first']}% → {b['last']}%")
+    if h := data.get("thermal_status"):
+        parts.append(f"peak Android thermal status {h['high']}")
+    lines = [" · ".join(parts)]
+    if "app_cpu_one_core_pct" in data:
+        lines.append(
+            f"Pocket CPU · {data['app_cpu_one_core_pct']:.1f}% of one core"
+            f" over {data['covered_ms'] / 1000:.1f} s of matched intervals"
+        )
+    if v := data.get("reported_current_ua"):
+        lines.append(
+            f"Android net battery reading · median {v['median']:g} µA · n={v['count']}"
+            " · sensor calibration unverified"
+        )
+    return lines
 
 
 def coverage_lines(info):
@@ -303,6 +386,10 @@ def coverage_lines(info):
         lines.append(f"{c['omitted_intervals']} earlier intervals outside receipt detail")
     if c["retained"] != c["inserted"]:
         lines.append("Counts differ · check interruption, partial history or sync progress")
+    if c["state"] == "insufficient" or not c["inserted"]:
+        lines.append("No fresh commits · cached entries cannot establish receiver coverage")
+    if "instrument" in c:
+        lines.extend(_instrument_lines(c["instrument"]))
     return lines
 
 

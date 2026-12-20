@@ -14,6 +14,18 @@ The path comparison follows radio measurement time within one installation, surv
 
 ## Receiver coverage and clocks
 
+Open the whole Pocket recording to see **Phone health** in Explore or the
+terminal. Pocket RC4.41 records one operating sample about every 30 seconds
+against one active listener, usually BLE. The summary belongs to that
+recording only. Time, site or address filters hide it. Older recordings can
+have no samples. Large gaps limit what a peak temperature or CPU figure can
+establish. CPU usage describes the Pocket process over matched elapsed
+intervals. The battery reading comes from Android and can depend on device
+calibration. These diagnostic receipts never increase radio observation counts.
+
+A valid final receipt can report insufficient measurements. Check the listener
+interval and cache counts before interpreting an empty measurement window.
+
 Saved surveys now show whether the receiver survey requested GPS and how many
 handset fixes have reached history. Opening one complete survey in Explore or
 the terminal adds elapsed time and the first and last measurement offsets.

@@ -574,6 +574,85 @@ def recorder_report():
     }
 
 
+def operating_sample(tick):
+    return {
+        "class": "receipt",
+        "state": "sweep_health",
+        "version": 1,
+        "at": NOW - 60_000 + tick,
+        "elapsed_ms": tick,
+        "anchor": BLE,
+        "sources": {BLE: {"detail": "unlisted-health-field"}},
+        "battery_deci_c": 371,
+        "battery_pct": 59,
+        "thermal_status": 0,
+        "reported_current_ua": -31200,
+        "app_cpu_ms": 3000,
+        "interval_ms": 30_000,
+    }
+
+
+def test_phone_cost_is_scoped_and_shared_by_reader_and_terminal(history, monkeypatch, capsys):
+    import sys
+
+    from meshdeck.pocket_history import main
+
+    db, reader = history
+    insert(db, 1, BLE, {"class": "advertisement", "addr": "A"}, event=NOW - 300)
+    for i, tick in enumerate((40_000, 10_000), 2):
+        row = operating_sample(tick)
+        insert(db, i, "Receiver journal", row, event=row["at"])
+    insert(db, 4, "Receiver journal", recorder_report(), event=NOW)
+    insert(db, 5, "Receiver journal", operating_sample(10_000), session="other", event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run", "source": BLE})
+    cost = result["capture"]["instrument"]
+    assert cost["count"] == 2 and cost["app_cpu_one_core_pct"] == 10
+    assert "unlisted-health-field" not in str(cost)
+    assert result["capture"]["retained"] == 1
+    assert "instrument" not in reader.explore({"session": "run", "address": "A"})["capture"]
+    lines = result["coverage_lines"]
+    assert "battery peak 37.1 °C" in str(lines) and "10.0% of one core" in str(lines)
+    cmd = ["pocket-history", "--folder", str(reader.folder), "--source", BLE, "--session", "run"]
+    monkeypatch.setattr(sys, "argv", cmd)
+    main()
+    terminal = capsys.readouterr().out
+    assert all(line in terminal for line in lines)
+
+
+@pytest.mark.parametrize("edits", [{"anchor": "another"}, {"version": True}, {"at": -1}])
+def test_invalid_diagnostic_preserves_listener_receipt(history, edits):
+    db, reader = history
+    row = operating_sample(10000)
+    insert(db, 1, "Receiver journal", row | edits, event=row["at"])
+    insert(db, 2, "Receiver journal", recorder_report(), event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run"})
+    assert result["capture"]["instrument"] == {"unverified": True}
+    assert result["capture"]["callbacks"] == 4
+
+
+def test_cache_only_terminal_preserves_the_listener_evidence(history):
+    db, reader = history
+    raw = recorder_report()
+    raw["capture"].update(
+        source="Android Wi-Fi",
+        state="insufficient",
+        accepted=0,
+        inserted=0,
+        cached=2,
+        filtered_callbacks=0,
+        commit_lag_count=0,
+        commit_lag_total_ms=0,
+        max_commit_lag_ms=-1,
+    )
+    insert(db, 1, "Receiver journal", raw, event=NOW)
+    db.commit()
+    result = reader.explore({"session": "run"})
+    assert result["capture"]["state"] == "insufficient"
+    assert "No fresh commits" in str(result["coverage_lines"])
+
+
 def test_whole_receipt_is_scoped_separately_from_observations(history):
     db, reader = history
     for i in range(1, 3):
