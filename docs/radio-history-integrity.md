@@ -119,3 +119,16 @@ The file view can also show captures with no linked rows at all. Captures withou
 timing receipts retain unknown listening time. A cancelled report stays cancelled
 even if its elapsed time exceeds the request. No sidecar adds a beacon, advances a
 phone cursor, identifies a client or assigns a site.
+
+## BLE delivery counts
+
+Two Android scan registrations can report the same reception with different
+measurement ticks. A closed version 1 capture with `ble_overlap_version` 1
+separately counts exact repeats and probable overlaps. The latter must have
+opposite registrations, matching complete data, address and receiver metadata,
+at most 5 ms measurement skew and at most 250 ms callback separation. Pocket
+pairs a delivery at most once. This is a bounded estimate. It cannot prove the
+number of distinct over-air transmissions. The terminal and web report reject
+inconsistent counters. Both preserve historical rows and warn on older mixed
+delivery receipts without overlap accounting. Older sessions without a receipt
+have unknown registration coverage. Use the retained count for sample support.

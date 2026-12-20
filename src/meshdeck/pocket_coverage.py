@@ -77,6 +77,23 @@ def summarize(raw, session, timestamp):
                 if not natural(c[key]):
                     raise ValueError("Invalid BLE request counters")
                 requests[key] = c[key]
+        if c.get("ble_overlap_version") == 1:
+            overlaps = c.get("ble_overlap_callbacks")
+            skew = c.get("ble_overlap_max_skew_ns")
+            filtered = c["filtered_callbacks"]
+            if (
+                type(c["ble_overlap_version"]) is not int
+                or not natural(overlaps)
+                or overlaps > min(filtered, c["callbacks"] - filtered)
+                or not natural(skew)
+                or skew > 5_000_000
+                or bool(overlaps) != bool(skew)
+                or overlaps + c["accepted"] + c["duplicates"] + c["rejected"] > c["callbacks"]
+            ):
+                raise ValueError("Invalid BLE overlap counters")
+            requests.update(
+                ble_overlap_version=1, ble_overlap_callbacks=overlaps, ble_overlap_max_skew_ns=skew
+            )
         if "interval_modes" in c:
             modes = c["interval_modes"]
             if (
@@ -158,6 +175,17 @@ def coverage_lines(info):
         f"{c['duplicates']} repeats · {c['rejected']} excluded · {c['failed']} failed writes"
         + f" · peak queue {c['queue_peak']} batches · RF loss unknown"
     )
+    if c["source"] == "Bluetooth LE":
+        subset = c["filtered_callbacks"]
+        if "ble_overlap_callbacks" in c:
+            lines.append(
+                f"BLE callbacks · {c['callbacks'] - subset} unfiltered · {subset} filtered · "
+                f"{c['ble_overlap_callbacks']} probable overlaps counted once"
+            )
+        elif 0 < subset < c["callbacks"]:
+            lines.append(
+                "Both BLE scans delivered. Saved row counts may include overlapping callbacks."
+            )
     if "ble_balanced_requests" in c and "ble_low_power_requests" in c:
         lines.append(
             f"BLE starts requested · {c['ble_balanced_requests']} balanced · "

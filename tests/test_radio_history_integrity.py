@@ -819,3 +819,51 @@ def test_session_scope_uses_entire_installation_before_filtered_counts(history):
     assert not collision["broadcast_counts"] and not collision["capture"]
     assert reader.explore(dict(small, installation="phone")) == whole
     assert reader.explore(dict(small, installation="other"))["total"] == 0
+
+
+def test_mirrored_ble_callbacks_do_not_relabel_legacy_rows(history):
+    db, reader = history
+    prior = recorder_report()
+    insert(db, 1, "Receiver journal", prior, event=NOW)
+    db.commit()
+    old = reader.explore({"session": "run"})
+    assert "may include overlapping" in str(old["coverage_lines"])
+    assert "ble_overlap_callbacks" not in old["capture"]
+    fresh = recorder_report()
+    fresh["receipt_id"] = "capture_summary-other"
+    fresh["capture"].update(
+        session="other",
+        ble_overlap_version=1,
+        ble_overlap_callbacks=2,
+        ble_overlap_max_skew_ns=350000,
+        duplicates=0,
+    )
+    insert(db, 2, "Receiver journal", fresh, session="other", event=NOW)
+    db.commit()
+    current = reader.explore({"session": "other"})
+    assert current["capture"]["ble_overlap_callbacks"] == 2
+    assert "2 probable overlaps counted once" in str(current["coverage_lines"])
+    assert reader.explore({"session": "run"}) == old
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ble_overlap_max_skew_ns": 5000001},
+        {"ble_overlap_callbacks": 3},
+        {"ble_overlap_version": True},
+        {"ble_overlap_callbacks": 0},
+        {"ble_overlap_max_skew_ns": False},
+        {"duplicates": 1},
+    ],
+)
+def test_reject_impossible_overlap_receipts(history, change):
+    db, reader = history
+    entry = recorder_report()
+    entry["capture"].update(
+        ble_overlap_version=1, ble_overlap_callbacks=2, ble_overlap_max_skew_ns=230000, duplicates=0
+    )
+    entry["capture"].update(change)
+    insert(db, 1, "Receiver journal", entry, event=NOW)
+    db.commit()
+    assert "Unverified" in reader.explore({"session": "run"})["capture"]["status"]
