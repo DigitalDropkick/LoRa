@@ -111,3 +111,7 @@ the overlay and returns to the previous view. A private link ending in
   day. Receiver time determines the day for a packet. Fix time determines the day for
   a GPS sample. Truncated results and unavailable packet details are flagged. MQTT,
   historical packets and normalized mirrors add no markers.
+
+### Delivery within a survey
+
+**Explore → Whole survey** shows four chronological portions of one verified BLE or Android Wi-Fi listener interval lasting at least four minutes. Each portion reports fresh readings, seconds containing a measurement, and the longest gap including its edges. Cache rows are excluded. A missing comparison can indicate limited history, a filter, multiple listener intervals or unreliable timing. A decline cannot establish a cause. Check fixed references, charging and operating receipts. The same measurement rule is shared with the private Pocket Sweep audit.

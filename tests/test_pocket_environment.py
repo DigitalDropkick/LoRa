@@ -183,3 +183,47 @@ def test_fresh_receiver_time_is_separate_from_journal_and_sync(tmp_path):
     result = PocketHistory(tmp_path).options()
     assert result["latest_measurements"] == {"USB receiving radio": 21, "Bluetooth LE": 33}
     assert result["refresh"][0]["last_success"] == 2000
+
+
+def test_whole_survey_delivery_excludes_cached_and_clipped_rows(monkeypatch):
+    from meshdeck import pocket_coverage as pc
+
+    db = sqlite3.connect(":memory:")
+    db.executescript(
+        """CREATE TABLE reading(id,installation,session,source,category,journal);
+        INSERT INTO reading VALUES
+        (1,'phone','scan','Receiver journal','receipt',241000),
+        (2,'phone','scan','Android Wi-Fi','platform_update',1000),
+        (3,'phone','scan','Android Wi-Fi','platform_cache',61000),
+        (4,'phone','scan','Android Wi-Fi','platform_update',121000),
+        (5,'phone','scan','Android Wi-Fi','platform_update',181000),
+        (6,'second','scan','Android Wi-Fi','platform_update',61000);"""
+    )
+    capture = dict.fromkeys(pc.COUNTS + pc.TIMES, 0)
+    capture.update(
+        source="Android Wi-Fi",
+        session="scan",
+        version=1,
+        state="complete",
+        listener_registered=False,
+        interrupted=False,
+        inserted=3,
+        callbacks=4,
+        accepted=3,
+        cached=1,
+        active_ms=240000,
+        intervals=[[1000, 241000, 240000]],
+        max_commit_lag_ms=-1,
+    )
+    raw = dict(
+        at=241000, state="capture_summary", receipt_id="capture_summary-scan", capture=capture
+    )
+    monkeypatch.setattr(pc, "originals", lambda *a, **k: lambda *args: raw)
+    view = pc.capture(db, "phone", "scan", {})
+    assert [x["fresh"] for x in view["delivery_quarters"]] == [1, 0, 1, 1]
+    assert "1 / 0 / 1 / 1" in " ".join(pc.coverage_lines(view))
+    assert "delivery_quarters" not in pc.capture(db, "phone", "scan", {"start": 1})
+    assert "delivery_quarters" not in pc.capture(db, "phone", "scan", {"category": "receipt"})
+    db.execute("DELETE FROM reading WHERE id=4")
+    assert "delivery_quarters" not in pc.capture(db, "phone", "scan", {})
+    db.close()

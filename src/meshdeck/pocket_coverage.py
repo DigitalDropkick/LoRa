@@ -5,6 +5,7 @@ from itertools import pairwise
 from statistics import median
 
 from . import radio_id
+from .delivery_windows import delivery_quarters
 from .pocket_environment import receiver_context
 from .pocket_evidence import originals, stamp
 from .pocket_interpretation import attach
@@ -324,6 +325,18 @@ def capture(db, installation, session, filters):
         "AND source=? AND category=?",
         (installation, session, source, SOURCES[source]),
     ).fetchone()
+    def measurements():
+        for (t,) in db.execute(
+            "SELECT journal FROM reading WHERE installation=? AND session=? AND source=? "
+            "AND category=? ORDER BY journal",
+            (installation, session, source, SOURCES[source]),
+        ):
+            yield t
+
+    if not info["failed"] and not filters.get("category"):
+        windows = delivery_quarters(info, retained, measurements())
+        if windows:
+            info["delivery_quarters"] = windows
     if diagnostics:
         info["instrument"] = _instrument(diagnostics, source)
     return dict(info, id=ident, status="Whole survey · final receipt", retained=retained)
@@ -421,6 +434,19 @@ def coverage_lines(info):
         lines.append(
             f"BLE starts requested · {c['ble_balanced_requests']} balanced · "
             f"{c['ble_low_power_requests']} low power · Android controls delivery"
+        )
+    if quarters := c.get("delivery_quarters"):
+        minutes = sum(q["duration_ms"] for q in quarters) / 240000
+        lines.append(
+            f"Listener quarters · {minutes:.1f} min each, earliest first · fresh readings "
+            + " / ".join(str(q["fresh"]) for q in quarters)
+        )
+        occupied = " / ".join(str(q["occupied_seconds"]) for q in quarters)
+        gaps = " / ".join(f"{q['largest_gap_ms'] / 1000:.1f}" for q in quarters)
+        lines.append(
+            f"Seconds with readings · {occupied} · longest gaps (s) · {gaps}. "
+            "Includes each window’s edges. A drop alone cannot distinguish reception "
+            "changes from fewer broadcasts."
         )
     if c.get("ble_scan_gaps"):
         lines.append(f"Known BLE scan gaps · {c['ble_scan_gaps']} · coverage incomplete")
