@@ -526,33 +526,6 @@ class RadioDaemon:
             tr_str = transport(event)
             h_start = rf["hop_start"]
             h_limit = rf["hop_limit"]
-            hops = rf["hops_traversed"]
-
-            if rf["mqtt_assisted"]:
-                arr_str = "MQTT only, not heard over radio"
-            elif rf["direct_rf"]:
-                arr_str = "RF direct"
-            elif rf["relayed_rf"]:
-                via_str = ""
-                if relay_res.get("status") == "resolved" and relay_res.get("node"):
-                    r_id = relay_res["node"]
-                    r_name = (
-                        (nodes.get(r_id) or {}).get("short_name")
-                        or (nodes.get(r_id) or {}).get("name")
-                        or r_id
-                    )
-                    via_str = f" (via {r_name})"
-                arr_str = f"RF, {hops} hop{'s' if hops != 1 else ''}{via_str}"
-            else:
-                arr_str = "hops unknown"
-
-            sig_parts = [arr_str]
-            if not rf["mqtt_assisted"]:
-                if finite(snr):
-                    sig_parts.append(f"SNR {snr:+.1f}dB")
-                if finite(rssi):
-                    sig_parts.append(f"RSSI {int(rssi)}dBm")
-
             dist_str = "GPS pending"
             base_coords = _extract_lat_lon(base_node.get("position"))
             sender_pos = (
@@ -619,12 +592,12 @@ class RadioDaemon:
                 return
 
             now_str = datetime.datetime.fromtimestamp(now).strftime("%H:%M:%S")
-            raw_lower = text.lower()
-            sender_name = sender_node.get("name") or sender
-            if raw_lower.startswith("ping"):
-                pong_text = f"PONG! {dist_str} | {' · '.join(sig_parts)} | {now_str}"
-            else:
-                pong_text = f"Copy {sender_name}! {dist_str} | {' · '.join(sig_parts)} | {now_str}"
+            from meshdeck.signal_report import signal_report
+
+            signal = signal_report(self.store, getattr(self, "fleet", None), scope, event)
+            name = (sender_node.get("name") or sender).encode()[:32].decode(errors="ignore")
+            prefix = "PONG!" if text.lower().startswith("ping") else f"Copy {name}!"
+            pong_text = f"{prefix} {dist_str} | {signal} | {now_str}"
 
             # Enforce < 200 UTF-8 bytes
             encoded = pong_text.encode("utf-8")

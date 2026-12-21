@@ -2,6 +2,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from meshdeck.daemon import RadioDaemon
 from meshdeck.diagnostics import safe_event
 from meshdeck.links import (
@@ -14,6 +16,7 @@ from meshdeck.links import (
     resolve_relay,
 )
 from meshdeck.radio import packet_event
+from meshdeck.signal_report import signal_report
 from meshdeck.storage import Store
 
 SCOPE = "radio:!00000001"
@@ -195,6 +198,108 @@ def test_responder_no_false_success_or_reply_to_another_station(tmp_path):
     assert daemon.session.call.call_count == 1
     assert store.tester_reports(SCOPE)[0]["outcome"] == "submission unconfirmed"
     assert not traces
+    store.close()
+
+
+def paired_check(target=LOCAL):
+    event = dict(
+        kind="message",
+        sender=REMOTE,
+        direction="in",
+        target=target,
+        channel=0,
+        packet_id=27,
+        transport="TRANSPORT_LORA",
+        observed_at=1200.0,
+        text="radio check",
+        hop_start=4,
+        hop_limit=2,
+        snr=7.0,
+        rssi=-43,
+        relay_node=48,
+        event_id="main",
+    )
+    solar = dict(
+        event,
+        kind="packet",
+        event_id="secondary",
+        observed_at=1197.0,
+        snr=-10.75,
+        rssi=-108,
+        hop_limit=3,
+        relay_node=38,
+    )
+    fleet = SimpleNamespace(ids={"rook": LOCAL, "solar": RELAY}, state="connected")
+    return event, solar, fleet
+
+
+@pytest.mark.parametrize("target", [LOCAL, "^all"])
+def test_check_uses_earlier_solar_leg_and_keeps_primary_history(tmp_path, target):
+    daemon, store, sent, traces = make_daemon(tmp_path)
+    event, solar, daemon.fleet = paired_check(target)
+    store.record("radio:" + RELAY, solar)
+    daemon._handle_ping(event)
+    assert len(sent) == 1 and len(traces) == 1
+    msg = sent[0]
+    assert msg["to"] == (REMOTE if target == LOCAL else "^all")
+    assert msg["reply_id"] == 27 and msg["channel"] == 0
+    assert "Solar last hop (1 hop)" in msg["text"] and "Rook 2 hops" in msg["text"]
+    assert "SNR -10.75dB" in msg["text"] and "RSSI -108dBm" in msg["text"]
+    assert "via" not in msg["text"] and "-43dBm" not in msg["text"]
+    assert len(msg["text"].encode()) < 200
+    (report,) = store.tester_reports(SCOPE)
+    assert (report["snr"], report["rssi"]) == (7.0, -43)
+    assert len(store.tester_reports("radio:" + RELAY)) == 0
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"observed_at": 1189},
+        {"observed_at": 1200.1},
+        {"packet_id": 28},
+        {"sender": RELAY},
+        {"target": "^all"},
+        {"channel": 1},
+        {"hop_start": 5},
+        {"hop_limit": 2},
+        {"hop_limit": 1},
+        {"hop_limit": None},
+        {"via_mqtt": True},
+        {"transport": "TRANSPORT_MQTT"},
+        {"simulated": True},
+        {"transport": None},
+        {"snr": None, "rssi": None},
+        {"direction": "out"},
+        {"kind": "telemetry"},
+    ],
+)
+def test_unmatched_or_downstream_solar_never_replaces_local(tmp_path, change):
+    event, solar, fleet = paired_check()
+    store = Store(tmp_path)
+    store.record("radio:" + RELAY, dict(solar, **change))
+    result = signal_report(store, fleet, SCOPE, event)
+    assert "Rook last hop" in result and "RSSI -43dBm" in result and "Solar unavailable" in result
+    assert "via" not in result and "-108" not in result
+    store.close()
+
+
+def test_same_byte_is_not_a_receiver_and_ambiguous_levels_never_mix(tmp_path):
+    event, solar, fleet = paired_check()
+    store = Store(tmp_path)
+    store.record("radio:" + RELAY_COLLIDE, solar)
+    assert "Solar unavailable" in signal_report(store, fleet, SCOPE, event)
+    store.record("radio:" + RELAY, dict(solar, hop_limit=4, snr=None))
+    result = signal_report(store, fleet, SCOPE, event)
+    assert "Solar RF direct" in result and "RSSI -108dBm" in result and "SNR" not in result
+    assert "Rook RF direct" in signal_report(store, fleet, SCOPE, dict(event, hop_limit=4))
+    assert "RSSI" not in signal_report(store, fleet, SCOPE, dict(event, via_mqtt=True))
+    fleet.state = "unavailable"
+    assert "Solar unavailable" in signal_report(store, fleet, SCOPE, event)
+    fleet.state = "connected"
+    store.record("radio:" + RELAY, dict(solar, event_id="conflicting"))
+    assert "Solar unavailable" in signal_report(store, fleet, SCOPE, event)
     store.close()
 
 

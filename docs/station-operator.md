@@ -14,6 +14,17 @@ A settings write uses an explicit field allowlist, type and range checks, then t
 
 Solar operation requires separate PKI authority. It pins both public key fingerprints, verifies node and request IDs, authenticated direct responses, LoRa transport and timestamp freshness. It reads only the LoRa section. A write requires a fresh administrative session and changes just the hop limit of the returned section. A routing ACK alone cannot establish the result. The helper checks a fresh pinned read. The transport uses a three-hop limit for these operator requests, independent of either configured default. If the USB radio clock is stale, compare against a synchronized host. The station owner can explicitly submit a local-only clock repair via the private daemon operation `sync_local_clock` with boolean `confirm`. Validate a subsequent RX timestamp. Do not bypass freshness tests or alter stored observations.
 
+## Radio-check measurements
+
+For incoming radio checks, the responder uses the local receiver on direct arrivals.
+On a relayed check it can use a connected Solar observer's copy from the preceding
+ten seconds on the station clock. It requires a unique matching sender and packet ID,
+the same destination, channel and starting hop budget, LoRa reception and fewer
+consumed hops. A relay byte alone cannot identify a radio. Solar's own last hop may
+itself be relayed. Encrypted direct messages may yield no secondary observation.
+In that case the reply labels the local hop and the missing Solar reading. No query
+goes out over the air, and the original tester record keeps the primary measurements.
+
 ## Build and release
 
 Only pure Python application modules in `src/meshdeck/*.py` are switched. Credentials, environment, host launcher, libraries, operator service, station policy, agent worker and data are separate. Changes to these components require owner maintenance. Review any RF-originated edits before running tools or tests. Do not test a candidate against live USB.
