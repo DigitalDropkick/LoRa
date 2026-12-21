@@ -3,6 +3,8 @@
 import json
 import re
 
+from .pocket_ap import POLICY, PRODUCT, explain
+
 LOAD = "bss-load/1"
 RANGES = {"stations": 65535, "utilization_255": 255, "admission_32us_per_s": 31250}
 
@@ -41,7 +43,15 @@ def describe(value):
     )
 
 
-def verified(db, row, raw):
+def verified(db, row, raw, revision=LOAD):
+    name = {LOAD: "load", PRODUCT: "wps_type", POLICY: "association_policy"}[revision]
+    conflict = {
+        name: (
+            {"state": "ambiguous", "version": LOAD}
+            if revision == LOAD
+            else {"state": "conflict", "revision": revision}
+        )
+    }
     if not available(db, "environment_fact") or not available(db, "environment_file"):
         return None
     result = None
@@ -50,11 +60,11 @@ def verified(db, row, raw):
             "SELECT f.artifact,f.body FROM environment_fact f JOIN reading r ON "
             "r.id=f.ident AND r.signature=f.signature WHERE f.ident=? AND f.revision=? "
             "ORDER BY f.artifact LIMIT 17",
-            (row["id"], LOAD),
+            (row["id"], revision),
         )
     ):
         if idx >= 16:
-            return {"load": {"state": "ambiguous", "version": LOAD}}
+            return conflict
         evidence = json.loads(item["body"])
         offset = evidence.get("offset")
         mhz = evidence.get("frequency_mhz")
@@ -75,12 +85,12 @@ def verified(db, row, raw):
             or raw.get("session") != row["session"]
             or raw.get("raw_ref") != f"{raw.get('survey')}/{mhz}.beacons.pcap@{offset}"
         ):
-            return {"load": {"state": "ambiguous", "version": LOAD}}
+            return conflict
         if result and any(
             result.get(k) != evidence.get(k)
-            for k in ("pcap_sha256", "offset", "load", "neighbor_report")
+            for k in ("pcap_sha256", "offset", name, "neighbor_report")
         ):
-            return {"load": {"state": "ambiguous", "version": LOAD}}
+            return conflict
         result = evidence
     return result
 
@@ -125,7 +135,21 @@ def environment(db, row):
             lines.append(f"{n} advertised 6 GHz neighbor references. Direct reception unknown.")
     prefix = "Android cache · " if row["category"] == "platform_cache" else ""
     lines.insert(0, prefix + describe(load))
-    return {"load": load, "lines": lines}
+    product_info, admission, details = explain(
+        field,
+        raw,
+        verified(db, row, raw, PRODUCT) if native else None,
+        verified(db, row, raw, POLICY) if native else None,
+        native,
+    )
+    if load["state"] == "reported":
+        lines.insert(
+            1,
+            "The count belongs to this BSSID. Channel use includes other transmitters. "
+            "Traffic volume and client names are unknown.",
+        )
+    lines[1:1] = details
+    return {"load": load, "product": product_info, "association_policy": admission, "lines": lines}
 
 
 def receiver_context(samples):

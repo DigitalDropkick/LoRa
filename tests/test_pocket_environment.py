@@ -227,3 +227,48 @@ def test_whole_survey_delivery_excludes_cached_and_clipped_rows(monkeypatch):
     db.execute("DELETE FROM reading WHERE id=4")
     assert "delivery_quarters" not in pc.capture(db, "phone", "scan", {})
     db.close()
+
+
+def test_original_claim_limited_to_what_advertiser_reported():
+    from meshdeck.pocket_ap import POLICY, PRODUCT, policy, product
+
+    wps = {
+        "state": "reported",
+        "category": 4,
+        "subtype": 3,
+        "label": "Web camera",
+        "revision": PRODUCT,
+    }
+    ad = {"information_elements_complete": True, "wps_type": wps}
+    assert product(ad, None)["label"] == "Web camera"
+    assert "ownership" not in product(ad, None)
+    assert product(dict(ad, information_elements_complete=False), None)["state"] == "incomplete"
+    assert (
+        product(dict(ad, wps_product={"device_type": "Printer (3/5)"}), None)["state"] == "conflict"
+    )
+    assert product(dict(ad, wps_type=dict(wps, category=True)), None)["state"] == "malformed"
+    assert product(dict(ad, wps_type=dict(wps, label="Video camera")), None)["state"] == "malformed"
+    assert product({"manufacturer": "Fixture"}, None)["state"] == "missing"
+    assert (
+        product(
+            {
+                "information_elements_complete": True,
+                "wps_product": {"device_type": "Printer (3/5)"},
+            },
+            None,
+        )["label"]
+        == "All-in-one printer"
+    )
+    assert "unknown" in policy({}, None)[1]
+    assert (
+        "station limit"
+        in policy(
+            {"association_policy": {"state": "disallowed", "revision": POLICY, "reason": 2}}, None
+        )[1]
+    )
+    assert (
+        "unknown"
+        in policy(
+            {"association_policy": {"state": "disallowed", "revision": POLICY, "reason": 7}}, None
+        )[1]
+    )
