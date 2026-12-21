@@ -97,6 +97,9 @@ async def test_shell_refresh_waits_for_busy_operation_then_resumes(tmp_path):
         assert not app.shell_state
         app.busy = False
         app.poll_events()
+        # A second poll before the worker starts must not enqueue a duplicate.
+        assert not app.shell_refresh_pending
+        app.poll_events()
         await ready(lambda: app.shell_state.get("sandbox_ok"))
         assert app.session.calls == [("shell_status", {})]
         assert not app.shell_refresh_pending

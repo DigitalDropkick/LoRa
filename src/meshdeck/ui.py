@@ -1541,6 +1541,8 @@ class MeshDeckApp(App):
                 self.view("#connection-bar").remove_class("collapsed")
             self.status("Disconnected · Use Connect to reopen the radio.")
         if self.shell_refresh_pending and not self.busy and not self.shell_refreshing:
+            # Claim the deferred refresh before scheduling the asynchronous worker.
+            self.shell_refresh_pending = False
             self.refresh_shell_status()
 
     @on(Select.Changed, "#conversation")
