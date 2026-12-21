@@ -54,3 +54,48 @@ Linux BLE requires BlueZ and permission for the service account to use the syste
 The observer disables its MQTT proxy and accepts only snapshot and traceroute operations. It retains reception metadata without adding a second text history. The two sweeps serialize submissions and share a 60 second minimum interval. Existing channel holds, 250-target caps and recovery pauses apply. A disconnected Solar job requires explicit resume after reconnection. Selecting both permits partial success. Read each result.
 
 Validate each origin with a fresh passive event, an explicit preview and a separately approved small RF test. Compare the job request identifiers and directions against the same station's history. Revert by removing only the new configuration table, restoring the prior helper and instructions and selecting the previous approved daemon release. Keep the shared history database.
+
+## Solar BLE watcher
+
+The optional per-user timer monitors the existing paired Solar observer on
+BlueZ hci0. It requires the station Python environment, managed meshdeck.service,
+the existing mesh-ops gateway, a pinned BLE target whose address suffix matches
+the Solar ID, and the normal one-minute local device telemetry. Run as the
+station owner with a persistent user manager. From the repository root:
+
+```sh
+install -d -m 700 ~/.local/opt/meshdeck-solar-watch ~/.config/systemd/user
+install -m 600 src/meshdeck/solar_watch.py ~/.local/opt/meshdeck-solar-watch/
+install -m 600 systemd/meshdeck-solar-watch.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now meshdeck-solar-watch.timer
+systemctl --user list-timers meshdeck-solar-watch.timer
+cat ~/.local/state/meshdeck-solar-watch/status.json
+journalctl --user -u meshdeck-solar-watch.service -n 15
+```
+
+Every minute it checks the paired connection and the latest local Solar uptime
+sample saved by Solar's own receiver. Neither a heartbeat nor reception through
+another node resets the stall timer. A disconnected link or a five-minute gap
+must persist across two checks. A connected but frozen observer is released
+through BlueZ for Fleet to reopen with identity verification. An already
+disconnected observer gets the same four-minute recovery window without a
+disconnect. If still unhealthy, the watcher requests the existing guarded
+collector restart, briefly interrupting both receivers. The gateway takes and
+checks a SQLite backup before restarting. After another grace period a
+remaining connection can be released once more. Attempts are recorded before
+execution. A failed command consumes an attempt. The watcher allows one shared
+restart per incident and at most one per six hours.
+
+The watcher honors the Solar maintenance lock, skips a stopped or starting
+collector, and defers recovery on active sweeps, pending sends, diagnostic
+deadlines or a Desktop lease. It never pairs, resets radios or transmits.
+A missing device, failed check or exhausted recovery needs operator inspection.
+Review the journal and the status timestamp together. The timer keeps polling.
+A fresh local sample on a connected link clears the incident automatically.
+
+Pause for manual work with `systemctl --user stop meshdeck-solar-watch.timer`
+and wait for any running check to finish. Resume with
+`systemctl --user start meshdeck-solar-watch.timer`. For rollback use
+`systemctl --user disable --now meshdeck-solar-watch.timer`. No collector or
+web restart is needed to disable the watcher.

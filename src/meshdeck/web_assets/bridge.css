@@ -1,0 +1,22 @@
+#bridge{position:absolute;z-index:740;left:10px;top:64px;width:min(340px,calc(100% - 20px));max-height:calc(100% - 94px);overflow:auto;background:#0d1824f7;border:1px solid #355363;box-shadow:0 10px 32px #0008;border-radius:15px;padding:12px;font-size:14px}
+#bridge header,.bridge-actions{display:flex;align-items:center;gap:6px}
+#bridge header strong{margin-right:auto;color:var(--cyan)}
+#bridge button{min-height:36px;padding:6px 9px;font-size:13px}
+#bridge-form,#bridge-body,#bridge-result{display:grid;gap:10px;min-width:0}
+#bridge-body{margin-top:12px}
+#bridge label{display:grid;gap:4px;font-size:12px;color:#c6d9e8;min-width:0}
+#bridge input,#bridge select{width:100%;min-width:0;font-size:16px}
+#bridge small{color:#aac1d2;line-height:1.45}
+#bridge.folded #bridge-body{display:none}
+.bridge-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#bridge-result button{text-align:left;border-left:3px solid var(--cyan);white-space:normal;line-height:1.5}
+#bridge-result button.warn{border-color:#ffbd65}
+#bridge-result button:hover{background:#254352}
+#bridge-result{overflow-wrap:anywhere}
+#bridge-form[aria-busy=true]{opacity:.7}
+.bridge-pin{background:#ffd176;color:#0b1524;border:2px solid #192532;border-radius:50%;font:bold 14px/24px system-ui;text-align:center;box-shadow:0 1px 8px #0009}
+.bridge-picking #map{cursor:crosshair}
+#bridge [hidden]{display:none}
+#bridge-form{grid-template-columns:minmax(0,1fr)}
+.map-float-tr:has(#map-layers-panel:not(.hidden)){z-index:755}
+#map-layers-panel{max-height:min(62dvh,490px)}

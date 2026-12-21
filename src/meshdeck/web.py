@@ -8,7 +8,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import BoundedSemaphore
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -269,6 +269,8 @@ def create_app(
     @app.get("/assets/{name}")
     def asset(
         name: Literal[
+            "bridge.js",
+            "bridge.css",
             "app.js",
             "controls.js",
             "station.js",
@@ -476,6 +478,25 @@ def create_app(
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/bridge")
+    def bridge(
+        mode: Literal["route", "sites", "compass"],
+        origin: str = Query(..., pattern=r"^![0-9a-f]{8}$"),
+        point: Annotated[list[str] | None, Query(max_length=10)] = None,
+        start_height: float = Query(2, ge=0.1, le=100),
+        mast: float = Query(10, ge=0.1, le=100),
+        end_height: float = Query(2, ge=0.1, le=100),
+        limit: float = Query(10, ge=1, le=20),
+    ):
+        from meshdeck.bridge import plan
+
+        try:
+            return terrain_report(
+                plan, data, mode, origin, point or [], start_height, mast, end_height, limit
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/site")
     def site(

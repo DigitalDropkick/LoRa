@@ -131,3 +131,49 @@ older versions ignore them. Do not restore an old database over newer records.
 Restore source/service configuration from the private deployment backup only
 when required; never print or publish its private contents. The terminal/daemon
 must remain functional independently of the optional web service.
+
+## Relay planner
+
+In **Map → Tools → Plan a bridge · Compare sites**, enable precise locations on a
+private screen. Select the starting radio and verify its pin. Enter antenna
+heights above ground in meters and a maximum single-hop distance in kilometers.
+
+* **Bridge to a destination** uses one map tap. Numbered dots mark proposed
+  relays, A is the origin and B is the endpoint. The search tests up to 195
+  candidate points in forward rows across a corridor up to 4 km wide. It
+  minimizes clear hops, then maximizes the smallest 60% Fresnel clearance
+  margin. A dashed line means no clear chain was found in this sample.
+* **Compare up to 10 sites** keeps each tap. Choose **Show → Calculate** to
+  compare independent proposals. Undo removes the most recent point.
+* **North · East · South · West** checks 63 sites per sector. Each candidate
+  needs a clear first hop. Ranking favors newly clear paths to up to 20 nearby
+  positioned radios per sector heard by a station via LoRa during the last
+  seven days, then gains among 50 synthetic test points, then first-hop
+  margin. The grid covers five bearings and ten distances from 10% to 175% of
+  the hop limit. Missing terrain cannot count as a gain. Counts are samples,
+  not additional square miles. Some packets were relayed and positions can
+  be stale, imprecise or mobile.
+
+The calculation reuses the station elevation files and 915 MHz terrain model.
+Terrain paths omit structures, foliage, antenna patterns, link budget and
+permission to install. Validate each leg on site. The planner sends no radio
+requests and writes no observation records. Close it or turn off precise
+locations to remove results.
+
+For colocated receivers, the optional station.toml section below uses the
+existing station base coordinates or the local radio's reported position.
+Only use it with verified station and Solar IDs. Heights here are examples.
+
+```toml
+[planning]
+use_station_position = true
+solar_at_home = true
+station_height_m = 2.0
+solar_height_m = 4.0
+```
+
+If measured, supply both `solar_distance_m` and `solar_bearing` (degrees
+clockwise from true north) within that section. Without the bearing, both
+radios share a labeled approximate pin. The web projection changes map and
+site inputs, leaving radio broadcasts and historical observations intact.
+Removing the section restores reported positions on the next snapshot.

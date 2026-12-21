@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b101b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MeshDeck"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/assets/icon.svg"><title>MeshDeck · Network Observatory</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M5 7L26 5L17 27Z%27 fill=%27none%27 stroke=%27%2355ded1%27 stroke-width=%273%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/assets/vendor/maps/maplibre.css"><link rel="stylesheet" href="/assets/style.css"><script src="/assets/vendor/leaflet/leaflet.js" defer></script><script src="/assets/reports.js" defer></script><script src="/assets/pocket-history.js" defer></script><script src="/assets/home-signals.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/planner.js" defer></script><script src="/assets/intelligence.js" defer></script><script src="/assets/vendor/maps/pmtiles.js" defer></script><script src="/assets/basemap.js" defer></script><script src="/assets/coverage.js" defer></script><link rel="stylesheet" href="/assets/controls.css"><script src="/assets/controls.js" defer></script><link rel="stylesheet" href="/assets/station.css"><script defer src="/assets/station.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b101b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MeshDeck"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/assets/icon.svg"><title>MeshDeck · Network Observatory</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M5 7L26 5L17 27Z%27 fill=%27none%27 stroke=%27%2355ded1%27 stroke-width=%273%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/assets/vendor/maps/maplibre.css"><link rel="stylesheet" href="/assets/style.css"><script src="/assets/vendor/leaflet/leaflet.js" defer></script><script src="/assets/reports.js" defer></script><script src="/assets/pocket-history.js" defer></script><script src="/assets/home-signals.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/planner.js" defer></script><script src="/assets/intelligence.js" defer></script><script src="/assets/vendor/maps/pmtiles.js" defer></script><script src="/assets/basemap.js" defer></script><script src="/assets/coverage.js" defer></script><link rel="stylesheet" href="/assets/controls.css"><script src="/assets/controls.js" defer></script><link rel="stylesheet" href="/assets/station.css"><script defer src="/assets/station.js"></script><link rel="stylesheet" href="/assets/bridge.css"><script src="/assets/bridge.js" defer></script></head>
 <body class="tablet">
 <aside class="sidebar" id="sidebar" aria-label="Main navigation">
   <a class="brand" href="#/overview" aria-label="MeshDeck overview"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 10 30 8 20 31 8 10 32 27 30 8M20 31 32 27"/><circle cx="8" cy="10" r="3"/><circle cx="30" cy="8" r="3"/><circle cx="20" cy="31" r="3"/><circle cx="32" cy="27" r="3"/></svg><span>MESHDECK</span></a>
@@ -169,9 +169,35 @@
         <div id="map-tools-panel" class="map-Popover hidden" role="region" aria-label="Map tools">
           <button type="button" id="map-measure" aria-pressed="false">Measure distance and terrain</button>
           <button type="button" id="map-site-mode" aria-pressed="false">Site check</button>
+          <button type="button" id="bridge-open">Plan a bridge · Compare sites</button>
           <button type="button" id="map-clear">Clear</button>
         </div>
       </div>
+      <section id="bridge" class="hidden" aria-label="Relay planner">
+        <header><strong>Relay planner</strong><button id="bridge-fold">Hide</button><button id="bridge-close">Close</button></header>
+        <div id="bridge-body">
+          <form id="bridge-form">
+            <button type="button" id="bridge-precise">Show precise locations on this screen</button>
+            <label>Start at<select id="bridge-origin" required></select></label>
+            <small id="bridge-source"></small>
+            <label>Plan<select id="bridge-mode">
+              <option value="route">Bridge to a destination</option>
+              <option value="sites">Compare up to 10 sites</option>
+              <option value="compass">North · East · South · West</option>
+            </select></label>
+            <div class="bridge-grid">
+              <label>Start (m)<input id="bridge-start" required type="number" step="any" min="0.1" max="100" value="2"></label>
+              <label>Repeater (m)<input id="bridge-mast" required type="number" step="any" min="0.1" max="100" value="10"></label>
+              <label>Receiver (m)<input id="bridge-end" required type="number" step="any" min="0.1" max="100" value="2"></label>
+              <label>Max hop (km)<input id="bridge-limit" required type="number" step="any" min="1" max="20" value="10"></label>
+            </div>
+            <small>Heights above ground. Max hop is a planning assumption.</small>
+            <div class="bridge-actions"><button type="button" id="bridge-pick">Pick on map</button><button type="button" id="bridge-undo">Undo</button><button class="primary-action" id="bridge-run">Calculate</button></div>
+          </form>
+          <div id="bridge-result" role="status"></div>
+          <small>915 MHz · 60% Fresnel clearance · Terrain only. Trees, buildings, interference, site access and actual radio performance need field checks.</small>
+        </div>
+      </section>
       <!-- Dynamic Legend -->
       <div class="map-overlay" id="map-legend"><span class="dot cyan"></span> This station <span class="dot green"></span> Heard direct <span class="dot amber"></span> Heard relayed <span class="dot purple"></span> Heard over internet <span class="dot gray"></span> Not heard / stale</div>
       <div id="map-empty" class="empty hidden">No valid coordinates are available. No positions are inferred.</div>

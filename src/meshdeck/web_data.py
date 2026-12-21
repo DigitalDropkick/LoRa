@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from meshdeck.advisor import next_actions
+from meshdeck.bridge import planning_nodes
 from meshdeck.coverage import coverage_report
 from meshdeck.delivery import DeliveryStore, delivery_summary
 from meshdeck.diagnostics import DiagnosticsStore, classify_rf_evidence
@@ -42,7 +43,7 @@ from meshdeck.observatory import (
 from meshdeck.planning import PlanningStore
 from meshdeck.presentation import _coordinates as usable_coordinates
 from meshdeck.reach import frontier_list, reach_report
-from meshdeck.station_config import hub_node_id
+from meshdeck.station_config import hub_node_id, load_station_config
 from meshdeck.survey import SurveyStore
 from meshdeck.sweeps import load_sweep
 from meshdeck.telemetry_collection import CollectionStore
@@ -651,6 +652,7 @@ class ObservatoryData:
             history = self.history.diagnostic_history(scope, limit=1000) if scope else []
             observations = self.history.diagnostic_observations(scope) if scope else {}
             nodes = list(self.snapshot.get("nodes", []))
+            nodes = planning_nodes(nodes, self.snapshot.get("local_id"), load_station_config())
             ids = {n["id"] for n in nodes}
             for ident in {r["destination"] for r in history} - ids:
                 nodes.append(dict(id=ident, name=ident, position={}, metrics={}))
@@ -757,7 +759,13 @@ class ObservatoryData:
                     snapshot = station["snapshot"]
             value = intelligence_report(self.history, snapshot, now, days)
             value["generated_at"] = now
-            value["coverage"] = coverage_report(self.history, snapshot, now)
+            coverage_snapshot = dict(
+                snapshot,
+                nodes=planning_nodes(
+                    snapshot.get("nodes", []), state["local_id"], load_station_config()
+                ),
+            )
+            value["coverage"] = coverage_report(self.history, coverage_snapshot, now)
             # Station snapshots contain private positions; expose heartbeat metadata here.
             value["stations"] = [
                 dict(
@@ -921,6 +929,7 @@ class ObservatoryData:
             )
         )
         link_ver = f"{len(lrep['links'])}:{lrep['links'][0]['last_seen'] if lrep['links'] else 0}"
+        heights.update({n["id"]: n["planning_height_m"] for n in nodes if "planning_height_m" in n})
         return search_sites(
             (south, west, north, east),
             height,
@@ -980,6 +989,7 @@ class ObservatoryData:
                 nodes, [r for r in obs if r.get("kind") == "position"], terrain_dir=tdir
             )
         )
+        heights.update({n["id"]: n["planning_height_m"] for n in nodes if "planning_height_m" in n})
         result = evaluate_site(
             lat,
             lon,

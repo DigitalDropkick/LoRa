@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Solar BLE reception every minute
+
+[Timer]
+OnActiveSec=20s
+OnUnitInactiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

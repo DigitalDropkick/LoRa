@@ -1,0 +1,14 @@
+[Unit]
+Description=Check Solar device telemetry and recover the paired BLE observer
+ConditionPathExists=%h/.local/share/meshdeck/history.sqlite3
+ConditionPathExists=!%h/.config/meshdeck/solar-watch.pause
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/opt/meshdeck/bin/python3 -IB %h/.local/opt/meshdeck-solar-watch/solar_watch.py
+TimeoutStartSec=135
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+Environment=PATH=/usr/local/bin:/usr/bin:/bin

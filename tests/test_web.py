@@ -451,3 +451,26 @@ def test_concurrent_reports_use_independent_read_only_connections(tmp_path):
             assert len({f.result() for f in futures}) == 3
     finally:
         reader.close()
+
+
+def test_bridge_access_inputs_and_missing_terrain(data):
+    guard = ServeAccess(AccessPolicy(HOST, ("owner@example.test",)), lambda ip: IDENTITY)
+    with TestClient(create_app(data, guard), client=("127.0.0.1", 1234)) as client:
+        url = "/api/bridge"
+        assert client.get(url).status_code == 403
+        params = dict(mode="sites", origin=SRC, point=["38.21,-84.56", "38.22,-84.57"])
+        response = client.get(url, headers=HEADERS, params=params)
+        assert response.status_code == 200
+        assert response.json()["unknown"] == 2
+        assert [row["site"]["verdict"] for row in response.json()["rows"]] == ["unknown"] * 2
+        for invalid in [
+            {"mode": "route"},
+            {"mode": "compass"},
+            {"point": ["38.2,-84.56"] * 11},
+            {"point": "NaN,10"},
+            {"origin": "!ffffffff"},
+            {"limit": 21},
+            {"mast": -1},
+        ]:
+            assert client.get(url, headers=HEADERS, params=params | invalid).status_code == 422
+        assert client.post(url, headers=HEADERS).status_code == 405
