@@ -216,6 +216,11 @@
           a.formats.map(x=>stamp(x.measured)+' · '+x.title+' · #'+x.id)));
       }
       if(r.evidence)root.append(el('p',r.evidence));
+      if(r.broadcast_fields?.length){
+        const fields=el('details');
+        fields.append(el('summary','Other broadcast fields'),el('pre',r.broadcast_fields.join('\n')));
+        root.append(fields);
+      }
       const raw=el('details');raw.append(el('summary','Original reading'),pre);root.append(raw);
       if(r.session)root.prepend(button('Open whole survey',()=>{installation=r.installation;const f=get('ph-form').elements;for(const k of ['start','end','source','category','site','receiver'])f[k].value='';
         f.session.value=r.session;page=0;if(review)location.hash='/pocket/explore';else load();}));}

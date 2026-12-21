@@ -25,7 +25,7 @@ const phase = {
 };
 const api = {
   equipment:{rows:[{title:'Reviewed <device>',lines:['Last confirmed on a private report']}]},
-  record:{original:{},signal_trend:{window:10,end:at,span:360000,total:{low:-90,high:-59},
+  record:{original:{},broadcast_fields:['ID 238 · 3 bytes · 0007ff','<field>','FF'.repeat(680)],signal_trend:{window:10,end:at,span:360000,total:{low:-90,high:-59},
     lines:['Range unavailable'],points:[[at-4000,-90,null,true],[at,-59,-63,true]],marks:[[at-2000,'gap',true]]}},
   options:{coverage:[], refresh:[], sites:{}, receivers:[], sync:{outcome:'test'}},
   explore:{total:0, usb_packets:0, counts:[], timeline:[], rows:[],
@@ -92,6 +92,12 @@ const api = {
       await records.getByText('Incomplete evidence withheld. Check sync coverage.').waitFor({timeout:3000});
       await records.locator('summary').click();
       await records.getByText('Original observation').click();
+      const fields=records.getByText('Other broadcast fields',{exact:true});
+      await fields.click({timeout:3000});
+      assert.equal(await records.locator('field').count(),0);
+      assert(await records.getByText(/ID 238 · 3 bytes · 0007ff/).isVisible());
+      assert(await records.evaluate(root=>root.scrollWidth<=root.clientWidth+1));
+      await fields.click();
       const trend=records.locator('.ph-trend');
       await trend.getByText('Range unavailable').waitFor({timeout:3000});
       assert(await trend.locator('canvas').isVisible());

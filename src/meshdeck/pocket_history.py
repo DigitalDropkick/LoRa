@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import pocket_trend
+from . import pocket_fields, pocket_trend
 from .pocket_coverage import (
     capture,
     clue_lines,
@@ -20,7 +20,15 @@ from .pocket_coverage import (
     receiver_coverage,
 )
 from .pocket_dwell import attach_dwell, ble_during_wifi, evidence, survey_dwell, verified
-from .pocket_environment import changes, environment, period_hint
+from .pocket_environment import (
+    ELEMENTS,
+    changes,
+    environment,
+    period_hint,
+)
+from .pocket_environment import (
+    verified as verified_fact,
+)
 from .pocket_equipment import VIEWS, inventory
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
@@ -347,6 +355,14 @@ class PocketHistory:
             if original["record_id"] != out["installation"] + "/" + str(out["cursor"]):
                 raise ValueError("Original did not match index")
             out["original"] = original
+            native = None
+            if row["source"] == "Native Wi-Fi":
+                raw = (original.get("measurement") or {}).get("retained_original")
+                if isinstance(raw, dict):
+                    native = verified_fact(db, out, raw, ELEMENTS)
+            fields = pocket_fields.describe(out, native)
+            if fields:
+                out["broadcast_fields"] = fields
             enrich(db, [out])
             attach(db, [out])
             attach_dwell(db, self.folder, out)
@@ -580,7 +596,12 @@ def main():
     parser.add_argument(
         "--equipment", choices=VIEWS, help="Station equipment review from owner-shared evidence"
     )
+    parser.add_argument(
+        "--fields", action="store_true", help="Show private original broadcast fields for --record"
+    )
     args = parser.parse_args()
+    if args.fields and args.record is None:
+        parser.error("--fields requires --record")
     if args.signal_window is not None and args.record is None:
         parser.error("--signal-window requires --record")
     if args.phase_traces and (
@@ -705,6 +726,10 @@ def main():
             print(line)
         for line in row.get("environment", {}).get("lines", []):
             print(line)
+        if args.fields:
+            print("Other broadcast fields")
+            for line in row.get("broadcast_fields", ["Unavailable for this record"]):
+                print(" ", line)
         for line in row.get("signal_trend", {}).get("lines", []):
             print(line)
         samples = row.get("nearby_samples")

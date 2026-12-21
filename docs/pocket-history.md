@@ -154,3 +154,30 @@ The views use the existing read-only schema. No radio, import or service action 
 by viewing them. A prior reader can still open the same history. The station tests use synthetic
 profiles, incomplete sequences, explicit corrections, an access guard and both phone and desktop
 browser widths. Physical calibration and camera trials remain separate acceptance steps.
+
+## Inspect retained broadcast fields
+
+Open one authorized Pocket record, then expand **Other broadcast fields**. In a private terminal use
+
+```sh
+python -m meshdeck.pocket_history --folder "$PRIVATE_HISTORY" --record "$RECORD_ID" --fields
+```
+
+The record inspector preserves order, repeats, unknown field numbers, empty buffers and
+partial tails. A named field can still contain an opaque value. Android Wi-Fi supplies a
+platform-selected list. A listed channel is an advertisement. It does not establish reception
+on that channel. A BLE controller can truncate an advertisement before delivery. Bluetooth
+Classic supplies a discovery result. USB radio fields describe reception and exclude private
+message bodies. The GPS fix, optional GNSS measurements and NMEA remain separate events.
+
+A native Wi-Fi element list requires a matching private PCAP projection. The reader checks
+the journal signature, installation, session, original file digest, frame offset, measurement
+time and channel. Missing evidence falls back to the available summary. Conflicts withhold
+values. Use the archived original for later decoding. Fields stay off list pages and ordinary
+terminal summaries.
+
+A saved run can contain a single source. Until the corresponding full survey header has
+arrived, the reader flags that scope. Importing a private subset on the Acer retains the
+exact ZIP under `original-runs/<sha256>.zip` and leaves live sync cursors alone. Back up
+those private files with the history folder. Separate receiver installations have independent
+journal identities. Never combine their current signal or calibration history by address.

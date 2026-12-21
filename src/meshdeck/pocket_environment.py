@@ -6,6 +6,7 @@ import re
 from .pocket_ap import POLICY, PRODUCT, explain
 
 LOAD = "bss-load/1"
+ELEMENTS = "beacon-elements/1"
 RANGES = {"stations": 65535, "utilization_255": 255, "admission_32us_per_s": 31250}
 
 
@@ -44,7 +45,9 @@ def describe(value):
 
 
 def verified(db, row, raw, revision=LOAD):
-    name = {LOAD: "load", PRODUCT: "wps_type", POLICY: "association_policy"}[revision]
+    name = {LOAD: "load", PRODUCT: "wps_type", POLICY: "association_policy", ELEMENTS: "elements"}[
+        revision
+    ]
     conflict = {
         name: (
             {"state": "ambiguous", "version": LOAD}
@@ -207,7 +210,18 @@ def receiver_context(samples):
 
 
 def period_hint(db, installation, session):
-    if not installation or not session or not available(db, "period_scope"):
+    if not installation or not session:
+        return None
+    if (
+        available(db, "run_scope")
+        and db.execute(
+            "SELECT 1 FROM run_scope WHERE installation=? AND session=? "
+            "AND authoritative=0 LIMIT 1",
+            (installation, session),
+        ).fetchone()
+    ):
+        return "Saved run export · selected sources only · full history unverified"
+    if not available(db, "period_scope"):
         return None
     rows = db.execute(
         "SELECT header,clipped FROM period_scope WHERE installation=? "
