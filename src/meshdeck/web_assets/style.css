@@ -184,6 +184,9 @@ body.phone nav.bottom-bar small{font-size:11px}.archive-link{color:var(--cyan);t
 .ph-filters :is(select,input,button), #pocket-history button { min-height:40px;max-width:100% }
 .ph-record { padding:.7rem .45rem;border-bottom:1px solid var(--line,#33404a);overflow-wrap:anywhere }
 .ph-record summary { cursor:pointer;display:grid;grid-template-columns:minmax(9rem,1fr) 1.4fr 1fr;gap:.7rem }
+.ph-trend { border-left:3px solid #539aba;padding-left:.8rem;overflow-wrap:anywhere }
+.ph-trend canvas {display:block;width:min(100%,760px);background:#101d28;margin:.75rem 0}
+.ph-trend p {margin:.45rem 0}
 .ph-record pre { white-space:pre-wrap;max-height:24rem;overflow:auto }
 #ph-route svg { display:block;width:min(100%,800px);background:#101d28 }
 .ph-bars { display:flex;align-items:end;gap:1px;height:68px;overflow:hidden }

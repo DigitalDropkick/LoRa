@@ -10,6 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import pocket_trend
 from .pocket_coverage import (
     capture,
     clue_lines,
@@ -322,7 +323,7 @@ class PocketHistory:
                 "zone": "America/New_York",
             }
 
-    def record(self, id):
+    def record(self, id, signal_window=10):
         with self.open() as db:
             db.execute("BEGIN")
             row = db.execute(
@@ -351,6 +352,9 @@ class PocketHistory:
             if details:
                 out["environment"] = details
             recent(db, out, JOIN, SITE)
+            trend = pocket_trend.collect(db, out, int(signal_window), JOIN, SITE)
+            if trend:
+                out["signal_trend"] = trend
             return out
 
     def route(self, inst, sid):
@@ -561,7 +565,15 @@ def main():
         action="store_true",
         help="Show up to 180 elapsed seconds per isolation phase",
     )
+    parser.add_argument(
+        "--signal-window",
+        type=int,
+        choices=pocket_trend.WINDOWS,
+        help="Rolling median seconds for --record (default 10)",
+    )
     args = parser.parse_args()
+    if args.signal_window is not None and args.record is None:
+        parser.error("--signal-window requires --record")
     if args.phase_traces and (
         not args.session or args.native or args.preview or args.record is not None
     ):
@@ -632,7 +644,7 @@ def main():
                 )
         return
     if args.record is not None:
-        row = reader.record(args.record)
+        row = reader.record(args.record, args.signal_window or 10)
         result = {
             "rows": [row],
             "counts": [],
@@ -654,6 +666,8 @@ def main():
         for line in row.get("history_notes", []):
             print(line)
         for line in row.get("environment", {}).get("lines", []):
+            print(line)
+        for line in row.get("signal_trend", {}).get("lines", []):
             print(line)
         samples = row.get("nearby_samples")
         if samples:

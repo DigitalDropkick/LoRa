@@ -137,15 +137,62 @@
       for(const p of trial.phases)phasePlot(root,p);
     }
   }
+  function trendView(root,signal,id){
+    if(!signal)return;
+    const box=el('section');box.className='ph-trend';root.append(box);
+    box.append(el('h3','Saved signal history'));
+    if(signal.points){
+      const label=el('label','Rolling median '), select=el('select');
+      for(const seconds of [10,30,60,120,180])select.add(new Option(seconds+' seconds',seconds));
+      select.value=signal.window;label.append(select);box.append(label);
+      select.onchange=async()=>{
+        select.disabled=true;
+        try{
+          const r=await request('record',{id,signal_window:select.value});
+          const fragment=document.createDocumentFragment();
+          trendView(fragment,r.signal_trend,id);box.replaceWith(fragment);
+        }catch(e){select.disabled=false;box.append(el('p',e.message));}
+      };
+      if(signal.points.length){
+        const canvas=el('canvas');canvas.width=1080;canvas.height=344;canvas.setAttribute('role','img');
+        canvas.setAttribute('aria-label','Measured dBm in blue, rolling median in green. Gaps have no connecting lines.');
+        box.append(canvas);
+        const c=canvas.getContext('2d'),low=Math.min(-105,signal.total.low-4),high=Math.max(-25,signal.total.high+4);
+        const x=t=>80+(t-signal.end+signal.span)*976/signal.span,y=v=>18+(high-v)*280/(high-low);
+        c.font='22px sans-serif';c.lineWidth=1;
+        for(let v=-100;v<=-40;v+=20){
+          c.fillStyle='#c2cfdd';c.fillText(String(v),10,y(v)+7);c.strokeStyle='#385368';
+          c.beginPath();c.moveTo(80,y(v));c.lineTo(1056,y(v));c.stroke();
+        }
+        for(const [t,,gap] of signal.marks){
+          c.fillStyle=gap?'#f6b95f':'#647e91';c.fillRect(x(t),18,2,280);
+        }
+        c.fillStyle='#9dcffa';
+        for(const [t,v] of signal.points)c.fillRect(x(t)-2,y(v)-2,5,5);
+        c.beginPath();c.lineWidth=4;c.strokeStyle='#56dda5';let drawing=false;
+        for(const [t,,median,cut] of signal.points){
+          if(cut||median===null)drawing=false;
+          if(median===null)continue;
+          if(drawing)c.lineTo(x(t),y(median));else c.moveTo(x(t),y(median));
+          drawing=true;
+        }
+        c.stroke();c.fillStyle='#c2cfdd';c.fillText('−6 min',80,333);c.textAlign='right';
+        c.fillText(stamp(signal.end),1056,333);
+        box.append(el('p','Blue samples in dBm · green rolling median · amber interruptions or motion. Blank time has no usable samples.'));
+      }
+    }
+    for(const line of signal.lines)box.append(el('p',line));
+  }
   async function details(root,id){
     try{const r=await request('record',{id});const pre=el('pre',JSON.stringify(r.original,null,2));root.replaceChildren();
       interpretation(root,r.interpretation);
       if(r.dwell)root.append(el('p',r.dwell.line));
       for(const line of r.history_notes||[])root.append(el('p',line));
       for(const line of r.environment?.lines||[])root.append(el('p',line));
+      trendView(root,r.signal_trend,id);
       const a=r.nearby_samples;
       if(a){
-        root.append(el('p','Same survey, site and receiver · up to 5 minutes through this reading · raw median '+
+        if(!r.signal_trend)root.append(el('p','Same survey, site and receiver · up to 5 minutes through this reading · raw median '+
           (a.n?a.median+' dBm · n='+a.n:'unavailable')+(a.truncated?' · limited to last 256 readings':'')));
         if(a.formats.length)root.append(disclosure('Earlier labels on this address · '+a.checked+' samples checked',
           a.formats.map(x=>stamp(x.measured)+' · '+x.title+' · #'+x.id)));

@@ -361,7 +361,7 @@ def create_app(
             if kind == "options":
                 return history.options()
             if kind == "record":
-                return history.record(p.get("id", ""))
+                return history.record(p.get("id", ""), p.get("signal_window", 10))
             if kind == "route":
                 return history.route(p.get("installation", ""), p.get("session", ""))
             if kind == "surveys":
