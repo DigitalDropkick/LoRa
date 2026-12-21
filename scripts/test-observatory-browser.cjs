@@ -90,7 +90,54 @@ async function inspect(browser, device, width, height) {
     await go('#/map',()=>document.querySelector('#map .leaflet-overlay-pane svg') && !document.querySelector('[data-view=map]').classList.contains('hidden'));
     await p.locator('#map-layers-btn').click();await p.locator('#map-sites-layer').uncheck();await p.locator('#map-sites-layer').check();
     await ready(()=>document.querySelector('#map-report-status').textContent.includes('saved candidate sites mapped'));
+    await p.evaluate(()=>{window.originalMap=window.meshCoverage.map;});
+    const precision=await p.locator('#map-precise').isChecked();
+    await p.locator('a[data-nav=planning]:visible').first().click();
+    await ready(()=>location.hash==='#/planning' && document.querySelector('#bridge:not(.hidden)') &&
+      document.querySelector('#bridge-evidence').textContent.includes('mapped radio'));
+    assert.ok(await p.evaluate(()=>window.meshCoverage.map===window.originalMap &&
+      document.querySelector('main [data-view=map]:not(.hidden)') &&
+      document.querySelector('[data-nav=planning][aria-current=page]') &&
+      !document.querySelector('[data-nav=map][aria-current=page]')));
+    assert.equal(await p.locator('#map-precise').isChecked(),precision);
+    assert.ok(await p.locator('#map-layers-panel').isHidden());
+    if(local){
+      assert.ok(await p.locator('#bridge-form').isHidden());
+      await ready(()=>document.querySelector('#bridge-evidence').textContent.includes('observed link'));
+      await p.locator('#map-layers-btn').click();
+      await p.locator('#map-link-layer').selectOption('none');
+      assert.match(await p.locator('#bridge-evidence').textContent(),/Links hidden/);
+      await p.locator('#map-link-layer').selectOption('all');
+      await p.locator('#map-layers-btn').click();
+      await p.locator('#bridge-precise').click();
+      await p.locator('#bridge-start').fill('8');
+      await p.evaluate(()=>window.meshCoverage.render());
+      assert.equal(await p.locator('#bridge-start').inputValue(),'8');
+      await p.locator('#bridge-pick').click();
+      assert.equal(await p.locator('#bridge-fold').getAttribute('aria-expanded'),'false');
+    }
+    await p.locator('#bridge-close').click();
+    await ready(()=>location.hash==='#/map' && document.querySelector('#bridge.hidden'));
+    assert.ok(await p.evaluate(()=>!document.querySelector('.bridge-picking')));
+    await p.locator('[data-nav=planning]:visible').first().click();
+    await p.locator('#bridge a[href="#/planning/sites"]').click();
+    await ready(()=>location.hash==='#/planning/sites' && document.querySelector('#planning:not(.hidden)'));
+    await p.goBack();
+    await ready(()=>location.hash==='#/planning' && document.querySelector('#bridge:not(.hidden)'));
+    await p.locator('[data-nav=map]:visible').first().click();
+    await ready(()=>location.hash==='#/map' && document.querySelector('#bridge.hidden'));
     if(local && device==='desktop'){
+      // A bookmarked Plan can open before the first station state arrives.
+      const cold=await context.newPage();
+      let release;
+      const gate=new Promise(done=>{release=done;});
+      await cold.route('**/api/state?*',async r=>{await gate;await r.continue();});
+      await cold.goto(new URL('/#/planning',origin).href,{waitUntil:'domcontentloaded'});
+      await cold.locator('#bridge-wait').waitFor({state:'visible'});
+      release();
+      await cold.locator('#bridge-precise').waitFor({state:'visible'});
+      assert.ok(await cold.locator('#bridge-origin option').count()>0);
+      await cold.close();
       // Isolated failure and recovery using the same panel renderer and a clean browser cache.
       const c=await browser.newContext({serviceWorkers:'block'}),q=await c.newPage();
       await q.route('**/api/sites',route=>route.fulfill({status:503,contentType:'application/json',body:'{"detail":"Synthetic station unavailable"}'}));
@@ -100,7 +147,7 @@ async function inspect(browser, device, width, height) {
       await q.getByRole('button',{name:'Retry'}).first().click();
       await q.waitForFunction(()=>document.querySelector('#planning-sites-content').dataset.reportState==='ready');await c.close();
     }
-    totals[device]={primaryViews:8,networkTabs:4,planningTabs:3,testTabs:2,observedLinks:Number(counts[0]),frontier:Number(counts[1]),confirmedSurveyGaps:Number(counts[2]),terrainVerdicts:resultClasses};
+    totals[device]={primaryViews:8,networkTabs:4,planningTabs:4,testTabs:2,observedLinks:Number(counts[0]),frontier:Number(counts[1]),confirmedSurveyGaps:Number(counts[2]),terrainVerdicts:resultClasses};
     console.log(device,JSON.stringify(totals[device]));
   }finally{await context.close();}
 }

@@ -193,7 +193,8 @@
    poly.bindTooltip(tooltipText(coverage.rf_hull_label||'outline of nodes heard over radio'));
   }
 
-  if(linkMode!=='none'&&filter!=='mqtt'&&filter!=='field'){
+  const showLinks=linkMode!=='none'&&filter!=='mqtt'&&filter!=='field';
+  if(showLinks){
    for(const edge of coverage?.link_edges||[]){
     if(linkMode==='backbone'&&!edge.is_backbone)continue;
     if(selectedNode&&edge.node_a!==selectedNode&&edge.node_b!==selectedNode)continue;
@@ -205,16 +206,24 @@
     const w=edge.position_not_contemporaneous?(isTwoWay?2.0:1.4):(isTwoWay?3.5:2.4);
     const line=L.polyline([a,b],{color:col,weight:w,opacity:op,dashArray:dash}).addTo(links);
     const posNote=edge.position_not_contemporaneous?' · position not contemporaneous':'';
-    line.bindTooltip(tooltipText(`${nodeName(edge.node_a)} ↔ ${nodeName(edge.node_b)} · ${edge.directionality} (${edge.occasion_count} occ) · median SNR ${num(edge.median_snr_db,' dB')} · sources: ${(edge.sources||[]).join(', ')}${posNote}`));
+    const detail=`${nodeName(edge.node_a)} / ${nodeName(edge.node_b)} · ${edge.directionality} · ${edge.occasion_count} occasions · median SNR ${num(edge.median_snr_db,' dB')} · sources: ${(edge.sources||[]).join(', ')}${posNote}`;
+    line.bindTooltip(tooltipText(detail));
+    line.on('click',e=>{
+     if(siteMode||!$('map-tool-banner').classList.contains('hidden')||$('map-workspace').querySelector('.bridge-picking'))return;
+     L.DomEvent.stopPropagation(e);
+     line.closeTooltip();
+     map.openPopup(tooltipText(detail),e.latlng,{maxWidth:240});
+    });
    }
   }
 
+  let plotted=0;
   for(const n of state.nodes.filter(known)){
    if(filter==='field')continue;
    if(filter==='rf'&&!['Direct indication','Relayed indication'].includes(n.reception)&&!n.local)continue;
    if(filter==='mqtt'&&n.reception!=='MQTT-reported')continue;
    if(filter==='unknown'&&n.reception==='MQTT-reported')continue;
-   const p=point(n.position);bounds.push(p);
+   const p=point(n.position);bounds.push(p);plotted++;
    const isCrit=showCrit&&critMap.has(n.id);
    const share=relayShare.get(n.id)||0;
    const baseRadius=n.id===selectedNode?10:(n.local||n.id===state.hub_id?8:6);
@@ -247,7 +256,8 @@
   $('map-caption').textContent='Nodes heard without link evidence show a marker only ("heard, path not known"). Neither a heard packet nor a terrain result is called coverage.';
   map.invalidateSize({pan:false});if(!fitted&&bounds.length){fit();fitted=true;}
   if(surveyData)drawSurvey(); if(testersData)renderTesters();
-  map.fire('meshdeck:render');
+  map.fire('meshdeck:render',{radios:plotted,showLinks,
+   observedLinks:Array.isArray(coverage?.link_edges)?links.getLayers().length:null});
  }
  function renderDistance(){const coverage=window.meshIntelligence?.report?.coverage;
   const rbd=coverage?.reach_by_distance;

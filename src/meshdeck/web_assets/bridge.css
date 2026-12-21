@@ -4,6 +4,18 @@
 #bridge button{min-height:36px;padding:6px 9px;font-size:13px}
 #bridge-form,#bridge-body,#bridge-result{display:grid;gap:10px;min-width:0}
 #bridge-body{margin-top:12px}
+.bridge-key{display:grid;gap:4px}
+#bridge nav{display:flex;flex-wrap:wrap;gap:4px 12px;max-width:100%;font-size:13px}
+#bridge nav a{color:var(--cyan);padding:5px 0;text-decoration:underline;text-underline-offset:3px}
+#bridge header{position:sticky;top:-12px;background:#0d1824;z-index:1;padding:6px 0;margin:-6px 0}
+#bridge #bridge-precise{white-space:normal}
+#bridge-form[hidden]~small{display:none}
+.map-float-bl:has(#map-tools-panel:not(.hidden)){z-index:755}
+@media(max-width:760px){
+  #bridge{max-height:min(45%,42dvh)}
+  #bridge nav{justify-content:space-between;gap:4px 8px}
+  #bridge nav a{font-size:12px}
+}
 #bridge label{display:grid;gap:4px;font-size:12px;color:#c6d9e8;min-width:0}
 #bridge input,#bridge select{width:100%;min-width:0;font-size:16px}
 #bridge small{color:#aac1d2;line-height:1.45}

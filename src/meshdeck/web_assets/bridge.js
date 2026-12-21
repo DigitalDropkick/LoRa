@@ -4,7 +4,7 @@
   const el=k=>document.getElementById('bridge'+(k?'-'+k:''));
   const box=el(''), mode=el('mode'), origin=el('origin'), form=el('form'), result=el('result');
   const precise=$('map-precise');
-  let points=[], picking=false, version=0;
+  let points=[], picking=false, version=0, routed=false, choices='', startPosition='';
   const roof=L.layerGroup().addTo(map);
   function sharedPin(){
     roof.clearLayers();
@@ -18,7 +18,13 @@
       {radius:13,weight:2,color:'#ffd176',fill:false,interactive:false})
       .bindTooltip(text,{permanent:true,direction:'top',offset:[0,-12]}).addTo(roof);
   }
-  map.on('meshdeck:render',sharedPin);
+  map.on('meshdeck:render',e=>{
+    sharedPin();
+    const links=!e.showLinks?'Links hidden by filters':e.observedLinks==null?'Link data pending':
+      e.observedLinks+' observed link'+(e.observedLinks===1?'':'s');
+    el('evidence').textContent=e.radios+' mapped radio'+(e.radios===1?'':'s')+' · '+links;
+    if(!box.classList.contains('hidden'))syncOrigins();
+  });
   sharedPin();
   const manual=()=>mode.value==='chain';
   const say=text=>{
@@ -28,7 +34,9 @@
   const label=p=>p.map(x=>x.toFixed(5)).join(', ');
   function fold(on) {
     box.classList.toggle('folded',on);
+    el('fold').setAttribute('aria-expanded',String(!on));
     el('fold').textContent=on?'Show':'Hide';
+    box.scrollTop=0;
   }
   function pick(on){
     picking=on;
@@ -82,26 +90,62 @@
     el('start').value=n?.planning_height_m??2;
     el('source').textContent=n?.planning_source||'Reported position · Verify the pin before relying on it.';
   }
-  function close(){
-    pick(false);reset(true);box.classList.add('hidden');sharedPin();
-  }
-  el('open').onclick=()=>{
-    $('map-tools-btn').click();
-    $('map-tool-done').click();
+  function syncOrigins(){
     const rows=(state?.nodes||[]).filter(n=>finite(n.position?.latitude)&&finite(n.position?.longitude));
     rows.sort((a,b)=>Number(!!b.local)-Number(!!a.local)||a.name.localeCompare(b.name));
-    origin.replaceChildren(...rows.map(n=>new Option(n.name+' · '+n.id,n.id)));
+    const next=JSON.stringify(rows.map(n=>[n.id,n.name]));
+    const selected=origin.value;
+    if(next!==choices){
+      choices=next;
+      origin.replaceChildren(...rows.map(n=>new Option(n.name+' · '+n.id,n.id)));
+      if(rows.some(n=>n.id===selected))origin.value=selected;
+    }
+    const p=rows.find(n=>n.id===origin.value)?.position;
+    const position=JSON.stringify([origin.value,p?.latitude,p?.longitude]);
+    if(startPosition!==position){
+      if(!startPosition||origin.value!==selected){pick(false);source();reset(true);}
+      else reset();
+      startPosition=position;
+    }
+    el('wait').hidden=!!p;
+    if(!p)el('wait').textContent=state?'No radio has a usable position yet.':'Waiting for radio positions…';
+    el('precise').hidden=precise.checked||!p;
+    form.hidden=result.hidden=!precise.checked||!p;
+  }
+  function hide(){
+    pick(false);reset(true);box.classList.add('hidden');sharedPin();
+  }
+  function close(){
+    hide();
+    if(routed)location.replace('#/map');
+  }
+  function open(){
+    for(const name of ['tools','layers']){
+      $('map-'+name+'-panel').classList.add('hidden');
+      $('map-'+name+'-btn').setAttribute('aria-expanded','false');
+    }
+    window.MeshPlanner?.syncMap('planning');
+    $('map-tool-done').click();
+    if(box.classList.contains('hidden'))startPosition='';
     box.classList.remove('hidden');sharedPin();
-    pick(false);reset(true);source();
-    el('precise').hidden=precise.checked;
-    if(!precise.checked) say('Enable Layers → Show precise locations to plan on this private screen.');
-  };
+    pick(false);syncOrigins();
+  }
+  window.MeshBridge={route(active){
+    if(active)open();
+    else if(!box.classList.contains('hidden'))hide();
+    routed=active;
+  }};
+  el('open').onclick=open;
   el('close').onclick=close;
-  el('precise').onclick=()=>{if(!precise.checked)precise.click();reset();};
+  el('precise').onclick=()=>{if(!precise.checked)precise.click();};
   for(const id of ['map-clear','map-measure','map-site-mode']) $(id).addEventListener('click',close);
-  precise.addEventListener('change',()=>{el('precise').hidden=precise.checked;if(!precise.checked)close();});
+  precise.addEventListener('change',()=>{
+    if(box.classList.contains('hidden'))return;
+    if(!precise.checked){pick(false);reset(true);}
+    syncOrigins();
+  });
   el('fold').onclick=()=>{if(picking)pick(false);else fold(!box.classList.contains('folded'));};
-  origin.onchange=()=>{source();reset(true);};
+  origin.onchange=()=>{startPosition='';syncOrigins();};
   mode.onchange=()=>reset(true);
   form.oninput=()=>reset();
   function undo(){
@@ -113,7 +157,7 @@
   el('finish').onchange=()=>{if(points.length)form.requestSubmit();};
   function ready(){
     if(!precise.checked){say('Enable Layers → Show precise locations first.');return false;}
-    return form.reportValidity();
+    return !form.hidden&&form.reportValidity();
   }
   el('pick').onclick=()=>{
     if(!ready())return;
@@ -138,7 +182,7 @@
   });
   const describe=s=>s.km+' km · '+s.verdict+(s.margin==null?'':' · '+s.margin+' m margin');
   function line(a,b,clear){
-    L.polyline([a,b],{color:clear?'#55ded1':'#ffac58',weight:3,dashArray:clear?null:'5 5',interactive:false}).addTo(layer);
+    L.polyline([a,b],{color:clear?'#55ded1':'#ffac58',weight:4,dashArray:'1 7',interactive:false}).addTo(layer);
   }
   function row(p,text,warn){
     const b=document.createElement('button');
@@ -155,8 +199,8 @@
       const color=leg.reachable?'#55ded1':clear?'#a8b3c3':'#ff945e';
       const name=(i||'A')+' → '+(i+1);
       const caption=name+' · '+describe(leg)+(clear&&!leg.reachable?' · isolated':'');
-      L.polyline([from,leg.point],{color,weight:4,dashArray:leg.reachable?null:'6 5'})
-        .bindTooltip(caption).addTo(layer);
+      L.polyline([from,leg.point],{color,weight:4,dashArray:'1 7'})
+        .bindTooltip('Modeled · '+caption).addTo(layer);
       pin(leg.point,i+1);
       row(leg.point,caption+' · '+leg.height+' m antenna',!leg.reachable||leg.margin<1);
       from=leg.point;

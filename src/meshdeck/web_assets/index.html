@@ -56,7 +56,7 @@
 <section id="overview" data-view="overview" class="view" aria-label="Overview">
   <div class="overview-lead">
     <div><h2>Network at a glance</h2><p id="overview-when" class="caption">Checking the observing station…</p></div>
-    <div class="owner-links"><button type="button" id="desktop-open" hidden aria-haspopup="dialog">Meshtastic Desktop ↗</button><button type="button" class="owner-open" hidden aria-haspopup="dialog">Radio controls</button><a class="primary-action" href="#/planning">Compare repeater sites <span aria-hidden="true">↗</span></a></div>
+    <div class="owner-links"><button type="button" id="desktop-open" hidden aria-haspopup="dialog">Meshtastic Desktop ↗</button><button type="button" class="owner-open" hidden aria-haspopup="dialog">Radio controls</button><a class="primary-action" href="#/planning/sites">Compare repeater sites <span aria-hidden="true">↗</span></a></div>
   </div>
   <div id="station-summary" class="card"></div>
   <div class="card" id="reception-evidence"><div class="card-head"><h3>How this station heard the mesh</h3><a class="report-action" href="#/nodes">Inspect radios</a></div><div id="reception-distribution" aria-live="polite"></div></div>
@@ -174,11 +174,20 @@
         </div>
       </div>
       <section id="bridge" class="hidden" aria-label="Relay planner">
-        <header><strong>Relay planner</strong><button id="bridge-fold">Hide</button><button id="bridge-close">Close</button></header>
+        <header><strong>Relay planner</strong><button id="bridge-fold" aria-controls="bridge-body" aria-expanded="true">Hide</button><button id="bridge-close">Close</button></header>
         <div id="bridge-live" hidden><span role="status"></span><button type="button" id="bridge-back">Undo</button></div>
         <div id="bridge-body">
-          <form id="bridge-form">
-            <button type="button" id="bridge-precise">Show precise locations on this screen</button>
+          <div class="bridge-key">
+            <strong id="bridge-evidence">Loading map evidence…</strong>
+            <small>Solid links were heard both ways. Dashed links were heard one way. Tap a link for evidence.</small>
+          </div>
+          <nav aria-label="Planning reports">
+            <a href="#/network/links">7-day links</a><a href="#/planning/sites">Compare sites</a>
+            <a href="#/planning/gaps">Gaps</a><a href="#/planning/census">Census</a>
+          </nav>
+          <button type="button" id="bridge-precise">Show precise locations on this screen</button>
+          <small id="bridge-wait" role="status" hidden></small>
+          <form id="bridge-form" hidden>
             <label>Start at<select id="bridge-origin" required></select></label>
             <small id="bridge-source"></small>
             <label>Plan<select id="bridge-mode">
@@ -195,10 +204,10 @@
               <label>Receiver (m)<input id="bridge-end" required type="number" step="any" min="0.1" max="100" value="2"></label>
               <label>Max hop (km)<input id="bridge-limit" required type="number" step="any" min="1" max="20" value="10"></label>
             </div>
-            <small>Heights above ground. Max hop is a planning assumption.</small>
+            <small>Heights above ground. Max hop is a planning assumption. Dotted paths are terrain predictions.</small>
             <div class="bridge-actions"><button type="button" id="bridge-pick">Pick on map</button><button type="button" id="bridge-undo">Undo</button><button class="primary-action" id="bridge-run">Calculate</button></div>
           </form>
-          <div id="bridge-result" role="status"></div>
+          <div id="bridge-result" role="status" hidden></div>
           <small>915 MHz · 60% Fresnel clearance · Terrain estimate. Trees, buildings, interference, site access and actual radio performance need field checks.</small>
         </div>
       </section>
@@ -314,6 +323,7 @@
     <a href="#/planning/gaps"><span>Repeated survey gaps</span><strong id="plan-gaps-count">—</strong><small>Based on survey crossings</small></a>
   </div>
   <div class="subtabs" aria-label="Planning sections">
+    <a href="#/planning" class="subtab">Plan on map</a>
     <a href="#/planning/sites" data-plantab="sites" class="subtab active">Compare sites</a>
     <a href="#/planning/gaps" data-plantab="gaps" class="subtab">Gaps</a>
     <a href="#/planning/census" data-plantab="census" class="subtab">Census</a>

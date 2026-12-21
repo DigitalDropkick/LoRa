@@ -8,7 +8,11 @@ bridge or radio ownership. There is no dependency from the daemon to the web app
 
 ## Compare candidate repeater sites
 
-Open **Overview → Compare repeater sites** or tap **Plan** in the phone navigation. Choose the radio you want to reach. Enter a candidate's coordinates, select a saved site, or use **Pick on map**. Enter the antenna height above ground and optionally add a second site. **Evaluate terrain paths** shows one result per leg, from the observing station to the proposed repeater and from the repeater to the selected radio. Trying a map point is temporary and sends no radio traffic.
+**Planning** (on a phone, **Plan**) opens the relay planner on the same map as **Map**. Your zoom, base map, evidence filters and precision setting carry over. Counts describe the filtered layers, including points outside the viewport. Tap a link for its sources, directionality, reception count and median SNR. Solid and dashed links show two-way and one-way observations respectively. Thin links use positions from other times. **7-day links** opens the underlying report.
+
+Use **Hide** to uncover the map. To model a route, choose **Show precise locations on this screen** if needed, check the starting position and antenna heights, then use **Pick on map**. Dotted paths are modeled. **Close** removes the temporary plan and leaves the map open.
+
+Open **Planning → Compare sites** or **Overview → Compare repeater sites** to compare candidate sites. Choose the radio you want to reach. Enter a candidate's coordinates, select a saved site, or use **Pick on map**. Enter the antenna height above ground and optionally add a second site. **Evaluate terrain paths** shows one result per leg, from the observing station to the proposed repeater and from the repeater to the selected radio. Trying a map point is temporary and sends no radio traffic.
 
 Each modeled leg includes an elevation cross-section if local terrain is available. The solid line represents terrain including effective earth curvature. The dashed line connects antenna heights. Each chart has its own elevation scale. The calculation checks every source sample and includes Fresnel clearance. The display retains the tightest clearance per bucket.
 

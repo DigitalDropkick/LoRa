@@ -249,6 +249,10 @@ function applyRouteFromHash(){
   let sub = parts[1] || '';
   try { sub=decodeURIComponent(sub); } catch { sub=''; }
   if(!VIEW_TITLES[view]) view = 'overview';
+  // Planning uses the existing map. Keep explicit report and target links intact.
+  const nav = view;
+  const planMap = view === 'planning' && !sub && !new URLSearchParams(queryPart).has('target') && !!window.MeshBridge;
+  if(planMap) view = 'map';
 
   scrollByView.set(currentView, window.scrollY || 0);
   const changed = view !== currentView;
@@ -260,9 +264,10 @@ function applyRouteFromHash(){
     sec.classList.toggle('hidden', sec.dataset.view !== view);
   });
   document.querySelectorAll('[data-nav]').forEach(a => {
-    a.classList.toggle('active', a.dataset.nav === view);
+    a.classList.toggle('active', a.dataset.nav === nav);
+    if(a.dataset.nav === nav) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
   });
-  if($('view-title')) $('view-title').textContent = VIEW_TITLES[view] || 'Overview';
+  if($('view-title')) $('view-title').textContent = VIEW_TITLES[nav] || 'Overview';
   if($('open-export-btn')) $('open-export-btn').classList.toggle('hidden', !['tests','power'].includes(view));
   if($('window-wrap')) $('window-wrap').classList.toggle('hidden', !['overview','nodes'].includes(view));
 
@@ -298,9 +303,7 @@ function applyRouteFromHash(){
   if(view === 'map'){
     setTimeout(() => drawMap(), 50);
   }
-  document.querySelectorAll('[data-nav]').forEach(a => {
-    if (a.dataset.nav === view) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
-  });
+  window.MeshBridge?.route(planMap);
   if (state) renderCurrentView();
   manageVisibleReports();
   if(changed) window.scrollTo(0, 0);
