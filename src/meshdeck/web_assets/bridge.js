@@ -8,7 +8,7 @@
   const roof=L.layerGroup().addTo(map);
   function sharedPin(){
     roof.clearLayers();
-    if(!state||!precise.checked||$('map-evidence').value!=='all')return;
+    if(!state||!precise.checked||!box.classList.contains('hidden')||$('map-evidence').value!=='all')return;
     const shared=state.nodes.filter(n=>n.planning_source);
     const node=shared.find(n=>n.planning_source==='Home approximation');
     if(!node)return;
@@ -42,6 +42,15 @@
   function pin(p,name) {
     L.marker(p,{icon:L.divIcon({className:'bridge-pin',html:name,iconSize:[28,28]}),interactive:false}).addTo(layer);
   }
+  // Anchor the dot at the exact endpoint. Offset its letter so a nearby relay
+  // remains visible even at overview zoom.
+  function endpoint(p,name){
+    L.circleMarker(p,{radius:5,color:'#132435',weight:2,fillColor:'#79fbe5',
+      fillOpacity:1,interactive:false}).addTo(layer).bindTooltip(name,{
+        className:'bridge-endpoint',permanent:true,direction:name==='A'?'left':'right',
+        offset:[name==='A'?-18:18,0]
+      });
+  }
   function reset(clear=false){
     el('last').hidden=!manual();
     el('help').textContent=({
@@ -74,7 +83,7 @@
     el('source').textContent=n?.planning_source||'Reported position · Verify the pin before relying on it.';
   }
   function close(){
-    pick(false);reset(true);box.classList.add('hidden');
+    pick(false);reset(true);box.classList.add('hidden');sharedPin();
   }
   el('open').onclick=()=>{
     $('map-tools-btn').click();
@@ -82,7 +91,7 @@
     const rows=(state?.nodes||[]).filter(n=>finite(n.position?.latitude)&&finite(n.position?.longitude));
     rows.sort((a,b)=>Number(!!b.local)-Number(!!a.local)||a.name.localeCompare(b.name));
     origin.replaceChildren(...rows.map(n=>new Option(n.name+' · '+n.id,n.id)));
-    box.classList.remove('hidden');
+    box.classList.remove('hidden');sharedPin();
     pick(false);reset(true);source();
     el('precise').hidden=precise.checked;
     if(!precise.checked) say('Enable Layers → Show precise locations to plan on this private screen.');
@@ -163,7 +172,7 @@
   }
   function show(data){
     layer.clearLayers();
-    pin(data.origin,'A');
+    endpoint(data.origin,'A');
     if(data.chain){result.replaceChildren();showChain(data);return;}
     const bounds=[data.origin];
     if(data.legs){
@@ -173,12 +182,17 @@
       let from=data.origin;
       legs.forEach((s,i)=>{
         const last=i===legs.length-1;
-        line(from,s.point,true);pin(s.point,last?'B':i+1);
+        line(from,s.point,true);if(last)endpoint(s.point,'B');else pin(s.point,i+1);
         bounds.push(s.point);
         row(s.point,(last?'Destination':'Relay '+(i+1))+' · '+describe(s)+(s.reported_site?' · reported location':''),s.margin<1);
         from=s.point;
       });
-      if(!legs.length){pin(points[0],'B');bounds.push(points[0]);line(from,points[0],false);}
+      if(!legs.length){
+        endpoint(points[0],'B');bounds.push(points[0]);
+        const reason=document.createElement('small');
+        reason.textContent=data.unknown?'Some paths lack elevation data.':'No continuous clear route in the sampled area. Try a higher receiver or repeater, or move the destination.';
+        result.append(reason);
+      }
     } else {
       say('Potential gains over the start alone. Ranked by additional radio positions, then test points. Gold marks sites, green marks new clear points.');
       for(const r of data.rows){
@@ -195,9 +209,9 @@
       }
     }
     const note=document.createElement('small');
-    note.textContent=data.checked+' terrain paths · '+data.unknown+' unknown. '+(data.legs?'Fewest clear hops in this corridor. Recent LoRa positions add candidate sites. No relay availability or access assumed.':'Compared with up to 20 nearest positioned radios heard over LoRa in 7 days per sector, including relays.')+' Margins below 1 m are fragile.';
+    note.textContent=data.checked+' terrain paths · '+data.unknown+' unknown. '+(data.legs?'Search from both ends with side paths and short final hops. Recent LoRa positions are candidates only.':'Compared with up to 20 nearest positioned radios heard over LoRa in 7 days per sector, including relays.')+' Margins below 1 m are fragile.';
     result.append(note);
-    if(bounds.length>1) map.fitBounds(bounds,{paddingTopLeft:[map.getSize().x>720?365:36,90],paddingBottomRight:[35,50],maxZoom:16});
+    if(bounds.length>1) map.fitBounds(bounds,{paddingTopLeft:[map.getSize().x>720?395:54,90],paddingBottomRight:[54,50],maxZoom:16});
     result.scrollIntoView({block:'nearest'});
   }
   form.onsubmit=async e=>{
@@ -208,7 +222,7 @@
     const query=new URLSearchParams({origin:origin.value,mode:manual()&&el('finish').checked?'finish':mode.value,start_height:el('start').value,mast:el('mast').value,end_height:el('end').value,limit:el('limit').value});
     points.forEach(p=>query.append('point',p.join(',')));
     form.setAttribute('aria-busy','true');el('run').disabled=true;
-    say('Checking terrain paths…');
+    say(mode.value==='route'?'Searching from both ends for the fewest clear hops…':'Checking terrain paths…');
     try{
       const data=await MeshReports.get('/api/bridge?'+query,{timeout:90000,ttl:0});
       if(id===version)show(data);

@@ -117,3 +117,48 @@ def test_recorded_location_adds_a_clear_shortcut(tmp_path, monkeypatch):
     assert [leg["point"] for leg in data["legs"]] == [radio, end]
     assert data["legs"][0]["reported_site"]
     assert not data["legs"][1]["reported_site"]
+
+
+def test_route_can_pass_destination_and_double_back(monkeypatch, tmp_path):
+    start = (40, -86)
+    end = bridge.destination(start, 0, 6)
+    side = bridge.destination(start, 30, 3)
+    beyond = bridge.destination(end, 0, 0.15)
+    allowed = [(start, side), (side, beyond), (beyond, end)]
+
+    def edge(a, b, **kwargs):
+        if not any(
+            bridge._great_circle_distance_m(a, u) < 1 and bridge._great_circle_distance_m(b, v) < 1
+            for u, v in allowed
+        ):
+            return {"verdict": "obstructed"}
+        return flat(a, b)
+
+    monkeypatch.setattr(bridge, "line_of_sight", edge)
+    screen = bridge.Screen(tmp_path, start, 3, 10, 2, 10, [side])
+    # The curve heads east before the last short, southbound approach.
+    path = screen.route(end)
+    assert [leg["km"] for leg in path["legs"]][-1:] == [0.15]
+    assert len(path["legs"]) == 3
+    assert path["direct"]["verdict"] == "obstructed"
+
+
+def test_more_than_ten_relays(tmp_path, monkeypatch):
+    monkeypatch.setattr(bridge, "line_of_sight", flat)
+    start = (40, -86)
+    screen = bridge.Screen(tmp_path, start, 3, 10, 2, 1, [])
+    end = bridge.destination(start, 0, 12)
+    legs = screen.route(end)["legs"]
+    assert len(legs) == 12
+    assert legs[-1]["point"] == end
+    assert all(leg["km"] <= 1 for leg in legs)
+
+
+def test_precheck_can_reject_but_cannot_certify(tmp_path, monkeypatch):
+    a = (40, -86)
+    b = bridge.destination(a, 0, 4)
+    monkeypatch.setattr(bridge.terrain, "_read_verified_tile", lambda *_: b"tile")
+    monkeypatch.setattr(bridge.terrain, "_tile_sample", lambda *_: 100)
+    blocked = bridge.obstacle_check(tmp_path)
+    assert blocked((a, 2), (b, 2), 4000)
+    assert not blocked((a, 20), (b, 20), 4000)

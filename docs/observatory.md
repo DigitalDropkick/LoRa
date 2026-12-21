@@ -139,14 +139,19 @@ private screen. Select the starting radio and verify its pin. Enter antenna
 heights above ground in meters and a maximum single-hop distance in kilometers.
 
 * **Auto · Bridge to a destination** uses one map tap. Numbered dots mark proposed
-  relays, A is the origin and B is the endpoint. The search tests up to 195
-  grid points in forward rows across a corridor up to 4 km wide, plus up to
+  relays, A is the origin and B is the endpoint. The search expands from both ends, allowing sideways
+  hops and backtracking without a fixed relay count. It tests an adaptive
+  grid up to 8 km wide, short approaches from all directions around each
+  endpoint and up to
   24 distinct in-corridor positions reported by radios heard over LoRa in
   seven days. Each reported site is modeled at the proposed repeater height.
   A position can be coarse or mobile and provides no evidence of site access,
   an installed repeater, or permission to use an existing radio. The model
   minimizes clear hops, then maximizes the smallest 60% Fresnel clearance
-  margin. A dashed line means no clear chain was found in this sample.
+  margin. Only fully checked legs are accepted. If no chain is
+  found, A and B remain marked. Terrain coverage, the 80 km endpoint limit,
+  the user hop distance, the sampled grid and a 70 second search budget limit
+  what can be found. A timeout is reported separately.
 * **Manual · Build site by site** checks A → 1 → 2 in tap order. Choose
   **Pick on map**, tap each proposed repeater, then choose **Done**. Up to
   ten pins are supported. Teal lines indicate a clear chain. Orange dashes
