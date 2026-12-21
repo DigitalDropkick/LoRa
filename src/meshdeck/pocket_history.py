@@ -642,9 +642,7 @@ def main():
                 )
             pocket_stations.report(reader, walk)
         except (ValueError, OSError, sqlite3.Error):
-            parser.error(
-                "Choose two receivers and three Eastern stops at least a minute apart"
-            )
+            parser.error("Choose two receivers and three Eastern stops at least a minute apart")
         return
     if args.collector:
         if args.native or args.equipment or args.preview:
