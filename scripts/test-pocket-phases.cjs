@@ -24,6 +24,9 @@ const phase = {
   receiver_moved:true, references_incomplete:true,
 };
 const api = {
+  equipment:{rows:[{title:'Reviewed <device>',lines:['Last confirmed on a private report']}]},
+  record:{original:{},signal_trend:{window:10,end:at,span:360000,total:{low:-90,high:-59},
+    lines:['Range unavailable'],points:[[at-4000,-90,null,true],[at,-59,-63,true]],marks:[[at-2000,'gap',true]]}},
   options:{coverage:[], refresh:[], sites:{}, receivers:[], sync:{outcome:'test'}},
   explore:{total:0, usb_packets:0, counts:[], timeline:[], rows:[],
     isolation:[{timed:true, method:'Synthetic trial.', phases:[phase]}]},
@@ -38,7 +41,14 @@ const api = {
       await page.route('**/*',r=>{
         const url=new URL(r.request().url());
         const item=url.pathname.split('/').pop();
-        if(url.host==='station.invalid' && Object.hasOwn(api,item))return r.fulfill({json:api[item]});
+        if(url.host==='station.invalid' && Object.hasOwn(api,item)){
+          if(item==='equipment' && url.searchParams.get('view')==='claims')
+            return r.fulfill({json:{incomplete:1,rows:[
+              {title:'Self-report only',lines:['No ownership inferred.'],record:17}]}});
+          if(item==='record' && url.searchParams.get('signal_window')==='60')
+            return r.fulfill({json:{signal_trend:{...api.record.signal_trend,window:60,lines:['60 second window']}}});
+          return r.fulfill({json:api[item]});
+        }
         errors.push('unexpected request');
         return r.abort();
       });
@@ -74,9 +84,28 @@ const api = {
       await svg.click();
       assert(Number(await slider.inputValue())>0 && Number(await slider.inputValue())<59);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.locator('#ph-equipment').click({timeout:3000});
+      const records=page.locator('#ph-records');
+      await records.getByText('Reviewed <device>').waitFor({timeout:3000});
+      assert.equal(await records.locator('device').count(),0);
+      await records.locator('select').selectOption('claims');
+      await records.getByText('Incomplete evidence withheld. Check sync coverage.').waitFor({timeout:3000});
+      await records.locator('summary').click();
+      await records.getByText('Original observation').click();
+      const trend=records.locator('.ph-trend');
+      await trend.getByText('Range unavailable').waitFor({timeout:3000});
+      assert(await trend.locator('canvas').isVisible());
+      const point=trend.getByRole('slider');
+      assert((await trend.locator('output').textContent()).includes('after gap'));
+      await point.press('Home');
+      assert((await trend.locator('output').textContent()).includes('-90 dBm · median pending'));
+      await trend.locator('select').selectOption('60');
+      await trend.getByText('60 second window').waitFor({timeout:3000});
+      assert.equal(await trend.locator('select').inputValue(),'60');
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       assert.deepEqual(errors,[]);
       await page.close();
     }
-    console.log('Pocket phases passed on phone and desktop layouts');
+    console.log('Pocket phases, equipment and signal history passed on phone and desktop layouts');
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

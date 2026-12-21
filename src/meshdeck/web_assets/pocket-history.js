@@ -154,31 +154,49 @@
         }catch(e){select.disabled=false;box.append(el('p',e.message));}
       };
       if(signal.points.length){
-        const canvas=el('canvas');canvas.width=1080;canvas.height=344;canvas.setAttribute('role','img');
+        const canvas=el('canvas');canvas.setAttribute('role','img');
         canvas.setAttribute('aria-label','Measured dBm in blue, rolling median in green. Gaps have no connecting lines.');
         box.append(canvas);
-        const c=canvas.getContext('2d'),low=Math.min(-105,signal.total.low-4),high=Math.max(-25,signal.total.high+4);
-        const x=t=>80+(t-signal.end+signal.span)*976/signal.span,y=v=>18+(high-v)*280/(high-low);
-        c.font='22px sans-serif';c.lineWidth=1;
-        for(let v=-100;v<=-40;v+=20){
-          c.fillStyle='#c2cfdd';c.fillText(String(v),10,y(v)+7);c.strokeStyle='#385368';
-          c.beginPath();c.moveTo(80,y(v));c.lineTo(1056,y(v));c.stroke();
+        const seek=el('input'), readout=el('output'), data=signal.points;
+        seek.type='range';seek.min=0;seek.max=data.length-1;seek.value=seek.max;
+        seek.setAttribute('aria-label','Inspect measured signal samples');
+        readout.setAttribute('aria-live','polite');box.append(seek,readout);
+        const low=Math.min(-105,signal.total.low-4),high=Math.max(-25,signal.total.high+4);
+        function paint(){
+          const [t,v,median,cut]=data[Number(seek.value)];
+          readout.textContent=stamp(t)+' · '+v+' dBm · '+(median===null?'median pending':'median '+median+' dBm')
+              +(cut?' · after gap':'');
+          seek.setAttribute('aria-valuetext',readout.textContent);
+          const w=canvas.clientWidth,h=canvas.clientHeight;
+          if(!w||!h)return;
+          const scale=Math.min(3,window.devicePixelRatio||1);
+          canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
+          const c=canvas.getContext('2d');c.scale(scale,scale);
+          const x=time=>44+(time-signal.end+signal.span)*(w-56)/signal.span;
+          const y=level=>10+(high-level)*(h-40)/(high-low);
+          c.font='14px sans-serif';c.lineWidth=1;
+          for(let level=-100;level<=-40;level+=20){
+            c.fillStyle='#c2cfdd';c.fillText(String(level),4,y(level)+5);c.strokeStyle='#385368';
+            c.beginPath();c.moveTo(44,y(level));c.lineTo(w-12,y(level));c.stroke();
+          }
+          for(const [at,,gap] of signal.marks){
+            c.fillStyle=gap?'#f6b95f':'#647e91';c.fillRect(x(at),10,1.5,h-40);
+          }
+          c.fillStyle='#9dcffa';
+          for(const [at,raw] of data)c.fillRect(x(at)-1.5,y(raw)-1.5,3,3);
+          c.beginPath();c.lineWidth=2;c.strokeStyle='#56dda5';let drawing=false;
+          for(const [at,,mid,breakHere] of data){
+            if(breakHere||mid===null)drawing=false;
+            if(mid===null)continue;
+            if(drawing)c.lineTo(x(at),y(mid));else c.moveTo(x(at),y(mid));
+            drawing=true;
+          }
+          c.stroke();c.strokeStyle='#fff';c.beginPath();c.arc(x(t),y(v),5,0,2*Math.PI);c.stroke();
+          c.fillStyle='#c2cfdd';c.fillText('−6 min',44,h-8);c.textAlign='right';
+          c.fillText('Record time',w-12,h-8);
         }
-        for(const [t,,gap] of signal.marks){
-          c.fillStyle=gap?'#f6b95f':'#647e91';c.fillRect(x(t),18,2,280);
-        }
-        c.fillStyle='#9dcffa';
-        for(const [t,v] of signal.points)c.fillRect(x(t)-2,y(v)-2,5,5);
-        c.beginPath();c.lineWidth=4;c.strokeStyle='#56dda5';let drawing=false;
-        for(const [t,,median,cut] of signal.points){
-          if(cut||median===null)drawing=false;
-          if(median===null)continue;
-          if(drawing)c.lineTo(x(t),y(median));else c.moveTo(x(t),y(median));
-          drawing=true;
-        }
-        c.stroke();c.fillStyle='#c2cfdd';c.fillText('−6 min',80,333);c.textAlign='right';
-        c.fillText(stamp(signal.end),1056,333);
-        box.append(el('p','Blue samples in dBm · green rolling median · amber interruptions or motion. Blank time has no usable samples.'));
+        seek.oninput=paint;new ResizeObserver(paint).observe(canvas);paint();
+        box.append(el('p','Blue samples in dBm · green rolling median · white ring selects a sample · amber interruptions or motion. Blank time has no usable samples.'));
       }
     }
     for(const line of signal.lines)box.append(el('p',line));
@@ -299,6 +317,30 @@
       if(o.more)get('ph-pages').append(button('More surveys',()=>surveys(n+1)));
     }catch(e){if(token===generation)root.textContent=e.message;}
   }
+  async function equipment(view='cameras'){
+    const token=++generation, root=get('ph-records');
+    for(const id of ['ph-coverage','ph-timeline','ph-route','ph-pages','ph-records'])get(id).replaceChildren();
+    get('ph-state').textContent='Known equipment · private history across saved surveys';
+    const label=el('label','Show '), choose=el('select');
+    for(const [key,name] of [['cameras','Owner-confirmed cameras'],['setup','Setup history'],
+        ['claims','Self-reported camera types on known interfaces'],['range','Measured calibrations'],
+        ['corrected','Withdrawn evidence']])choose.add(new Option(name,key));
+    choose.value=view;choose.onchange=()=>equipment(choose.value);label.append(choose);root.append(label);
+    root.append(el('p','Review links and correct evidence in Pocket → Known equipment. Setup signals stay historical. A product type alone cannot identify a physical camera.'));
+    try{
+      const report=await request('equipment',{view});if(token!==generation)return;
+      if(report.incomplete)root.append(el('p','Incomplete evidence withheld. Check sync coverage.'));
+      if(!report.rows.length)root.append(el('p','No matching shared evidence. A missing report does not establish absence.'));
+      for(const r of report.rows){
+        const item=disclosure(r.title,r.lines);item.className='ph-record';
+        if(r.record){
+          const content=el('div');
+          item.append(button('Original observation',()=>details(content,r.record)),content);
+        }
+        root.append(item);
+      }
+    }catch(e){if(token===generation)root.append(el('p',e.message));}
+  }
   async function nativeFiles(n=0){
     const token=++generation,root=get('ph-records'),pages=get('ph-pages');
     for(const id of ['ph-coverage','ph-timeline','ph-route','ph-pages','ph-records'])get(id).replaceChildren();
@@ -347,6 +389,7 @@
     review=sub==='review';
     if(!initialized){initialized=true;
       if(get('ph-preview-check'))get('ph-preview-check').onclick=readPreview;
+      if(get('ph-equipment'))get('ph-equipment').onclick=()=>equipment();
       get('ph-native').onclick=()=>nativeFiles();get('ph-surveys').onclick=()=>surveys();get('ph-form').onsubmit=e=>{e.preventDefault();page=0;load();};
       get('ph-clear').onclick=()=>{get('ph-form').reset();page=0;installation='';load();};}
     try{

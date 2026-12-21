@@ -326,6 +326,7 @@ def create_app(
         kind: Literal[
             "options",
             "preview",
+            "equipment",
             "explore",
             "record",
             "route",
@@ -352,6 +353,13 @@ def create_app(
                     if kind == "home-roster":
                         return home_signals.roster(db)
                     return home_signals.report(db, p)
+            if kind == "equipment":
+                if p.keys() - {"view"}:
+                    raise ValueError("Invalid equipment filter")
+                return JSONResponse(
+                    history.equipment(p.get("view", "cameras")),
+                    headers={"Cache-Control": "no-store"},
+                )
             if kind == "preview":
                 if p:
                     raise ValueError("Handset preview takes no arguments")

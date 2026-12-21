@@ -115,3 +115,42 @@ the overlay and returns to the previous view. A private link ending in
 ### Delivery within a survey
 
 **Explore → Whole survey** shows four chronological portions of one verified BLE or Android Wi-Fi listener interval lasting at least four minutes. Each portion reports fresh readings, seconds containing a measurement, and the longest gap including its edges. Cache rows are excluded. A missing comparison can indicate limited history, a filter, multiple listener intervals or unreliable timing. A decline cannot establish a cause. Check fixed references, charging and operating receipts. The same measurement rule is shared with the private Pocket Sweep audit.
+
+## Operator equipment review and signal history
+
+The Pocket history page includes **Camera and range review**. Its private, read-only equipment endpoint accepts a single `view` filter. In the terminal, use the same history directory as the station reader.
+
+```sh
+python -m meshdeck.pocket_history --folder "$history" --equipment cameras
+python -m meshdeck.pocket_history --folder "$history" --equipment setup
+python -m meshdeck.pocket_history --folder "$history" --equipment claims
+python -m meshdeck.pocket_history --folder "$history" --equipment range
+python -m meshdeck.pocket_history --folder "$history" --equipment corrected
+python -m meshdeck.pocket_history --folder "$history" --record "$id" --signal-window 60
+```
+
+A compatible Pocket sender includes only explicitly shared camera and trial facts in
+`inventory-share/v1/` receipts. It omits private review notes, scope names and local-only forms.
+The existing registry retains its own sharing rules. A gap in the receipt sequence withholds the
+profile. Withdrawal in Pocket appends a correction. Already shared evidence remains historical.
+A current verified association requires an exact, undisputed interface in that installation.
+Setup AP and BLE marks remain temporary. Client association is as of the dated AP report. RSSI
+from that report was measured at the AP. DHCP and an AP broadcast do not confirm an association.
+
+The claims filter examines up to 128 saved readings per source on each approved Wi-Fi
+interface. A camera type describes the transmitter's report. It cannot establish a security
+role, current recording or ownership. A BSS Load count covers one advertised BSS and channel
+utilization includes other activity. An explicit temporary association restriction has its own
+explanation. An absent restriction leaves admission unknown. Replayed projections require
+the matching original reference. An unsupported projection never rewrites a source row.
+
+Open an individual signal reading to inspect its six-minute trace. Adjust the rolling median
+window or step through measured samples. A gap breaks the line. The display keeps events and
+measurement time separate. The reader compares empirical bands and log fits on held-out stops,
+with a separate changed-orientation challenge. Missing profile context, a failed fit or a
+historical stop cannot supply a current distance. RSSI alone cannot supply bearing.
+
+The views use the existing read-only schema. No radio, import or service action is triggered
+by viewing them. A prior reader can still open the same history. The station tests use synthetic
+profiles, incomplete sequences, explicit corrections, an access guard and both phone and desktop
+browser widths. Physical calibration and camera trials remain separate acceptance steps.

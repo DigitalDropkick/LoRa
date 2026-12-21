@@ -21,6 +21,7 @@ from .pocket_coverage import (
 )
 from .pocket_dwell import attach_dwell, ble_during_wifi, evidence, survey_dwell, verified
 from .pocket_environment import changes, environment, period_hint
+from .pocket_equipment import VIEWS, inventory
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
 from .pocket_preview import preview
@@ -323,6 +324,11 @@ class PocketHistory:
                 "zone": "America/New_York",
             }
 
+    def equipment(self, view="cameras"):
+        with self.open() as db:
+            db.execute("BEGIN")
+            return inventory(db, view)
+
     def record(self, id, signal_window=10):
         with self.open() as db:
             db.execute("BEGIN")
@@ -571,6 +577,9 @@ def main():
         choices=pocket_trend.WINDOWS,
         help="Rolling median seconds for --record (default 10)",
     )
+    parser.add_argument(
+        "--equipment", choices=VIEWS, help="Station equipment review from owner-shared evidence"
+    )
     args = parser.parse_args()
     if args.signal_window is not None and args.record is None:
         parser.error("--signal-window requires --record")
@@ -579,6 +588,35 @@ def main():
     ):
         parser.error("--phase-traces requires a survey selected with --session")
     reader = PocketHistory(args.folder)
+    if args.equipment:
+        if (
+            args.record is not None
+            or args.native
+            or args.preview
+            or args.surveys
+            or args.start
+            or args.end
+            or args.source
+            or args.address
+            or args.session
+            or args.installation
+            or args.clock != "recording"
+            or args.page != "0"
+        ):
+            parser.error("--equipment accepts only --folder and one review category")
+        report = reader.equipment(args.equipment)
+        print("Known equipment ·", args.equipment, "· owner-shared history")
+        for entry in report["rows"]:
+            print(entry["title"])
+            for line in entry["lines"]:
+                print("  ", line)
+            if entry.get("record"):
+                print("  Original observation · --record", entry["record"])
+        if not report["rows"]:
+            print("No matching shared evidence. A missing report does not imply absence.")
+        if report["incomplete"]:
+            print(report["incomplete"], "incomplete records withheld")
+        return
     if args.surveys:
         if (
             args.source
