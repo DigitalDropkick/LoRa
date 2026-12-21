@@ -64,3 +64,33 @@ The summary requires a closed recorder receipt with paired-callback accounting a
 Partial filters and older records that lack this evidence omit the summary. An entire capture without a linked beacon cannot establish a timing match. A registered listener can miss broadcasts. Band order, screen state, traffic and workload can all affect the result.
 
 In **Find a survey** and `--surveys`, the requested field source distinguishes Bluetooth LE, Classic, Android Wi-Fi and the earlier combined option. The label comes from a known choice in the matching survey header. Select the survey to check actual measurements and coverage. An older header without these fields stays generic.
+
+## Pocket routes on the station map
+
+Open **Map → Pocket routes** beside **Nodes in view**. Choose an Eastern calendar day and
+**All runs**, **LoRa + GPS**, or one start time. **Fit route** centers the receiver tracks.
+**Fit guides** includes known origins. Tap a colored start time to isolate a run. On a phone,
+fitting the map folds the panel away. Tap **Pocket routes** to reopen it. **Hide** clears
+the overlay and returns to the previous view. A private link ending in
+`#/map?pocket=YYYY-MM-DD` opens that day. **Reload day** picks up newly synchronized runs.
+
+- Solid colored tracks have a receiver. Dashed tracks are GPS only. A line ends at a
+  session boundary, an invalid point, a non-increasing timestamp or a gap over 15 seconds.
+  The last fix is where recording ended. It need not be the end of a journey.
+- Gold dots mark receiver fixes paired with fresh, local USB packet events. A number
+  groups nearby receptions at this zoom. Tap it or use **Browse packets** to step
+  through them. Select an origin to filter the dots and guides. Counts at the top
+  still describe all packets in the selected runs.
+- Dotted gold guides connect receiver fixes to the latest known origin positions.
+  The station's observed link lines stay on their own layer. A guide cannot establish
+  a relay path, direct contact, two-way communication or the origin location at that time.
+  Missing origin positions stay in the list. RSSI and SNR describe reception at the
+  local radio. A relay byte can match multiple radios.
+- The overlay uses the existing private history and local basemaps. **Precise map**
+  shares the station map's precision control. With precision off, coordinates round
+  to 0.01 degrees. Turn it on privately for street-level detail. Hide the overlay
+  before choosing an online map.
+- The day includes runs starting that day and overlapping runs starting the previous
+  day. Receiver time determines the day for a packet. Fix time determines the day for
+  a GPS sample. Truncated results and unavailable packet details are flagged. MQTT,
+  historical packets and normalized mirrors add no markers.
