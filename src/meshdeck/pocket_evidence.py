@@ -388,11 +388,13 @@ def experiment_samples(db, installation, session, phases, chosen):
     starts = [p["at"] for p in phases]
     samples = [defaultdict(list) for _ in phases]
     counts = [0] * len(starts)
+    timing = [dict(late=0, clock=0, checked=0) for _ in starts]
     if len(starts) < 2:
-        return counts, samples
+        return counts, samples, timing
+    read = originals(db, private=True)
     address = "address" if chosen else "NULL"
-    for t, addr, rssi in db.execute(
-        f"""SELECT journal,{address},rssi FROM reading WHERE installation=? AND session=?
+    for t, addr, rssi, ident in db.execute(
+        f"""SELECT journal,{address},rssi,id FROM reading WHERE installation=? AND session=?
         AND source='Bluetooth LE' AND category='advertisement'
         AND journal>=? AND journal<? AND rssi IS NOT NULL""",
         (installation, session, starts[0], starts[-1]),
@@ -401,7 +403,16 @@ def experiment_samples(db, installation, session, phases, chosen):
         counts[index] += 1
         if addr in chosen and number(rssi, -127, 126):
             samples[index][addr].append((t, rssi))
-    return counts, samples
+            raw = read(ident, installation)
+            if isinstance(raw, dict):
+                cb = raw.get("callback_ms")
+                if type(cb) is int:
+                    timing[index]["checked"] += 1
+                    timing[index]["late"] += int(cb >= starts[index + 1])
+                shift = raw.get("wall_change_ms")
+                if type(shift) is int and abs(shift) >= 2000:
+                    timing[index]["clock"] += 1
+    return counts, samples, timing
 
 
 def measure(address, choice, samples, lo, hi, baseline):
@@ -474,7 +485,7 @@ def experiments(db, installation, session, isolation=None):
             continue
         chosen = selected(test)
         ref_count = sum(role == "reference" for role, _ in chosen.values())
-        counts, samples = experiment_samples(db, installation, session, phases, chosen)
+        counts, samples, timing = experiment_samples(db, installation, session, phases, chosen)
         result = dict(
             id=test.get("id"),
             session=session,
@@ -520,6 +531,12 @@ def experiments(db, installation, session, isolation=None):
                     "Simultaneous reference changes" if shifted >= 2 else "Reference changed"
                 )
                 line += f" · {shifted}/{usable} shifted ≥6 dB"
+            if timing[i]["late"]:
+                line += f" · {timing[i]['late']} selected callbacks crossed the phase boundary"
+            if timing[i]["clock"]:
+                issue = (
+                    issue + " · " if issue else ""
+                ) + "Recorder clock shifted. Repeat this phase."
             if issue:
                 line += " · " + issue
             output.append(line)

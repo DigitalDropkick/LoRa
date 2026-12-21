@@ -141,6 +141,8 @@
     try{const r=await request('record',{id});const pre=el('pre',JSON.stringify(r.original,null,2));root.replaceChildren();
       interpretation(root,r.interpretation);
       if(r.dwell)root.append(el('p',r.dwell.line));
+      for(const line of r.history_notes||[])root.append(el('p',line));
+      for(const line of r.environment?.lines||[])root.append(el('p',line));
       const a=r.nearby_samples;
       if(a){
         root.append(el('p','Same survey, site and receiver · up to 5 minutes through this reading · raw median '+
@@ -184,8 +186,8 @@
         if(result.ble_wifi_lines?.length)get('ph-coverage').append(
           disclosure('BLE readings during native Wi-Fi',result.ble_wifi_lines));
         const receipt=result.capture;
+        for(const line of result.coverage_lines||[])get('ph-coverage').append(el('p',line));
         if(receipt){
-          for(const line of result.coverage_lines||[])get('ph-coverage').append(el('p',line));
           if(receipt.source){
             get('ph-coverage').append(el('p','Last callback '+stamp(receipt.last_callback_ms)+
               ' · latest saved measurement '+stamp(receipt.committed_measurement_ms)+
@@ -242,7 +244,7 @@
         const kind=row.kind==='field_run'?'Field survey'+(row.field_source?' · '+row.field_source:''):
           row.kind==='receiver_run'?'Receiver survey':row.kind;
         const label=stamp(row.started)+' · '+kind+' · '+(row.antenna||row.site||'Unassigned');
-        root.append(button(label+(row.gps_summary?' · '+row.gps_summary:''),()=>{
+        root.append(button(label+(row.gps_summary?' · '+row.gps_summary:'')+(row.coverage_note?' · '+row.coverage_note:''),()=>{
         f.reset();installation=row.installation;f.elements.session.value=row.session;page=0;
         if(review)location.hash='/pocket/explore';else load();}));}
       if(!o.rows.length)root.append(el('p','No survey summaries started in this interval.'));
@@ -306,7 +308,10 @@
         select('category',[...new Set(o.coverage.map(x=>x.category))].map(x=>[x,x]));
         select('site',Object.entries(o.sites));select('receiver',o.receivers.map(x=>[x,x]));
         const status=o.sync.outcome||o.refresh[0]?.outcome||'historical checkpoint';
-        get('ph-sync').textContent='Station sync · '+status+' · last verified '+stamp(o.sync.last_success_ms||o.refresh[0]?.last_success)+'. USB packets and their LoRa copies are separate journal rows.';}
+        get('ph-sync').textContent='Station sync · '+status+' · last verified '+stamp(o.sync.last_success_ms||o.refresh[0]?.last_success)+'. USB packets and their LoRa copies are separate journal rows.';
+        const measurements=Object.entries(o.latest_measurements||{});
+        if(measurements.length)get('ph-sync').append(el('br'),el('span',
+          'Latest measurements · '+measurements.map(([source,t])=>source+' '+stamp(t)).join(' · ')));}
       page=0;await load();
     }catch(e){get('ph-state').replaceChildren(el('span',e.message+' '),button('Retry',()=>open(sub)));}
   }

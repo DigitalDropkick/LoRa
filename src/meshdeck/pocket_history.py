@@ -19,6 +19,7 @@ from .pocket_coverage import (
     receiver_coverage,
 )
 from .pocket_dwell import attach_dwell, ble_during_wifi, evidence, survey_dwell, verified
+from .pocket_environment import changes, environment, period_hint
 from .pocket_evidence import enrich, experiments, receiver_route, stamp
 from .pocket_interpretation import attach, recent
 from .pocket_preview import preview
@@ -105,6 +106,7 @@ class PocketHistory:
 
     def options(self):
         with self.open() as db:
+            db.execute("BEGIN")
             grouped = [
                 dict(x)
                 for x in db.execute(
@@ -141,6 +143,18 @@ class PocketHistory:
                 status = {"outcome": "status unavailable"}
             return {
                 "coverage": grouped,
+                "latest_measurements": {
+                    row[0]: row[1]
+                    for row in db.execute(
+                        "SELECT r.source,max(CASE WHEN r.source='USB receiving radio' "
+                        "THEN r.event ELSE r.journal END) FROM reading r NOT INDEXED WHERE ("
+                        + MEASURED
+                        + " OR (r.source='USB receiving radio' AND r.category='fresh'"
+                        " AND r.event>0)"
+                        " OR (r.source='Handset location provider' AND r.category='fix')) "
+                        "AND r.journal>0 GROUP BY r.source"
+                    )
+                },
                 "sites": SITES,
                 "refresh": last,
                 "sync": status,
@@ -261,6 +275,9 @@ class PocketHistory:
             attach(db, rows)
             evidence = clues(db, inst, cond, args, scope, PROTOCOL)
             receipt = capture(db, inst, p.get("session"), p)
+            hint = period_hint(db, inst, p.get("session"))
+            if hint and receipt and "source" in receipt:
+                receipt["status"] = "Original final receipt · period history only"
             timing = []
             if any(c["source"] == "Native Wi-Fi" for c in counts):
                 timing = survey_dwell(db, self.folder, inst, p.get("session"))
@@ -292,7 +309,7 @@ class PocketHistory:
                 "ble_wifi_lines": ble_during_wifi(db, self.folder, inst, p, receipt),
                 "broadcast_counts": evidence,
                 "broadcast_lines": clue_lines(evidence),
-                "coverage_lines": coverage_lines(receipt),
+                "coverage_lines": ([hint] if hint else []) + coverage_lines(receipt),
                 "resolved_installation": inst,
                 "ambiguous_session": ambiguous,
                 "usb_packets": sum(
@@ -326,6 +343,13 @@ class PocketHistory:
             enrich(db, [out])
             attach(db, [out])
             attach_dwell(db, self.folder, out)
+            out["history_notes"] = changes(db, out)
+            note = period_hint(db, out["installation"], out["session"])
+            if note:
+                out["history_notes"].insert(0, note)
+            details = environment(db, out)
+            if details:
+                out["environment"] = details
             recent(db, out, JOIN, SITE)
             return out
 
@@ -429,6 +453,8 @@ class PocketHistory:
                 )
             ]
             for r in rows[:40]:
+                if hint := period_hint(db, r["installation"], r["session"]):
+                    r["coverage_note"] = hint
                 if r["kind"] == "receiver_run":
                     lines = receiver_coverage(db, r["installation"], r["session"])
                     if lines:
@@ -502,6 +528,8 @@ def print_sync(reader):
         "· last success",
         stamp(sync["sync"].get("last_success_ms") or last.get("last_success")),
     )
+    for src, t in sync.get("latest_measurements", {}).items():
+        print("  Latest measurement ·", src, stamp(t))
 
 
 def main():
@@ -565,6 +593,8 @@ def main():
             ):
                 selection = f"--installation {scope[0]} --session {scope[1]}"
             print(stamp(entry["started"]), entry.get("gps_summary", label), "·", selection)
+            if entry.get("coverage_note"):
+                print("  ", entry["coverage_note"])
         if listing["more"]:
             print("Next survey page · --surveys --page", max(0, int(args.page)) + 1)
         return
@@ -621,6 +651,10 @@ def main():
             "· receiver",
             row["receiver"] or "unspecified",
         )
+        for line in row.get("history_notes", []):
+            print(line)
+        for line in row.get("environment", {}).get("lines", []):
+            print(line)
         samples = row.get("nearby_samples")
         if samples:
             level = str(samples["median"]) + " dBm" if samples["n"] else "unavailable"

@@ -1,5 +1,22 @@
 # Pocket History in the Observatory
 
+## Environment evidence
+
+**Pocket History → Explore → Whole survey** distinguishes a final recorder receipt from the range retained in a period export. Check the latest measurement for each source separately from the last successful sync. Check **Phone health** for coverage and optional motion hints. Missing samples, delayed boundaries, tilt and clock changes limit conclusions. **BLE readings during native Wi-Fi** requires actual overlapping holds. Sparse or interrupted holds are inconclusive.
+
+A selected Wi-Fi original can carry BSS Load. If the optional private replay tables are present, the reader checks the original signature, session, member digest, offset, measurement time and frequency before presenting the archived report. Each reported station count concerns only that BSS. Repeated advertisements can represent one report. Platform caches retain their cache label. An element list cannot supply utilization. Missing coverage, absent elements and zero values remain distinct.
+
+Use the same private index for the terminal. Run the following on an authorized host.
+
+~~~sh
+python -m meshdeck.pocket_history --folder "$PRIVATE_HISTORY" --record "$RECORD_ID"
+python -m meshdeck.pocket_history --folder "$PRIVATE_HISTORY" --installation "$INSTALL" --session "$SESSION"
+~~~
+
+Older v1 databases continue to work. Optional period, environment and change tables are produced by the private Pocket writer and offline replay tools. A clipped slice does not replace an authoritative header. Preserve the preceding snapshot and complete any paused reindex on a staging copy before publication. No radio operations or automatic changes to trust, Home expectations or site membership are part of this reader.
+
+**Home signals → Compare three stops** needs independently confirmed movement times. Keep the same reference fixed and review all three windows before drawing conclusions. **Map → Pocket routes** uses phone fixes and fresh USB events. A dotted origin guide and a relay byte cannot establish the intermediate route. Signal strength belongs to the last received link. Normalized packet copies do not add another reception.
+
 Open **Pocket History → Explore**, or **More → Pocket History** on a narrow screen. Filter by Eastern date or range, source, classification, site, receiving radio or survey. Choose Find a survey for a list ordered by start time. Opening **Whole survey** clears date filters and retains installation and session identity, so earlier radio timestamps do not hide replayed packets carried in a later survey. Raw evidence opens on demand. The route uses measured receiver fixes and fresh USB packet markers. Handset fix totals, mirrored LoRa observations and eligible station positions have separate meanings.
 
 **New to baseline** groups exact measured identities by source and address within the selected site. Registry and expectation editing remain in DD Pocket. A first recorded appearance is an observation with current coverage. Repeated or unknown identities carry no automatic ownership or security judgement.

@@ -5,6 +5,7 @@ from itertools import pairwise
 from statistics import median
 
 from . import radio_id
+from .pocket_environment import receiver_context
 from .pocket_evidence import originals, stamp
 from .pocket_interpretation import attach
 
@@ -239,6 +240,9 @@ def _instrument(rows, source):
         samples[tick] = row
     ordered = sorted(samples)
     out = {"count": len(ordered)}
+    context = receiver_context(samples[t] for t in ordered)
+    if context:
+        out["receiver_context"] = context
     # A health tick can lack either platform reading. Preserve the denominator
     # separately so missing values never become battery or interactive time.
     power = [row.get("plugged") for row in samples.values()]
@@ -338,6 +342,21 @@ def _instrument_lines(data):
     if h := data.get("thermal_status"):
         parts.append(f"peak Android thermal status {h['high']}")
     lines = [" · ".join(parts)]
+    if c := data.get("receiver_context"):
+        motion = c.get("motion", {})
+        lines.append(
+            f"Receiver motion · {c.get('intervals', 0)} intervals · "
+            f"{motion.get('variation', 0)} varied · {motion.get('quiet', 0)} quiet · "
+            f"{motion.get('unknown', 0)} unknown · "
+            f"{c.get('tilt', {}).get('changed', 0)} tilt changes"
+            f" · {c.get('clock_changes', 0)} clock shifts · {c.get('unverified', 0)} unverified. "
+            "Quiet alone cannot establish a fixed receiver."
+        )
+        if c.get("position"):
+            lines.append(
+                "GPS accuracy samples · "
+                + " · ".join(f"{key.replace('_', ' ')} {n}" for key, n in c["position"].items())
+            )
     observed = []
     for label, key, total in (
         ("external power", "external_power_count", "power_samples"),
