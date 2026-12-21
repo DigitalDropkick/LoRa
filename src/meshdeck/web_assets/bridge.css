@@ -20,3 +20,9 @@
 #bridge-form{grid-template-columns:minmax(0,1fr)}
 .map-float-tr:has(#map-layers-panel:not(.hidden)){z-index:755}
 #map-layers-panel{max-height:min(62dvh,490px)}
+#bridge-live{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:13px}
+#bridge-live span{flex:1}
+#bridge #bridge-last{display:flex;align-items:center;gap:8px}
+#bridge #bridge-last[hidden]{display:none}
+#bridge #bridge-finish{width:auto;min-height:18px}
+#bridge .bridge-actions{flex-wrap:wrap}

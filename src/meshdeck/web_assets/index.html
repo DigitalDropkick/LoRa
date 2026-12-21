@@ -175,16 +175,20 @@
       </div>
       <section id="bridge" class="hidden" aria-label="Relay planner">
         <header><strong>Relay planner</strong><button id="bridge-fold">Hide</button><button id="bridge-close">Close</button></header>
+        <div id="bridge-live" hidden><span role="status"></span><button type="button" id="bridge-back">Undo</button></div>
         <div id="bridge-body">
           <form id="bridge-form">
             <button type="button" id="bridge-precise">Show precise locations on this screen</button>
             <label>Start at<select id="bridge-origin" required></select></label>
             <small id="bridge-source"></small>
             <label>Plan<select id="bridge-mode">
-              <option value="route">Bridge to a destination</option>
+              <option value="route">Auto · Bridge to a destination</option>
+              <option value="chain">Manual · Build site by site</option>
               <option value="sites">Compare up to 10 sites</option>
               <option value="compass">North · East · South · West</option>
             </select></label>
+            <small id="bridge-help"></small>
+            <label id="bridge-last" hidden><input type="checkbox" id="bridge-finish">Last pin is the receiver</label>
             <div class="bridge-grid">
               <label>Start (m)<input id="bridge-start" required type="number" step="any" min="0.1" max="100" value="2"></label>
               <label>Repeater (m)<input id="bridge-mast" required type="number" step="any" min="0.1" max="100" value="10"></label>
@@ -195,7 +199,7 @@
             <div class="bridge-actions"><button type="button" id="bridge-pick">Pick on map</button><button type="button" id="bridge-undo">Undo</button><button class="primary-action" id="bridge-run">Calculate</button></div>
           </form>
           <div id="bridge-result" role="status"></div>
-          <small>915 MHz · 60% Fresnel clearance · Terrain only. Trees, buildings, interference, site access and actual radio performance need field checks.</small>
+          <small>915 MHz · 60% Fresnel clearance · Terrain estimate. Trees, buildings, interference, site access and actual radio performance need field checks.</small>
         </div>
       </section>
       <!-- Dynamic Legend -->

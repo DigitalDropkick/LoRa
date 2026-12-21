@@ -138,11 +138,22 @@ In **Map → Tools → Plan a bridge · Compare sites**, enable precise location
 private screen. Select the starting radio and verify its pin. Enter antenna
 heights above ground in meters and a maximum single-hop distance in kilometers.
 
-* **Bridge to a destination** uses one map tap. Numbered dots mark proposed
+* **Auto · Bridge to a destination** uses one map tap. Numbered dots mark proposed
   relays, A is the origin and B is the endpoint. The search tests up to 195
-  candidate points in forward rows across a corridor up to 4 km wide. It
+  grid points in forward rows across a corridor up to 4 km wide, plus up to
+  24 distinct in-corridor positions reported by radios heard over LoRa in
+  seven days. Each reported site is modeled at the proposed repeater height.
+  A position can be coarse or mobile and provides no evidence of site access,
+  an installed repeater, or permission to use an existing radio. The model
   minimizes clear hops, then maximizes the smallest 60% Fresnel clearance
   margin. A dashed line means no clear chain was found in this sample.
+* **Manual · Build site by site** checks A → 1 → 2 in tap order. Choose
+  **Pick on map**, tap each proposed repeater, then choose **Done**. Up to
+  ten pins are supported. Teal lines indicate a clear chain. Orange dashes
+  indicate failed or unknown legs. Gray dashes mark clear legs isolated by
+  an earlier break. **Undo** removes the latest pin. By default every pin
+  uses the repeater height. Select **Last pin is the receiver** to recalculate
+  the final leg at the receiver height. **Add sites** continues the chain.
 * **Compare up to 10 sites** keeps each tap. Choose **Show → Calculate** to
   compare independent proposals. Undo removes the most recent point.
 * **North · East · South · West** checks 63 sites per sector. Each candidate

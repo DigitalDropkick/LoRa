@@ -481,7 +481,7 @@ def create_app(
 
     @app.get("/api/bridge")
     def bridge(
-        mode: Literal["route", "sites", "compass"],
+        mode: Literal["route", "sites", "compass", "chain", "finish"],
         origin: str = Query(..., pattern=r"^![0-9a-f]{8}$"),
         point: Annotated[list[str] | None, Query(max_length=10)] = None,
         start_height: float = Query(2, ge=0.1, le=100),

@@ -20,7 +20,11 @@
   }
   map.on('meshdeck:render',sharedPin);
   sharedPin();
-  const say=text=>{result.textContent=text;};
+  const manual=()=>mode.value==='chain';
+  const say=text=>{
+    result.textContent=text;
+    el('live').querySelector('span').textContent=text;
+  };
   const label=p=>p.map(x=>x.toFixed(5)).join(', ');
   function fold(on) {
     box.classList.toggle('folded',on);
@@ -28,24 +32,40 @@
   }
   function pick(on){
     picking=on;
+    el('live').hidden=!on||!manual();
+    el('back').disabled=!points.length;
     box.parentElement.classList.toggle('bridge-picking',on);
     box.querySelector('strong').textContent=on?(mode.value==='route'?'Tap destination':points.length+' sites · Tap to add'):'Relay planner';
     fold(on);
+    if(on)el('fold').textContent='Done';
   }
   function pin(p,name) {
     L.marker(p,{icon:L.divIcon({className:'bridge-pin',html:name,iconSize:[28,28]}),interactive:false}).addTo(layer);
   }
   function reset(clear=false){
+    el('last').hidden=!manual();
+    el('help').textContent=({
+      route:'Tap one endpoint. Search for the fewest clear hops using terrain and recent radio positions.',
+      chain:'Tap each relay in order. Each leg starts at the previous pin. Choose Done to review or mark the last pin as the receiver.',
+      sites:'Each site is checked independently from the same starting radio.',
+      compass:'Find one candidate in each direction from the start.'
+    })[mode.value];
     version++;
     form.removeAttribute('aria-busy');
     el('run').disabled=false;
-    if(clear) points=[];
+    if(clear){points=[];el('finish').checked=false;}
     layer.clearLayers();
     points.forEach((p,i)=>pin(p,i+1));
     const compass=mode.value==='compass';
     el('pick').hidden=compass;
     el('undo').hidden=compass;
     el('undo').disabled=!points.length;
+    el('back').disabled=!points.length;
+    el('pick').textContent=manual()&&points.length?'Add sites':'Pick on map';
+    if(manual()){
+      say(points.length?'Calculate to check the chain.':'Tap the first repeater site.');
+      return;
+    }
     say(compass?'Search 63 sites per direction.':points.length?points.length+' selected. Calculate to compare.':'Choose a point on the map.');
   }
   function source(){
@@ -75,19 +95,37 @@
   origin.onchange=()=>{source();reset(true);};
   mode.onchange=()=>reset(true);
   form.oninput=()=>reset();
-  el('undo').onclick=()=>{points.pop();reset();};
+  function undo(){
+    points.pop();reset();
+    if(manual()&&points.length)form.requestSubmit();
+    if(picking)pick(true);
+  }
+  el('back').onclick=el('undo').onclick=undo;
+  el('finish').onchange=()=>{if(points.length)form.requestSubmit();};
   function ready(){
     if(!precise.checked){say('Enable Layers → Show precise locations first.');return false;}
     return form.reportValidity();
   }
-  el('pick').onclick=()=>{if(ready())pick(true);};
+  el('pick').onclick=()=>{
+    if(!ready())return;
+    if(mode.value!=='route'&&points.length>=10){say('Ten sites selected. Undo to change the last one.');return;}
+    pick(true);
+  };
   map.on('click',e=>{
-    if(!picking||!precise.checked)return;
+    if(!picking||!precise.checked||points.length>=10||form.hasAttribute('aria-busy'))return;
+    if(manual()){
+      const start=state.nodes.find(n=>n.id===origin.value)?.position;
+      const prev=points.at(-1)||[start.latitude,start.longitude];
+      if(map.distance(prev,e.latlng)<50){say('Move at least 50 m from the previous pin.');return;}
+    }
     if(mode.value==='route')points=[];
     points.push([e.latlng.lat,e.latlng.lng]);
     reset();
     if(mode.value==='route'){pick(false);form.requestSubmit();}
-    else pick(points.length<10);
+    else {
+      pick(points.length<10);
+      if(manual())form.requestSubmit();
+    }
   });
   const describe=s=>s.km+' km · '+s.verdict+(s.margin==null?'':' · '+s.margin+' m margin');
   function line(a,b,clear){
@@ -100,20 +138,44 @@
     b.onclick=()=>{fold(true);map.setView(p,16);};
     result.append(b);
   }
+  function showChain(data){
+    const broken=data.first_break;
+    let from=data.origin;
+    for(const [i,leg] of data.chain.entries()){
+      const clear=leg.verdict==='clear';
+      const color=leg.reachable?'#55ded1':clear?'#a8b3c3':'#ff945e';
+      const name=(i||'A')+' → '+(i+1);
+      const caption=name+' · '+describe(leg)+(clear&&!leg.reachable?' · isolated':'');
+      L.polyline([from,leg.point],{color,weight:4,dashArray:leg.reachable?null:'6 5'})
+        .bindTooltip(caption).addTo(layer);
+      pin(leg.point,i+1);
+      row(leg.point,caption+' · '+leg.height+' m antenna',!leg.reachable||leg.margin<1);
+      from=leg.point;
+    }
+    const last=data.chain.at(-1);
+    const summary=(broken?'Break at pin '+broken:'Clear through pin '+data.chain.length)+
+      ' · Last leg '+describe(last)+(broken&&!last.reachable&&last.verdict==='clear'?' · isolated':'');
+    const note=document.createElement('strong');
+    note.textContent=summary;
+    result.prepend(note);
+    el('live').querySelector('span').textContent=summary;
+    if(!picking)result.scrollIntoView({block:'nearest'});
+  }
   function show(data){
     layer.clearLayers();
     pin(data.origin,'A');
+    if(data.chain){result.replaceChildren();showChain(data);return;}
     const bounds=[data.origin];
     if(data.legs){
       const legs=data.legs;
       say((legs.length?(legs.length-1)+' repeaters · '+legs.length+' hops':'No clear chain found')+
-        ' · '+data.km+' km · '+data.candidates+' candidate sites. Direct path: '+describe(data.direct)+'.');
+        ' · '+data.km+' km · '+data.candidates+' sites including '+data.reported_sites+' reported positions. Direct path: '+describe(data.direct)+'.');
       let from=data.origin;
       legs.forEach((s,i)=>{
         const last=i===legs.length-1;
         line(from,s.point,true);pin(s.point,last?'B':i+1);
         bounds.push(s.point);
-        row(s.point,(last?'Destination':'Relay '+(i+1))+' · '+describe(s),s.margin<1);
+        row(s.point,(last?'Destination':'Relay '+(i+1))+' · '+describe(s)+(s.reported_site?' · reported location':''),s.margin<1);
         from=s.point;
       });
       if(!legs.length){pin(points[0],'B');bounds.push(points[0]);line(from,points[0],false);}
@@ -133,7 +195,7 @@
       }
     }
     const note=document.createElement('small');
-    note.textContent=data.checked+' terrain paths · '+data.unknown+' unknown. '+(data.legs?'Fewest clear hops in the sampled corridor.':'Compared with up to 20 nearest positioned radios heard over LoRa in 7 days per sector, including relays.')+' Margins below 1 m are fragile.';
+    note.textContent=data.checked+' terrain paths · '+data.unknown+' unknown. '+(data.legs?'Fewest clear hops in this corridor. Recent LoRa positions add candidate sites. No relay availability or access assumed.':'Compared with up to 20 nearest positioned radios heard over LoRa in 7 days per sector, including relays.')+' Margins below 1 m are fragile.';
     result.append(note);
     if(bounds.length>1) map.fitBounds(bounds,{paddingTopLeft:[map.getSize().x>720?365:36,90],paddingBottomRight:[35,50],maxZoom:16});
     result.scrollIntoView({block:'nearest'});
@@ -143,7 +205,7 @@
     if(!ready())return;
     if(!points.length&&mode.value!=='compass'){pick(true);return;}
     const id=++version;
-    const query=new URLSearchParams({origin:origin.value,mode:mode.value,start_height:el('start').value,mast:el('mast').value,end_height:el('end').value,limit:el('limit').value});
+    const query=new URLSearchParams({origin:origin.value,mode:manual()&&el('finish').checked?'finish':mode.value,start_height:el('start').value,mast:el('mast').value,end_height:el('end').value,limit:el('limit').value});
     points.forEach(p=>query.append('point',p.join(',')));
     form.setAttribute('aria-busy','true');el('run').disabled=true;
     say('Checking terrain paths…');

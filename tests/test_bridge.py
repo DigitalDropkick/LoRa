@@ -72,3 +72,48 @@ def test_no_false_bridge_through_marginal_link(monkeypatch, tmp_path):
     screen = bridge.Screen(tmp_path, a, 2, 10, 2, 5, [])
     assert not screen.route(bridge.destination(a, 0, 8))["legs"]
     assert all(not r["site"] for r in screen.compass())
+
+
+def test_manual_chain_retains_first_break_and_uses_previous_site(tmp_path, monkeypatch):
+    start = (40, -86)
+    points = [bridge.destination(start, 0, km) for km in [2, 4, 11, 13]]
+    seen = []
+
+    def track(a, b, **kwargs):
+        seen.append((a, b, kwargs["height_a_m"], kwargs["height_b_m"]))
+        return flat(a, b)
+
+    monkeypatch.setattr(bridge, "line_of_sight", track)
+    screen = bridge.Screen(tmp_path, start, 3, 10, 2, 5, [])
+    data = screen.chain(points, finish=True)
+    assert data["first_break"] == 3
+    assert [leg["reachable"] for leg in data["chain"]] == [True, True, False, False]
+    assert [leg["km"] for leg in data["chain"]] == [2, 2, 7, 2]
+    assert seen == [
+        (start, points[0], 3, 10),
+        (points[0], points[1], 10, 10),
+        (points[2], points[3], 10, 2),
+    ]
+    assert screen.chain(points[:2])["chain"][-1]["height"] == 10
+    with pytest.raises(ValueError):
+        screen.chain([points[0], points[0]])
+
+
+def test_recorded_location_adds_a_clear_shortcut(tmp_path, monkeypatch):
+    start = (40, -86)
+    end = bridge.destination(start, 0, 8)
+    radio = bridge.destination(start, 1, 4)
+    outside = bridge.destination(start, 90, 4)
+
+    def edge(a, b, **kwargs):
+        if radio not in (a, b):
+            return {"verdict": "marginal"}
+        return flat(a, b)
+
+    monkeypatch.setattr(bridge, "line_of_sight", edge)
+    screen = bridge.Screen(tmp_path, start, 3, 10, 2, 5, [outside, radio, radio])
+    data = screen.route(end)
+    assert data["reported_sites"] == 1
+    assert [leg["point"] for leg in data["legs"]] == [radio, end]
+    assert data["legs"][0]["reported_site"]
+    assert not data["legs"][1]["reported_site"]

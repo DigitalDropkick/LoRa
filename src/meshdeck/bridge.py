@@ -59,6 +59,22 @@ class Screen:
 
         self.leg = leg
 
+    def chain(self, points, finish=False):
+        """Check each selected leg, retaining the first failure for end-to-end status."""
+        previous = self.start
+        legs = []
+        broken = None
+        for index, point in enumerate(points, 1):
+            if _great_circle_distance_m(previous[0], point) < 50:
+                raise ValueError(f"Site {index} must be at least 50 m from its predecessor.")
+            stop = (point, self.end_height if finish and index == len(points) else self.mast)
+            link = self.leg(previous, stop)
+            if broken is None and link["verdict"] != "clear":
+                broken = index
+            legs.append(dict(point=point, height=stop[1], reachable=broken is None, **link))
+            previous = stop
+        return dict(chain=legs, first_break=broken)
+
     def route(self, end):
         """Forward corridor graph. Fewest clear legs, then best weakest margin."""
         origin = self.start[0]
@@ -70,37 +86,54 @@ class Screen:
         heading = bearing(origin, end)
         count = min(40, max(4, math.ceil(distance / min(1, self.limit * 0.6))))
         width = min(2, distance * 0.12)
+        # Augment the regular grid with distinct recorded positions inside the
+        # corridor. They are possible *sites*, never proof of a usable repeater.
+        rows = {}
+        grid = set()
+        for i in range(1, count):
+            progress = distance * i / count
+            center = destination(origin, heading, progress)
+            spread = min(width, progress, distance - progress)
+            row = [
+                (destination(center, heading + 90, spread * f), self.mast)
+                for f in (0, -0.5, 0.5, -1, 1)
+            ]
+            rows[round(progress, 6)] = row
+            grid.update(point for point, _ in row)
+        candidates = []
+        for point in sorted(set(self.observed)):
+            radius = _great_circle_distance_m(origin, point) / 1000
+            delta = math.radians(bearing(origin, point) - heading)
+            progress = radius * math.cos(delta)
+            offset = abs(radius * math.sin(delta))
+            if 0.05 <= progress <= distance - 0.05 and offset <= width and point not in grid:
+                candidates.append((offset, progress, point))
+        recorded = set()
+        for _, progress, point in sorted(candidates)[:24]:
+            rows.setdefault(round(progress, 6), []).append((point, self.mast))
+            recorded.add(point)
+        rows[distance] = [(end, self.end_height)]
         # Keep only the dominant prefix to each point. No same-row lateral jumps.
         reached = [(self.start, [], math.inf)]
-        for i in range(1, count + 1):
-            center = destination(origin, heading, distance * i / count)
-            row = (
-                [(end, self.end_height)]
-                if i == count
-                else [
-                    (
-                        destination(
-                            center,
-                            heading + 90,
-                            min(width, distance * min(i, count - i) / count) * f,
-                        ),
-                        self.mast,
-                    )
-                    for f in (0, -0.5, 0.5, -1, 1)
-                ]
-            )
+        for _, row in sorted(rows.items()):
             new = []
             for stop in row:
                 best = None
                 for prev, path, margin in reached:
                     if best and len(path) >= len(best[1]):
                         continue
+                    if (prev[0] in recorded or stop[0] in recorded) and (
+                        _great_circle_distance_m(prev[0], stop[0]) < 50
+                    ):
+                        continue
                     link = self.leg(prev, stop)
                     if link["verdict"] != "clear" or link["margin"] is None:
                         continue
                     weakest = min(margin, link["margin"])
                     if best is None or (len(path) + 1, -weakest) < (len(best[1]), -best[2]):
-                        new_path = path + [dict(point=stop[0], **link)]
+                        new_path = path + [
+                            dict(point=stop[0], reported_site=stop[0] in recorded, **link)
+                        ]
                         best = (stop, new_path, weakest)
                 if best:
                     new.append(best)
@@ -108,7 +141,8 @@ class Screen:
         return dict(
             legs=new[0][1] if new else [],
             km=round(distance, 2),
-            candidates=(count - 1) * 5,
+            candidates=(count - 1) * 5 + len(recorded),
+            reported_sites=len(recorded),
             direct=self.leg(self.start, (end, self.end_height)),
         )
 
@@ -234,7 +268,7 @@ def plan(data, mode, origin, points, start_height, mast, end_height, limit):
     if (
         len(points) > 10
         or (mode == "route" and len(points) != 1)
-        or (mode == "sites" and not points)
+        or (mode in ("sites", "chain", "finish") and not points)
         or (mode == "compass" and points)
     ):
         raise ValueError("Select one destination, up to ten sites or no points for compass.")
@@ -250,6 +284,16 @@ def plan(data, mode, origin, points, start_height, mast, end_height, limit):
         ):
             raise ValueError("Choose points 50 m to 80 km from the origin.")
         parsed.append((y, x))
+    if mode in ("chain", "finish"):
+        screen = Screen(
+            default_terrain_dir(data.history.root), start, start_height, mast, end_height, limit, []
+        )
+        return dict(
+            origin=start,
+            **screen.chain(parsed, finish=mode == "finish"),
+            checked=screen.checked,
+            unknown=screen.missing,
+        )
     with data.history.lock:
         rows = data.history.db.execute(
             """SELECT DISTINCT node FROM network_observations
