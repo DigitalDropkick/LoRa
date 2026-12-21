@@ -325,6 +325,7 @@ def capture(db, installation, session, filters):
         "AND source=? AND category=?",
         (installation, session, source, SOURCES[source]),
     ).fetchone()
+
     def measurements():
         for (t,) in db.execute(
             "SELECT journal FROM reading WHERE installation=? AND session=? AND source=? "

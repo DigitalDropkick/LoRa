@@ -1,5 +1,6 @@
 """Shared Pocket and MeshDeck counts by measurement time. See tools/sync_radio_id.py."""
 
+from bisect import bisect_right
 from itertools import pairwise
 
 
@@ -23,11 +24,9 @@ def delivery_quarters(capture, retained, timestamps):
         return []
     start, end, active = spans[0]
     duration = end - start
-    if (
-        duration < 240000
-        or abs(duration - active) > 2000
-        or active != capture.get("active_ms")
-    ):
+    if duration < 4 * 60_000 or abs(duration - active) > 2000:
+        return []
+    if active != capture.get("active_ms"):
         return []
     edges = [start + duration * step // 4 for step in range(5)]
     windows = []
@@ -48,13 +47,11 @@ def delivery_quarters(capture, retained, timestamps):
         seen += 1
         if not start <= t < end:
             continue
-        index = sum(t >= x for x in edges[1:4])
+        index = bisect_right(edges, t) - 1
         w = windows[index]
         old = last[index]
-        if (
-            w["fresh"] == 0
-            or (old - edges[index]) // 1000 != (t - edges[index]) // 1000
-        ):
+        origin = edges[index]
+        if not w["fresh"] or (old - origin) // 1000 != (t - origin) // 1000:
             w["occupied_seconds"] += 1
         w["largest_gap_ms"] = max(w["largest_gap_ms"], t - old)
         w["fresh"] += 1
