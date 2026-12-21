@@ -23,7 +23,16 @@ const phase = {
   basis:'operator', end_ms:at+60000, samples:5, series:[target, reference],
   receiver_moved:true, references_incomplete:true,
 };
+const samplePhase={a:{median:-40,mad:2,samples:4},b:{median:-75,mad:4,samples:7},paired:3,contrast:35};
+const quality={count:11,excluded:0,last:at};
 const api = {
+  stations:{stations:['alpha','beta'].map(name=>({name,state:'recent archive',fresh:{'Bluetooth LE':at},
+    archives:1,rows:123,latest:{rows:123,ended:at,received:at}}))},
+  walk:{a:'alpha',b:'beta',source:'Bluetooth LE',times:[at,at,at],b_minus_a_ms:0,
+    coverage:[[quality,quality,quality],[quality,quality,quality]],rows:[
+    {address:'02:00:5E:00:53:01',mhz:0,changes:[69,70],phases:[samplePhase,{...samplePhase,contrast:-34},samplePhase]},
+    {address:fixed,mhz:0,changes:[2,-1],phases:[samplePhase,samplePhase,samplePhase]},
+    {address:'02:00:5E:00:53:03',mhz:0,changes:null,phases:[samplePhase,samplePhase,samplePhase]}]},
   equipment:{rows:[{title:'Reviewed <device>',lines:['Last confirmed on a private report']}]},
   record:{original:{},broadcast_fields:['ID 238 · 3 bytes · 0007ff','<field>','FF'.repeat(680)],signal_trend:{window:10,end:at,span:360000,total:{low:-90,high:-59},
     lines:['Range unavailable'],points:[[at-4000,-90,null,true],[at,-59,-63,true]],marks:[[at-2000,'gap',true]]}},
@@ -54,6 +63,7 @@ const api = {
       });
       await page.setContent('<!doctype html><base href="https://station.invalid/"><main>'+markup+'</main>');
       for(const css of ['style','controls','station'])await page.addStyleTag({path:path.join(assets,css+'.css')});
+      await page.addScriptTag({path:path.join(assets,'pocket-stations.js')});
       await page.addScriptTag({path:path.join(assets,'pocket-history.js')});
       await page.evaluate(async()=>{
         document.getElementById('pocket-history').classList.remove('hidden');
@@ -109,9 +119,24 @@ const api = {
       await trend.getByText('60 second window').waitFor({timeout:3000});
       assert.equal(await trend.locator('select').inputValue(),'60');
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.locator('#ph-walk > summary').click({timeout:3500});
+      await page.locator('[data-mark="first"]').click();
+      assert(await page.locator('#ph-marks [name="first"]').inputValue());
+      for(const [key,t] of Object.entries({first:'10:05',away:'10:07',back:'10:09'}))
+        await page.locator('#ph-marks [name="'+key+'"]').fill('2026-01-03T'+t);
+      await page.locator('#ph-marks button[type="submit"]').click();
+      const walk=page.locator('#ph-walk-results');
+      await walk.locator('select').selectOption(fixed,{timeout:3000});
+      assert.match(await walk.textContent(),/adjusted \+67 \/ \+71/);
+      await walk.locator('summary').first().click();
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.locator('#ph-store').selectOption('alpha');
+      await page.getByText(/alpha · managed station originals/).waitFor({timeout:3000});
+      await page.locator('#ph-store').selectOption('');
+      await page.getByText(/Station sync · test/).waitFor({timeout:3000});
       assert.deepEqual(errors,[]);
       await page.close();
     }
-    console.log('Pocket phases, equipment and signal history passed on phone and desktop layouts');
+    console.log('Station selection, walks, phases, equipment and signal history passed on phone and desktop layouts');
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

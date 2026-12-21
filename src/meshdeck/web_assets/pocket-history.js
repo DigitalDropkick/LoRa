@@ -3,9 +3,10 @@
   const fmt = n => Number(n).toLocaleString();
   const stamp = n => n ? new Date(n).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'medium'})+' ET' : 'Undated';
   const el = (tag, value) => { const node=document.createElement(tag); if(value!==undefined)node.textContent=value; return node; };
-  let generation=0, review=false, page=0, initialized=false, installation='';
+  let generation=0, review=false, page=0, initialized=false, installation='', collector='',opening=0;
   const request = async(kind,args={}) => {
-    const r=await fetch('/api/pocket/'+kind+'?'+new URLSearchParams(args),{cache:'no-store'});
+    if(collector && ['explore','record','surveys','options'].includes(kind))args={...args,collector};
+    const r=await fetch('/api/pocket/' +kind+'?'+new URLSearchParams(args),{cache:'no-store'});
     if(!r.ok) throw Error(r.status===503?'History index unavailable. Check the Pocket sync service.':'History request failed ('+r.status+').');
     return r.json();
   };
@@ -248,7 +249,7 @@
       get('ph-state').textContent=review?'Exact radio identities observed at '+pars.site+' outside its expected membership.':
         fmt(result.total)+' journal rows · '+f.elements.clock.selectedOptions[0].text+' · Eastern time';
       if(!review){
-        get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
+        if(!collector)get('ph-coverage').append(el('p','Historical Pocket journal · '+fmt(result.usb_packets)+' USB packet rows. Normalized LoRa rows are separate. Relay bytes are ambiguous. Signal describes the receiving link. Select one session for measurement intervals. Quiet time can include scheduled pauses.'));
         for(const line of result.broadcast_lines||[])get('ph-coverage').append(el('p',line));
         for(const line of result.receiver_lines||[])get('ph-coverage').append(el('p',line));
         if(result.dwell_lines?.length)get('ph-coverage').append(
@@ -391,19 +392,32 @@
     }catch(e){if(seq===previewRequest)root.textContent='Preview disconnected. Historical readings remain available.';}
   }
   async function open(sub){
+    const id=++opening;
     review=sub==='review';
+    if(review)collector='';
+    if(window.PocketStations && get('ph-store')){
+      get('ph-stations').hidden=review;
+      if(!review)window.PocketStations.open(request,collector,choice=>{
+        collector=choice;generation++;page=0;installation='';get('ph-form').reset();
+        get('ph-form').elements.clock.value=choice?'journal':'recording';
+        for(const k of ['ph-records','ph-pages','ph-coverage','ph-timeline','ph-route'])get(k).replaceChildren();
+        open('explore');
+      });
+      for(const k of ['ph-preview','ph-equipment','ph-native'])if(get(k))get(k).hidden=!!collector;
+    }
     if(!initialized){initialized=true;
       if(get('ph-preview-check'))get('ph-preview-check').onclick=readPreview;
       if(get('ph-equipment'))get('ph-equipment').onclick=()=>equipment();
       get('ph-native').onclick=()=>nativeFiles();get('ph-surveys').onclick=()=>surveys();get('ph-form').onsubmit=e=>{e.preventDefault();page=0;load();};
-      get('ph-clear').onclick=()=>{get('ph-form').reset();page=0;installation='';load();};}
+      get('ph-clear').onclick=()=>{get('ph-form').reset();if(collector)get('ph-form').elements.clock.value='journal';page=0;installation='';load();};}
     try{
-      {const o=await request('options');
+      {const o=await request('options'); if(id!==opening)return;
         select('source',[...new Set(o.coverage.map(x=>x.source))].map(x=>[x,x]));
         select('category',[...new Set(o.coverage.map(x=>x.category))].map(x=>[x,x]));
         select('site',Object.entries(o.sites));select('receiver',o.receivers.map(x=>[x,x]));
         const status=o.sync.outcome||o.refresh[0]?.outcome||'historical checkpoint';
         get('ph-sync').textContent='Station sync · '+status+' · last verified '+stamp(o.sync.last_success_ms||o.refresh[0]?.last_success)+'. USB packets and their LoRa copies are separate journal rows.';
+        if(collector)get('ph-sync').textContent=collector+' · managed station originals only. Counts may overlap the primary sync.';
         const measurements=Object.entries(o.latest_measurements||{});
         if(measurements.length)get('ph-sync').append(el('br'),el('span',
           'Latest measurements · '+measurements.map(([source,t])=>source+' '+stamp(t)).join(' · ')));}

@@ -326,3 +326,21 @@ body:is(.tablet,.phone) .pr-panel input[type=date]{font-size:16px}
 .pr-panel .pr-browse{width:100%;border-color:#856e47;background:#332918;color:#ffda89}
 .pr-reception .leaflet-popup-content{max-height:min(390px,calc(100dvh - 325px));overflow-y:auto;overscroll-behavior:contain;padding-right:1px}
 @media(max-height:590px){.pr-reception .leaflet-popup-content{max-height:max(115px,34dvh)}}
+.ph-stations { margin-bottom:1rem; overflow-wrap:anywhere }
+.ph-stations[hidden], .ph-stations [hidden] { display:none }
+.ph-station-bar, #ph-receivers { display:flex; flex-wrap:wrap; align-items:center; gap:.7rem }
+.ph-station-bar label { display:grid; gap:.2rem; flex:1; min-width:12rem }
+.ph-stations :is(input,button,select) { max-width:100%; min-width:0; min-height:44px }
+.ph-stations summary { padding:.8rem 0; cursor:pointer }
+.ph-stations p { margin:.45rem 0 }
+#ph-receivers { margin-top:.8rem; align-items:stretch }
+#ph-receivers article { background:#102431; padding:.9rem; flex:1 1 18rem; border-radius:.55rem }
+#ph-receivers > p { flex-basis:100% }
+.ph-receipt-state,.ph-change { color:#88d9ff; margin-left:.8rem; font-variant-numeric:tabular-nums }
+.ph-stations .ph-caution { color:#ffcc80 }
+.ph-stop-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.6rem }
+.ph-stop-list > div { background:#102431; border-left:3px solid #64b9d8; padding:.7rem; font-size:.88rem }
+.ph-stop-list meter { width:100%; display:block }
+#ph-walk-results details { border-top:1px solid #344654 }
+#ph-marks label { flex:1 1 15rem; min-width:0 }
+#ph-marks label:has([data-mark]) { flex:1 1 16rem }

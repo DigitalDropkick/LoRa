@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from meshdeck import home_signals
+from meshdeck import home_signals, pocket_stations
 from meshdeck.maps import map_routes
 from meshdeck.web_auth import AccessPolicy, ServeAccess
 from meshdeck.web_data import (
@@ -275,6 +275,7 @@ def create_app(
             "station.css",
             "controls.css",
             "pocket-history.js",
+            "pocket-stations.js",
             "home-signals.js",
             "reports.js",
             "planner.js",
@@ -337,6 +338,8 @@ def create_app(
             "home-trace",
             "home-roster",
             "home-recordings",
+            "stations",
+            "walk",
         ],
         request: Request,
     ):
@@ -344,8 +347,20 @@ def create_app(
 
         p = dict(request.query_params)
         try:
+            selected = history
+            if kind in ("stations", "walk"):
+                return JSONResponse(
+                    pocket_stations.inventory(history)
+                    if kind == "stations"
+                    else pocket_stations.compare(history, p),
+                    headers={"Cache-Control": "no-store"},
+                )
+            if "collector" in p:
+                if kind not in {"options", "explore", "record", "surveys"}:
+                    raise ValueError("Receiver archives are separate from Home and equipment")
+                selected = pocket_stations.select(history, p.pop("collector"))
             if kind in {"home-signals", "home-trace", "home-roster", "home-recordings"}:
-                with history.open() as db:
+                with selected.open() as db:
                     if kind == "home-trace":
                         return home_signals.trace(db, p)
                     if kind == "home-recordings":
@@ -357,28 +372,28 @@ def create_app(
                 if p.keys() - {"view"}:
                     raise ValueError("Invalid equipment filter")
                 return JSONResponse(
-                    history.equipment(p.get("view", "cameras")),
+                    selected.equipment(p.get("view", "cameras")),
                     headers={"Cache-Control": "no-store"},
                 )
             if kind == "preview":
                 if p:
                     raise ValueError("Handset preview takes no arguments")
                 return JSONResponse(
-                    history.handset_preview(), headers={"Cache-Control": "no-store"}
+                    selected.handset_preview(), headers={"Cache-Control": "no-store"}
                 )
             if kind == "options":
-                return history.options()
+                return selected.options()
             if kind == "record":
-                return history.record(p.get("id", ""), p.get("signal_window", 10))
+                return selected.record(p.get("id", ""), p.get("signal_window", 10))
             if kind == "route":
-                return history.route(p.get("installation", ""), p.get("session", ""))
+                return selected.route(p.get("installation", ""), p.get("session", ""))
             if kind == "surveys":
-                return history.surveys(p)
+                return selected.surveys(p)
             if kind == "native":
-                return history.native(p)
+                return selected.native(p)
             if kind == "review":
-                return history.review(p)
-            return history.explore(p)
+                return selected.review(p)
+            return selected.explore(p)
         except KeyError:
             raise HTTPException(404, "Original observation not found.") from None
         except (ValueError, OverflowError):

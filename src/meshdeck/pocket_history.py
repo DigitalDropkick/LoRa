@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import pocket_fields, pocket_trend
+from . import pocket_fields, pocket_stations, pocket_trend
 from .pocket_coverage import (
     capture,
     clue_lines,
@@ -599,6 +599,19 @@ def main():
     parser.add_argument(
         "--fields", action="store_true", help="Show private original broadcast fields for --record"
     )
+    parser.add_argument(
+        "--stations", action="store_true", help="Show separate recorder receipts and freshness"
+    )
+    parser.add_argument("--collector", help="Read one managed receiver by name")
+    parser.add_argument(
+        "--walk",
+        nargs=5,
+        metavar=("A", "B", "FIRST", "AWAY", "BACK"),
+        help="Three 60-second stops. Use receiver names and Eastern YYYY-MM-DDTHH:MM:SS marks",
+    )
+    parser.add_argument(
+        "--b-minus-a-ms", type=int, default=0, help="Measured clock difference for --walk only"
+    )
     args = parser.parse_args()
     if args.fields and args.record is None:
         parser.error("--fields requires --record")
@@ -609,6 +622,37 @@ def main():
     ):
         parser.error("--phase-traces requires a survey selected with --session")
     reader = PocketHistory(args.folder)
+    if args.b_minus_a_ms and not args.walk:
+        parser.error("--b-minus-a-ms requires --walk")
+    if args.stations or args.walk:
+        if args.stations and args.walk or args.collector:
+            parser.error("Select a station list, a paired walk or one collector")
+        try:
+            walk = None
+            if args.walk:
+                a, b, first, away, back = args.walk
+                walk = dict(
+                    a=a,
+                    b=b,
+                    first=first,
+                    away=away,
+                    back=back,
+                    source=args.source or pocket_stations.BLE,
+                    b_minus_a_ms=args.b_minus_a_ms,
+                )
+            pocket_stations.report(reader, walk)
+        except (ValueError, OSError, sqlite3.Error):
+            parser.error(
+                "Choose two receivers and three Eastern stops at least a minute apart"
+            )
+        return
+    if args.collector:
+        if args.native or args.equipment or args.preview:
+            parser.error("Managed stations contain only their own receiver archives")
+        try:
+            reader = pocket_stations.select(reader, args.collector)
+        except ValueError:
+            parser.error("Choose an available receiver from --stations")
     if args.equipment:
         if (
             args.record is not None
