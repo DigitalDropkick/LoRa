@@ -381,9 +381,9 @@
 
   <dialog id="hs-export" aria-labelledby="hs-export-title">
     <div class="card-head"><h3 id="hs-export-title">Export signals</h3><button type="button" id="hs-export-close">Close</button></div>
-    <p class="caption">Exports Wi-Fi, Bluetooth LE and Classic measurements from one history. Page filters do not limit the ZIP.</p>
+    <p class="caption">Choose all synced phone journals or one signal history. Page filters do not limit the ZIP.</p>
     <form id="hs-export-form">
-      <label>History<select name="scope"><option value="home">Home · assigned recordings</option></select></label>
+      <label>History<select name="scope"><option value="all">All phones · all synced runs</option><option value="home">Home · assigned signals</option></select></label>
       <label>Export type<select name="mode">
         <option value="complete">Complete</option><option value="incremental">Incremental</option>
         <option value="diagnostic">Diagnostic</option><option value="period">Time window</option>
@@ -398,6 +398,7 @@
       <button class="primary-action" type="submit" id="hs-export-save">Download ZIP</button>
     </form>
     <p class="caption" id="hs-export-status" role="status"></p>
+    <div class="caption" id="hs-export-coverage" aria-live="polite"></div>
     <label id="hs-export-verify" hidden>Verify saved ZIP for the next incremental export<input type="file" accept=".zip,application/zip"></label>
   </dialog>
 

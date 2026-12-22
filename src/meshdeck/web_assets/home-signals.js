@@ -45,7 +45,9 @@
     const save=$('hs-export-save'), status=$('hs-export-status');
     const verify=$('hs-export-verify'), file=verify.querySelector('input');
     const memory=new Map(), tabOnly=new Set();
-    let busy=false, listed=false, opening=0;
+    const coverage=$('hs-export-coverage'), all=scope.querySelector('[value="all"]');
+    let busy=false, loading=false, opening=0, preferred='all';
+    const combinedMode=()=>mode.value==='complete'||mode.value==='period';
     const key=()=>['meshdeck.signals.1',scope.value,originals.checked?'private':'standard'].join('.');
     function readState(){
       if(tabOnly.has(key()))return memory.get(key());
@@ -59,7 +61,8 @@
     }
     function controls(){
       const record=readState(), diagnostic=mode.value==='diagnostic';
-      const incremental=mode.value==='incremental';
+      const incremental=mode.value==='incremental', combined=scope.value==='all';
+      all.disabled=!combinedMode();
       const help={
         complete:'All retained measurements. Verify the saved file below to enable incremental exports in this browser.',
         incremental:record.after?'Newly indexed measurements since the last verified ZIP for this history and privacy setting.':
@@ -68,54 +71,78 @@
         period:'Measured in the selected rolling window ending now. Late arrivals keep their measurement time.'
       };
       $('hs-export-hours').hidden=mode.value!=='period';
-      $('hs-export-help').textContent=help[mode.value];
+      const details=diagnostic?'':combined?
+        'Primary phone sync and all station feeds, with repeated copies counted once. Includes radio, GPS, cache and receipt rows. Select originals for full journal data. Separate files and unsynced runs are excluded.':
+        'Wi-Fi, BLE and Classic measurements only.';
+      $('hs-export-help').textContent=(combined&&mode.value==='complete'?'':help[mode.value]+' ')+details;
       $('hs-export-originals').hidden=diagnostic;
       $('hs-export-privacy').textContent=diagnostic?'':originals.checked?
         'Private ZIP. Originals can contain radio addresses, names, precise locations and raw broadcasts. Keep it local.':
         'Addresses and recordings get labels unique to this ZIP. Names, coordinates and original payloads are omitted.';
-      for(const input of [scope,mode,fields.hours,originals,file])input.disabled=busy;
-      save.disabled=busy||!scope.value||(incremental&&!record.after);
+      for(const input of [scope,mode,fields.hours,originals,file])input.disabled=busy||loading;
+      save.disabled=busy||loading||!scope.value||(incremental&&!record.after);
       verify.hidden=busy||!record.pending||diagnostic||mode.value==='period';
     }
     function change(){
-      status.textContent='';file.value='';
+      status.textContent='';coverage.replaceChildren();file.value='';
       if(mode.value==='diagnostic')originals.checked=false;
       controls();
     }
     async function openExport(receiver=''){
       if(busy){dialog.showModal();return;}
-      const call=++opening, target=receiver?'station.'+receiver:'home';
-      originals.checked=false;
-      // Leave an unavailable receiver unselected. Never substitute Home for a station.
-      scope.value=target;change();
-      dialog.showModal();
-      if(listed&&scope.value)return;
-      if(receiver)status.textContent='Checking receiver history…';
+      const call=++opening;
+      loading=true;preferred='all';mode.value='complete';originals.checked=false;
+      for(const option of [...scope.options])if(option.value.startsWith('station.'))option.remove();
+      scope.value='all';change();dialog.showModal();
+      status.textContent='Checking synced histories…';
       try{
         const response=await fetch('/api/home-signals/sources',{cache:'no-store'});
         if(!response.ok)throw Error();
         const {receivers}=await response.json();
         if(call!==opening||!dialog.open)return;
-        const selected=scope.value;
         for(const value of receivers){
-          if(!Array.from(scope.options).some(option=>option.value===value))
-            scope.add(new Option('Station · '+value.slice('station.'.length)+' · all sites',value));
+          scope.add(new Option('Station only · '+value.slice('station.'.length),value));
         }
-        listed=true;
-        if(!busy){
-          scope.value=selected||target;
-          controls();
-          if(!scope.value)status.textContent='Receiver unavailable. Choose a history to export.';
-          else if(!selected)status.textContent='';
+        if(receiver&&!receivers.includes('station.'+receiver)){
+          scope.selectedIndex=-1;
+          status.textContent='Receiver unavailable. Choose a history to export.';
+        }else{
+          status.textContent=receivers.length?'Includes primary sync and station feeds for '+
+            receivers.map(v=>v.slice('station.'.length)).join(', ')+'.':'Only primary phone sync is available.';
         }
       }catch{
-        if(call===opening&&!busy)status.textContent='Station list unavailable. Reopen Export ZIP to retry.';
-      }
+        if(call===opening&&dialog.open){
+          scope.selectedIndex=-1;
+          status.textContent='Station list unavailable. Reopen Export ZIP to retry.';
+        }
+      }finally{if(call===opening){loading=false;controls();}}
     }
     $('hs-export-open').onclick=()=>openExport();
     $('ph-export-open').onclick=()=>openExport($('ph-stations').hidden?'':$('ph-store').value);
     $('hs-export-close').onclick=()=>dialog.close();
-    for(const elem of [mode,scope,originals,fields.hours])elem.onchange=change;
+    scope.onchange=()=>{preferred=scope.value;change();};
+    mode.onchange=()=>{
+      // Incremental checkpoints and diagnostics belong to individual signal histories.
+      scope.value=combinedMode()?preferred:(preferred==='all'?'':preferred);
+      change();
+      if(!scope.value)status.textContent='Select Home or one station to use this export type.';
+    };
+    for(const elem of [originals,fields.hours])elem.onchange=change;
+    function showCoverage(response){
+      const phones=JSON.parse(response.headers.get('X-Signal-Phones')||'[]');
+      const inputs=JSON.parse(response.headers.get('X-Signal-Histories')||'{}');
+      for(const phone of phones){
+        const names=phone.histories.map(n=>n==='primary'?'primary sync':n.slice('station.'.length));
+        const last=phone.last_ms==null?'time unknown':new Date(phone.last_ms).toLocaleString('en-US',{
+          timeZone:'America/New_York',dateStyle:'medium',timeStyle:'medium'
+        })+' ET';
+        const gap=phone.missing_cursors?' · '+fmt(phone.missing_cursors)+' journal positions unavailable':'';
+        coverage.append(note('Phone '+phone.phone+' ('+names.join(' + ')+') · '+fmt(phone.rows)+' rows · through '+last+gap));
+      }
+      for(const [name,n] of Object.entries(inputs)){
+        if(!n)coverage.append(note(name+' · no records in this selection.'));
+      }
+    }
     async function sha256(blob){
       const bytes=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
       return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
@@ -127,7 +154,7 @@
       const params=new URLSearchParams({scope:scope.value,mode:mode.value,private:originals.checked?'1':'0'});
       if(mode.value==='period')params.set('hours',fields.hours.value);
       if(mode.value==='incremental')params.set('after',readState().after);
-      busy=true;controls();status.textContent='Preparing a verified ZIP. Large histories may take a minute…';
+      busy=true;coverage.replaceChildren();controls();status.textContent='Preparing a verified ZIP. Large journals can take several minutes…';
       try{
         const response=await fetch('/api/home-signals/export?'+params,{cache:'no-store',headers:{'X-MeshDeck-Export':'signals'}});
         if(!response.ok){
@@ -147,6 +174,11 @@
         document.body.append(link);link.click();link.remove();
         setTimeout(()=>URL.revokeObjectURL(link.href),60000);
         if(next){remember({...readState(),pending:{digest,next,size:blob.size}});file.value='';}
+        if(scope.value==='all'){
+          status.textContent=fmt(rows)+' journal rows · '+fmt(blob.size)+' bytes · transfer verified.';
+          showCoverage(response);
+          return;
+        }
         status.textContent=fmt(rows)+' measurements · '+fmt(blob.size)+' bytes · transfer verified. '+
           (next?'Choose the saved ZIP below to advance the checkpoint.':'Checkpoint unchanged.');
       }catch{status.textContent='Download failed or checksum mismatch. Checkpoint unchanged. Please retry.';}

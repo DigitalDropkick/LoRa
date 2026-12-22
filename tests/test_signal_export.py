@@ -216,3 +216,99 @@ def test_verify_download_and_no_cross_site_or_unreadable_export(history, monkeyp
         assert check(res.content)[0]["checkpoint"] == res.headers["x-signal-checkpoint"]
         monkeypatch.setattr(signal_export, "MAX_ZIP", 16)
         assert client.get(ENDPOINT + "?mode=complete").status_code == 413
+
+
+def combined_fixture(reader):
+    # The primary already has the first phone's earlier station rows. A second
+    # phone uses the same cursors and signal addresses independently.
+    same = seed(reader.folder / "receivers" / "east")
+    same.execute("DELETE FROM reading WHERE id>2")
+    insert(same, 10, NOW - 3, "Handset location provider", "fix", address="")
+    same.commit()
+    same.close()
+    west = seed(reader.folder / "receivers" / "west")
+    west.execute("DELETE FROM reading WHERE id>2")
+    west.execute("UPDATE reading SET installation='other-private'")
+    for n, data in west.execute("SELECT id,data FROM block WHERE id<=2").fetchall():
+        raw = zlib.decompress(data).replace(b"receiver-private", b"other-private")
+        digest = hashlib.sha256(raw).hexdigest()
+        west.execute("UPDATE block SET data=?,digest=? WHERE id=?", (zlib.compress(raw), digest, n))
+        west.execute("UPDATE reading SET signature=? WHERE id=?", (digest, n))
+    west.commit()
+    west.close()
+
+
+def test_all_journals_preserve_origins_clocks_and_private_choice(history, monkeypatch):
+    reader, db = history
+    combined_fixture(reader)
+    monkeypatch.setattr(signal_export, "PAGE", 2)
+    before = list(db.iterdump())
+    meta, raw = export(reader, "complete", scope="all")
+    assert meta["history_rows"] == {"primary": 9, "station.east": 3, "station.west": 2}
+    assert meta["duplicates_skipped"] == 2 and meta["rows"] == 12 and meta["checkpoint"] is None
+    assert sorted(x["rows"] for x in meta["phones"]) == [2, 10]
+    assert all(x["missing_cursors"] == 0 for x in meta["phones"])
+    assert all(token not in raw for token in (b"hidden", b"private", b"44.123"))
+    rows = [json.loads(line) for line in raw.splitlines()]
+    assert len({r["id"] for r in rows}) == 12
+    assert len({r["phone"] for r in rows}) == 2
+    assert any(r["category"] == "fix" and r["signal"] is None for r in rows)
+    assert meta["by_source"]["USB receiving radio"] == 1
+    assert meta["by_source"]["Bluetooth Classic"] == 1
+    assert meta["by_source"]["Native Wi-Fi"] == 1
+    private, exact = export(reader, "complete", scope="all", private=True)
+    originals = {json.loads(line)["record_id"]: line + b"\n" for line in exact.splitlines()}
+    assert len(originals) == private["rows"] == 12
+    assert originals["receiver-private/1"] == zlib.decompress(
+        db.execute("SELECT data FROM block WHERE id=1").fetchone()[0]
+    )
+    assert "receiver-private/10" in originals and "other-private/1" in originals
+    sample, body = export(reader, "period", scope="all", hours=6)
+    assert sample["rows"] == 9 and sample["duplicates_skipped"] == 1
+    assert sample["first_ms"] == NOW - 6 * HOUR and sample["last_ms"] == NOW - 1
+    assert all(
+        NOW - 6 * HOUR <= json.loads(line)["measured_ms"] < NOW for line in body.splitlines()
+    )
+    assert before == list(db.iterdump())
+    assert export(reader, "complete", scope="all")[1] == raw
+
+
+def test_combined_fails_closed_and_reports_gaps(history):
+    reader, db = history
+    combined_fixture(reader)
+    for mode in ("diagnostic", "incremental"):
+        with pytest.raises(signal_export.InvalidSelection):
+            export(reader, mode, scope="all")
+    db.execute("DELETE FROM reading WHERE cursor=7")
+    db.commit()
+    assert (
+        sum(x["missing_cursors"] for x in export(reader, "complete", scope="all")[0]["phones"]) == 1
+    )
+    db.execute("UPDATE reading SET signature='conflict' WHERE id=1")
+    db.commit()
+    with pytest.raises(ValueError, match="Divergent"):
+        export(reader, "complete", scope="all")
+    (reader.folder / "receivers" / "absent").mkdir()
+    with pytest.raises(ValueError, match="unavailable"):
+        export(reader, "complete", scope="all")
+
+
+def test_combined_http_summary_and_bounds(history, monkeypatch):
+    reader, _ = history
+    combined_fixture(reader)
+    app = create_app(
+        SimpleNamespace(close=lambda: None),
+        SimpleNamespace(allowed=lambda r: True),
+        pocket_dir=reader.folder,
+    )
+    with TestClient(app, headers=HEADERS) as client:
+        path = ENDPOINT + "?mode=complete&scope=all"
+        r = client.get(path)
+        assert r.status_code == 200
+        m, _ = check(r.content)
+        assert json.loads(r.headers["X-Signal-Phones"]) == m["phones"]
+        assert json.loads(r.headers["X-Signal-Histories"]) == m["history_rows"]
+        assert not r.headers["X-Signal-Checkpoint"]
+        assert client.get(ENDPOINT + "?mode=diagnostic&scope=all").status_code == 400
+        monkeypatch.setattr(signal_export, "MAX_ZIP", 16)
+        assert client.get(path).status_code == 413

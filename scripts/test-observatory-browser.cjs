@@ -143,13 +143,20 @@ async function inspect(browser, device, width, height) {
       assert.equal(new URL(p.url()).hash,'#/home-signals');
       assert.ok(await p.locator('#hs-export[open]').isVisible());
       const form=p.locator('#hs-export-form'), modes=form.locator('[name=mode]');
+      const history=form.locator('[name=scope]');
+      await ready(()=>!document.querySelector('#hs-export-form [name=scope]').disabled);
+      assert.equal(await history.inputValue(),'all');
       assert.deepEqual(await modes.locator('option').allTextContents(),
         ['Complete','Incremental','Diagnostic','Time window']);
       assert.ok(await p.locator('#hs-export-hours').isHidden());
       assert.ok(!await form.locator('[name=originals]').isChecked());
       await modes.selectOption('incremental');
       assert.ok(await form.locator('[type=submit]').isDisabled());
+      assert.equal(await history.inputValue(),'');
       await modes.selectOption('period');
+      assert.equal(await history.inputValue(),'all');
+      assert.equal(await form.locator('[name=hours]').inputValue(),'24');
+      assert.ok(await form.locator('[type=submit]').isEnabled());
       assert.ok(await p.locator('#hs-export-hours').isVisible());
       await modes.selectOption('diagnostic');
       assert.ok(await p.locator('#hs-export-hours').isHidden());
@@ -163,7 +170,11 @@ async function inspect(browser, device, width, height) {
       await field.getByRole('button',{name:'Export ZIP'}).click();
       assert.ok(await p.locator('#hs-export[open]').isVisible());
       assert.equal(new URL(p.url()).hash,'#/pocket/explore');
-      assert.equal(await form.locator('[name=scope]').inputValue(),'home');
+      await ready(()=>!document.querySelector('#hs-export-form [name=scope]').disabled);
+      assert.equal(await history.inputValue(),'all');
+      assert.equal(await modes.inputValue(),'complete');
+      await history.selectOption('home');
+      assert.ok(await form.locator('[type=submit]').isEnabled());
       assert.ok(!await form.locator('[name=originals]').isChecked());
       await p.locator('#hs-export-close').click();
       assert.ok(await field.isVisible());

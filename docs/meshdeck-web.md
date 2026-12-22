@@ -6,36 +6,53 @@ and `meshdeck-web.service`. The existing `meshdeck.service` remains the only rad
 owner. Stopping the web service has no effect on terminal operation, the shell
 bridge or radio ownership. There is no dependency from the daemon to the web app.
 
-## Export Home signals
+## Export phone data
 
-Choose **Export ZIP** on **Home signals** or **Field history**. Select Home or
-one station receiver, choose an export type and press **Download ZIP**.
-**Browse history** opens the survey list. From Field history, Export ZIP
-preselects the station currently in view when available.
-Home uses the reviewed site assignments behind the day chart. Each station
-uses its own measurements across sites. Keeping the histories separate avoids
-counting the same run twice. The export includes measured BLE advertisements,
-Classic responses, Android Wi-Fi updates and native beacons. It ignores the
-current chart filters, page size and cached sightings.
+Open **Export ZIP** on **Home signals** or **Field history**. **Complete**
+and **Time window** default to **All phones · all synced runs** even when a
+single receiver is on screen. Select 6, 12, 24, 72 or 168 hours. The rolling window uses the original journal
+time, including the start and excluding the end. **Browse history** opens
+the survey list.
 
-* **Complete** downloads all qualifying rows from the chosen history.
-* **Incremental** uses new index entries since the last verified Complete or
-  Incremental file, including late imports. Select the downloaded ZIP in the
-  verification field. Its SHA-256 must match before this browser advances its
-  checkpoint. Each history and privacy setting has its own checkpoint. Site
-  reassignments can require a new Complete file. Pocket sync is independent.
-* **Diagnostic** reports counts, missing RSSI and index freshness, with Home
-  chart reconciliation or station archive health. Phone writer state is unavailable.
-* **Time window** uses measurement time over the last 6, 12, 24, 72 or 168 hours.
-  The start is included and the end is excluded. Neither this nor Diagnostic
-  advances a checkpoint.
+The combined ZIP contains `records.jsonl`, `manifest.json` and `SHA256SUMS`.
+It includes every journal type available through primary phone sync and the
+managed receiver stores, across sites. A phone can keep recording after its
+last station slice. The last available time can differ by phone and feed.
+The download confirmation shows per-phone coverage. A missing cursor count
+in Complete describes absent journal positions. It cannot measure time
+without reception. Files or recent work still on a phone or another computer
+are outside the station snapshot.
 
-ZIPs include a manifest and member checksums. Measurement ZIPs include
-`records.jsonl` with labels local to that ZIP. **Include original Pocket records**
-instead writes those archived measurement records with private fields intact.
-Keep them private. This is a signal extract for analysis, separate from the full
-phone backup, registry, packet captures and station radio history. The station
-builds one ZIP at a time in temporary storage, with a 512 MiB compressed limit.
+The `meshdeck.phone-journal/1` manifest lists the input counts, receiver
+coverage and number of repeated copies removed. Rows are grouped by phone
+installation and ordered by cursor. Equal copies from primary and station
+sync appear once. Conflicting signatures block the download. Caches, receipt
+events and different representations of a USB packet remain distinct journal
+rows. Filter by source and category when counting fresh observations.
+
+By default the ZIP uses local numeric labels and excludes original identifiers,
+coordinates and broadcast payloads. **Include original Pocket records** keeps
+the complete retained JSON lines, including location when present. Protect
+these unencrypted downloads. Separate capture files and phone backups are
+outside the journal export.
+
+**Home** exports reviewed Home assignments. **Station only** uses the chosen
+station across sites. These individual signal histories retain the
+`meshdeck.signals/1` format with measured Wi-Fi, BLE and Classic rows.
+**Diagnostic** reports counts, missing RSSI, index freshness and Home chart
+reconciliation or station archive health. Phone writer state is unavailable.
+For **Incremental**, first choose an
+individual history, download Complete and verify the saved file in this
+browser. The SHA-256 must match before the browser advances the checkpoint.
+Incremental includes late imports indexed since the last verified Complete or
+Incremental download. Site reassignment can require a new Complete download.
+Checkpoints are separate for each history and privacy setting. Time windows
+and diagnostics leave these checkpoints and Pocket sync alone.
+A combined download leaves all incremental checkpoints unchanged.
+
+Downloads use the private dashboard and existing read-only access rules.
+The browser verifies the transfer hash. The server permits one export at a
+time, with a 512 MiB compressed limit. Choose a shorter time window if needed.
 
 ## Compare candidate repeater sites
 
