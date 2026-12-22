@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+sha256sum -c SHA256SUMS
+if [[ $EUID != 0 ]]; then exec sudo /bin/bash "$PWD/install"; fi
+if systemctl is-active --quiet mesh-brief.timer; then
+    echo 'A briefing timer is already active. Inspect it before replacing.'
+    exit 1
+fi
+install -d -m755 /opt/mesh-brief
+install -m644 report.py terrain.py gateway.py /opt/mesh-brief/
+install -m644 mesh-brief-build.service mesh-brief@.service mesh-brief.timer /etc/systemd/system/
+systemctl daemon-reload
+echo 'Checking LANWatch analysis and Telegram route without sending...'
+if ! systemctl start mesh-brief@check.service; then
+    journalctl -u mesh-brief@check.service -n 8 --no-pager -o cat
+    exit 1
+fi
+echo 'Analysis and Telegram dry run passed.'
+systemctl enable --now mesh-brief.timer
+systemctl list-timers mesh-brief.timer --no-pager

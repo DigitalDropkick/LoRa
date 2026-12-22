@@ -1,0 +1,11 @@
+[Unit]
+Description=Georgetown mesh watch at 8 AM and 8 PM Eastern
+
+[Timer]
+Unit=mesh-brief@send.service
+OnCalendar=*-*-* 08,20:00:00 America/New_York
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

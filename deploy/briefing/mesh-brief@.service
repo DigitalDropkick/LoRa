@@ -1,0 +1,21 @@
+[Unit]
+Description=LANWatch OpenClaw mesh analysis and owner delivery
+Requires=mesh-brief-build.service
+After=mesh-brief-build.service network-online.target
+
+[Service]
+Type=oneshot
+User=lanwatch
+Group=lanwatch
+StateDirectory=mesh-brief
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/mesh-brief
+ProtectSystem=strict
+ReadWritePaths=/home/lanwatch/.openclaw
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+TimeoutStartSec=6min
+ExecStart=/usr/bin/python3 -IB /opt/mesh-brief/gateway.py %i

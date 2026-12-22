@@ -1,0 +1,19 @@
+[Unit]
+Description=Prepare private radio summary from read-only SQLite
+
+[Service]
+Type=oneshot
+User=kestrel-admin
+Group=lanwatch
+SupplementaryGroups=kestrel-admin
+RuntimeDirectory=mesh-brief
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateNetwork=true
+PrivateDevices=true
+NoNewPrivileges=true
+ExecStart=/bin/bash -ec '/home/kestrel-admin/.local/opt/meshdeck/bin/python3 -IB /opt/mesh-brief/report.py > /run/mesh-brief/next && mv /run/mesh-brief/next /run/mesh-brief/report'
