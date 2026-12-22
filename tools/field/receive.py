@@ -8,11 +8,13 @@ import sqlite3
 import sys
 import threading
 import time
+import zlib
 from contextlib import closing
 from pathlib import Path
 
-from meshdeck.observations import ObservationStore
 from pocket_sync import station_verify, write_atomic
+
+from meshdeck.observations import ObservationStore
 
 
 def checksum(p):
@@ -24,8 +26,63 @@ def read(p):
     return sqlite3.connect(p.absolute().as_uri() + "?mode=ro", uri=True, timeout=10)
 
 
+def check_cursors(db, inst, n):
+    """Private archives may retain a removed row or only its later tombstone."""
+    if db.execute("SELECT 1 FROM reading WHERE installation<>? LIMIT 1", (inst,)).fetchone():
+        raise ValueError("Mixed Pocket installations")
+    lo, hi, total = db.execute("SELECT min(cursor),max(cursor),count(*) FROM reading").fetchone()
+    if hi != n or lo is None or lo < 1 or total > n:
+        raise ValueError("Journal bounds disagree")
+    if total == n:
+        return
+    missing = set()
+    for seq, data, pos in db.execute(
+        "SELECT r.cursor,b.data,r.offset FROM reading r JOIN block b ON b.id=r.block "
+        "WHERE r.source='removed' AND r.category='removed'"
+    ):
+        row = json.loads(zlib.decompress(data).splitlines()[pos])
+        key = row.get("removed_record_id", "")
+        value = key.removeprefix(inst + "/")
+        if (
+            row.get("kind") != "removed"
+            or row.get("record_id") != f"{inst}/{seq}"
+            or row.get("cursor") != seq
+            or value == key
+            or len(value) > 19
+            or not value.isascii()
+            or not value.isdecimal()
+            or value.startswith("0")
+            or int(value) >= seq
+        ):
+            raise ValueError("Invalid removal reference")
+        if not db.execute(
+            "SELECT 1 FROM reading WHERE installation=? AND cursor=?", (inst, int(value))
+        ).fetchone():
+            missing.add(int(value))
+    if len(missing) != n - total:
+        raise ValueError("Unexplained missing cursor")
+
+
 def publish(root, base, action, state=None):
     folder = root / "pocket-history"
+    if action == "preview":
+        # Never mix ephemeral counters with history, sync status or station receipts.
+        from meshdeck import pocket_preview
+
+        sample = pocket_preview.validate(state)
+        if not sample or sample["state"] == "stale" or sample["state"] != state["state"]:
+            raise ValueError("Invalid or expired preview")
+        if (
+            folder.is_symlink()
+            or folder.stat().st_uid != os.geteuid()
+            or folder.stat().st_mode & 0o077
+        ):
+            raise ValueError("Private history folder required")
+        body = json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
+        if len(body) > 8192:
+            raise ValueError("Oversize preview")
+        write_atomic(folder / pocket_preview.NAME, body)
+        return {"preview": True}
     current = folder / "history.sqlite3"
     status = folder / "status.json"
     prev = json.loads(status.read_text()) if status.exists() else {}
@@ -50,17 +107,16 @@ def publish(root, base, action, state=None):
             inst, n = db.execute("select id,cursor from installation").fetchone()
             if n != state["cursor"] or db.execute("pragma quick_check").fetchone() != ("ok",):
                 raise ValueError
-            if db.execute(
-                "select min(cursor),max(cursor),count(*) from reading where installation=?", (inst,)
-            ).fetchone() != (1, n, n):
-                raise ValueError
+            check_cursors(db, inst, n)
             if old.execute("select distinct installation from reading").fetchall() != [(inst,)]:
                 raise ValueError
             if old.execute("select max(cursor) from reading").fetchone()[0] > n:
                 raise ValueError
             db.execute("attach database ? as prior", (current.absolute().as_uri() + "?mode=ro",))
             if db.execute(
-                "select 1 from prior.reading p left join main.reading r on r.installation=p.installation and r.cursor=p.cursor where r.signature is not p.signature limit 1"
+                "select 1 from prior.reading p left join main.reading r on "
+                "r.installation=p.installation and r.cursor=p.cursor "
+                "where r.signature is not p.signature limit 1"
             ).fetchone():
                 raise ValueError("History divergence")
             for (digest,) in db.execute("select distinct digest from native_file"):
@@ -116,7 +172,9 @@ if __name__ == "__main__":
                     Path.home() / ".local/share/meshdeck",
                     base,
                     sys.argv[1],
-                    json.load(sys.stdin) if sys.argv[1] == "publish" else None,
+                    json.loads(sys.stdin.buffer.read(8193))
+                    if sys.argv[1] in ("publish", "preview")
+                    else None,
                 )
             )
         )

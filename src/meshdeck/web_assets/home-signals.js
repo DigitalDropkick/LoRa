@@ -211,6 +211,7 @@
       const title=node('span');title.append(node('strong',row.name||row.address),node('small',kinds[row.protocol]+(row.name?' · '+row.address:'')));
       const flags=node('span',row.new?'First seen here':'Returning',row.new?'hs-badge hs-new':'hs-badge');
       const context=node('span',row.mine?'Confirmed mine':row.status,'hs-label');
+      if(row.interpretation)title.append(node('small',row.interpretation.title+' · '+row.interpretation.level));
       head.append(title,flags,context);
       const body=node('div',undefined,'hs-reading-body');
       body.append(note((row.expected?'Expected at Home':'Outside the saved Home expectations')+(row.site_label?' · '+row.site_label:'')+' · first recorded here '+row.first_day+
@@ -218,6 +219,7 @@
       const tools=node('div',undefined,'hs-toolbar'),out=node('div');
       tools.append(button('Compare three stops',()=>recordings(out,row.evidence_id,0)),
         button('Original reading',async()=>{out.textContent='Reading evidence…';try{const v=await read('record',{id:row.evidence_id});out.replaceChildren(node('pre',JSON.stringify(v.original,null,2)));}catch(e){out.textContent=e.message;}}));
+      if(row.interpretation)window.PocketHistoryView?.interpretation(body,row.interpretation);
       body.append(tools,out);box.append(head,body);root.append(box);
     }
     const pages=$('hs-pages');pages.replaceChildren();

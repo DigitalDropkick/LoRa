@@ -390,3 +390,622 @@ window.MESHDECK_GAP_UNCONFIRMED_LABEL = 'seen once, unconfirmed';
     setTimeout(updateBoundsList, 500);
   }
 })();
+
+// Pocket routes. All reads use the existing authenticated Pocket History APIs.
+const pocketRouteEvidence = (() => {
+  const zone = 'America/New_York';
+  const calendar = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'
+  });
+  const clock = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true
+  });
+  const day = ms => calendar.format(ms);
+  const time = ms => clock.format(ms);
+  const shift = (date, n) => new Date(Date.parse(date + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+  const valid = (v, lo, hi) => Number.isFinite(v) && lo <= v && v <= hi;
+  const coordinate = p => valid(p?.latitude, -90, 90) && valid(p.longitude, -180, 180);
+  const fix = p => coordinate(p) && valid(p.accuracy, 0, 1e12) && valid(p.recorded, 1, 1e14);
+  const id = v => typeof v === 'string' && /^![0-9a-f]{8}$/i.test(v) ? v.toLowerCase() : '';
+  const xy = (p, precise) => [p.latitude,p.longitude].map(v => precise ? v : Math.round(v * 100) / 100);
+  const key = s => JSON.stringify([s.installation, s.session]);
+
+  function runs(surveys, date) {
+    const found = new Map();
+    for (const s of surveys) {
+      if (s.kind !== 'receiver_run' || !s.installation || !s.session ||
+          !valid(s.started, 1, 1e14) || day(s.started) > date ||
+          (s.ended != null && (!valid(s.ended, s.started, 1e14) || day(s.ended) < date))) continue;
+      found.set(key(s), s);
+    }
+    return [...found.values()].sort((a,b) => a.started-b.started);
+  }
+
+  // Break at session boundaries, missing/invalid measurements and pauses. Never
+  // connect endpoints across the part of a drive that was not recorded.
+  function segments(points, date) {
+    const parts = [];
+    let previous = null;
+    for (const p of points) {
+      if (!fix(p) || day(p.recorded) !== date) { previous = null; continue; }
+      if (!previous || p.recorded <= previous.recorded || p.recorded - previous.recorded > 15000)
+        parts.push([]);
+      parts.at(-1).push(p);
+      previous = p;
+    }
+    return parts;
+  }
+
+  function hops(p) {
+    const a = p.hop_start, b = p.hop_limit;
+    if (![a,b].every(Number.isInteger) || b < 0 || a <= 0 || a < b || a > 7) return 'Hop count unknown';
+    if (a === b) return 'No hop decrement';
+    return 'Relayed · ' + (a-b) + (a-b === 1 ? ' hop' : ' hops') + ' consumed';
+  }
+
+  // Route markers refer to the USB event, never its normalized LoRa mirror.
+  // Recheck the original because older stations have less strict route queries.
+  function packet(row, mark, run, date) {
+    const original = row?.original, p = original?.measurement?.retained_original;
+    const gps = p?.observer_gps, sender = id(p?.source), receiver = id(p?.receiver_node);
+    if (!fix(mark) || mark.source !== 'USB receiving radio' || !p || !gps ||
+        row.id !== mark.id || row.source !== mark.source || row.category !== 'fresh' ||
+        row.installation !== run.installation || row.session !== run.session ||
+        original.kind !== 'receiver_event' || original.event_type !== 'packet' ||
+        original.original_session_id !== run.session || !sender || !receiver || sender === receiver ||
+        receiver !== id(run.receiver) || sender !== id(row.address) ||
+        p.class !== 'fresh' || p.via_mqtt !== false || !Number.isInteger(p.transport) ||
+        !valid(p.transport,1,4) || !valid(p.rssi,-160,0) ||
+        (p.snr != null && !valid(p.snr,-128,128)) || gps.mock ||
+        (p.gps_reason != null && p.gps_reason !== 'paired') ||
+        mark.latitude !== gps.lat || mark.longitude !== gps.lon || mark.accuracy !== gps.accuracy_m ||
+        ![gps.time,p.time,p.rx_time].every(v => valid(v,1,1e11))) return null;
+    const at = Math.trunc(p.rx_time*1000), measured = Math.trunc(gps.time*1000);
+    const arrival = Math.trunc(p.time*1000);
+    if (day(at) !== date || Math.abs(arrival-mark.recorded) > 1 ||
+        arrival-measured < 0 || arrival-measured > 15000 || Math.abs(at-measured) > 15000 ||
+        arrival-at < -2000 || arrival-at > 10000) return null;
+    return {id: mark.id, sender, receiver, at, point: mark, hops: hops(p),
+      rssi: p.rssi, snr: p.snr, packet: p.packet_id, fixTime: measured,
+      relay: Number.isInteger(p.relay_node) && valid(p.relay_node,1,255) ? p.relay_node : null};
+  }
+
+  async function pool(items, fn, signal) {
+    const results = [];
+    let next = 0;
+    async function worker() {
+      while (!signal.aborted && next < items.length) {
+        const index = next++;
+        results[index] = await fn(items[index]);
+      }
+    }
+    await Promise.all(Array.from({length: Math.min(3,items.length)}, worker));
+    if (signal.aborted) throw new DOMException('Canceled', 'AbortError');
+    return results;
+  }
+
+  async function load(date, request, signal, progress) {
+    // A bounded receiver survey may start before midnight. Clip each measurement
+    // by Eastern calendar day, including both occurrences of a fall-back hour.
+    const sessions = [];
+    let more, page = 0;
+    do {
+      const r = await request('surveys', {start:shift(date,-1),end:date,page:page++});
+      sessions.push(...r.rows);
+      more = r.more;
+    } while (more && page < 100);
+    let excluded = 0, unavailable = 0, truncated = Boolean(more);
+    const tracks = await pool(runs(sessions,date), async run => {
+      const result = await request('route', {installation:run.installation,session:run.session});
+      if (result.survey?.kind !== 'receiver_run' || result.survey.started !== run.started ||
+          (result.survey.receiver || '') !== (run.receiver || '')) throw Error('Survey changed');
+      if (result.truncated) truncated = true;
+      const parts = segments(result.fixes,date);
+      excluded += Object.values(result.excluded || {}).reduce((n,v) => n + v, 0);
+      const marks = new Map();
+      for (const p of result.packets) {
+        if (fix(p) && Number.isSafeInteger(p.id) && p.id > 0) marks.set(p.id,p);
+        else excluded++;
+      }
+      return {run,parts,marks:[...marks.values()],count:parts.reduce((n,line) => n+line.length,0),packets:[]};
+    },signal);
+    const jobs = tracks.flatMap(track => track.marks.map(mark => ({track,mark})));
+    progress(tracks, jobs.length);
+    let finished = 0;
+    await pool(jobs, async ({track,mark}) => {
+      try {
+        const row = await request('record',{id:mark.id});
+        const item = packet(row,mark,track.run,date);
+        if (item) track.packets.push(item);
+        else if (day(mark.recorded) === date) excluded++;
+      } catch (e) {
+        if (signal.aborted) throw e;
+        unavailable++;
+      }
+      if (++finished % 50 === 0) progress(tracks,jobs.length,finished);
+    },signal);
+    for (const track of tracks) track.packets.sort((a,b) => a.at-b.at || a.id-b.id);
+    return {tracks,unavailable,excluded,truncated};
+  }
+  return {day,time,shift,coordinate,id,xy,segments,runs,hops,packet,load};
+})();
+
+(() => {
+  const api = pocketRouteEvidence, map = window.meshCoverage?.map;
+  const get = name => document.getElementById(name);
+  const dock = get('map-bounds-panel'), nodesTab = get('map-bounds-toggle');
+  const list = get('map-bounds-list'), precise = get('map-precise'), base = get('map-base');
+  if (!map || !dock || !nodesTab || !list || !precise || !base) return;
+  const node = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  };
+  const button = (text, label, fn) => {
+    const el = node('button', text);
+    el.type = 'button';
+    el.title = label;
+    el.setAttribute('aria-label',label);
+    el.onclick = fn;
+    return el;
+  };
+  const group = (cls,...children) => {
+    const el = node('div',null,cls);
+    el.append(...children);
+    return el;
+  };
+  const mobile = () => !document.body.classList.contains('desktop');
+  const online = () => base.value.startsWith('google-') || get('map').closest('.online-map');
+  const projection = p => api.xy(p,precise.checked);
+  const catalog = () => new Map((state?.nodes || []).map(n => [api.id(n.id),n]));
+  const label = (names,id) => names.get(id)?.display_name || names.get(id)?.name || id;
+  const startLabel = run => (api.day(run.started) === date.value ? '' : 'Prev day · ') + api.time(run.started);
+  const palette = ['#5bdeff','#fbad65','#9ae68c','#dc9bff','#ff8292','#ffe484'];
+  const fmt = n => n.toLocaleString('en-US');
+  const tabs = node('div',null,'pr-tabs');
+  dock.setAttribute('aria-label','Map nodes and Pocket routes');
+  const tab = button('Pocket routes','Pocket routes', showPanel);
+  tab.id = 'pocket-routes';
+  tab.setAttribute('aria-controls','pocket-route-panel');
+  tab.setAttribute('aria-expanded','false');
+  const panel = node('section',null,'pr-panel');
+  panel.id = 'pocket-route-panel';
+  panel.setAttribute('aria-label','Pocket routes');
+  panel.hidden = true;
+  nodesTab.before(tabs);
+  tabs.append(nodesTab,tab);
+  dock.append(panel);
+  const status = node('p',null,'pr-status');
+  status.setAttribute('role','status');
+  const date = node('input');
+  date.type = 'date';
+  date.value = api.day(Date.now());
+  date.setAttribute('aria-label','Pocket date in Eastern time');
+  const pick = node('select');
+  pick.setAttribute('aria-label','Pocket run');
+  pick.id = 'pocket-run';
+  const actions = node('div',null,'pr-actions');
+  const browse = button('Browse packets','Browse reception packets',browsePackets);
+  browse.className = 'pr-browse';
+  browse.hidden = true;
+  const preciseCopy = node('input'), guides = node('input');
+  preciseCopy.type = guides.type = 'checkbox';
+  guides.checked = true;
+  const check = (input,text) => {
+    const l = node('label');
+    l.append(input,document.createTextNode(text));
+    return l;
+  };
+  const summary = node('div',null,'pr-summary');
+  const origins = node('div',null,'pr-origins');
+  const info = node('div',null,'pr-info');
+  const caption = node('p',null,'pr-caption');
+  const showLocal = button('Use local streets','Switch to the private street map',() => {
+    base.value = 'dark';
+    base.dispatchEvent(new Event('change'));
+    loadDay();
+  });
+  const disarm = button('Hide','Remove Pocket routes',hide);
+  const refresh = button('↻','Reload day',loadDay);
+  const previous = button('‹','Previous day',() => moveDay(-1));
+  const next = button('›','Next day',() => moveDay(1));
+  const fitTrip = button('Fit route','Fit GPS tracks',() => fit(false,true));
+  const fitLinks = button('Fit guides','Fit tracks and known origins',() => fit(true,true));
+  const toggleGuide = check(guides,'Origin guides');
+  const togglePrecise = check(preciseCopy,'Precise map');
+  actions.append(fitTrip,fitLinks);
+  info.append(pick,summary,actions,browse,group('pr-choices',toggleGuide,togglePrecise),caption,origins);
+  panel.append(group('pr-heading',node('strong','Day · Eastern'),refresh,disarm),
+    group('pr-calendar',previous,date,next),status,showLocal,info);
+  for (const [name,z] of [['pocketTrack',365],['pocketGuide',375],['pocketSpot',417]]) {
+    const pane = map.createPane(name);
+    pane.style.zIndex = String(z);
+    if (name !== 'pocketSpot') pane.style.pointerEvents = 'none';
+  }
+  const lines = L.layerGroup().addTo(map), spots = L.layerGroup().addTo(map);
+  let request, data, active = false, origin = '', routeBounds = [], guideBounds = [];
+  let initialView, signature = '', ready = false;
+
+  function display(visible) {
+    panel.hidden = !visible;
+    list.classList.toggle('pr-concealed',visible);
+    tab.setAttribute('aria-expanded',String(visible));
+    dock.classList.toggle('pr-open',visible);
+    if (visible) dock.classList.add('open');
+  }
+  nodesTab.addEventListener('click',() => {
+    if (panel.hidden) return;
+    display(false);
+    dock.classList.add('open');
+  });
+  function showPanel() {
+    if (!panel.hidden) {
+      display(false);
+      if (mobile()) dock.classList.remove('open');
+      return;
+    }
+    display(true);
+    if (!active) loadDay();
+    else preciseCopy.checked = precise.checked;
+  }
+  function erase() {
+    closeReception();
+    lines.clearLayers();
+    spots.clearLayers();
+    routeBounds = [];
+    guideBounds = [];
+  }
+  function stopLoading() {
+    request?.abort();
+    request = null;
+    erase();
+    origin = '';
+    data = null;
+    ready = false;
+    signature = '';
+    active = false;
+    info.hidden = true;
+    showLocal.hidden = true;
+    origins.replaceChildren();
+    summary.replaceChildren();
+    pick.replaceChildren();
+    tab.classList.remove('pr-on');
+  }
+  function hide() {
+    stopLoading();
+    display(false);
+    dock.classList.remove('open');
+    if (initialView && !online()) map.setView(initialView.center,initialView.zoom,{animate:false});
+    initialView = null;
+    if (location.hash.startsWith('#/map?pocket=')) history.replaceState(null,'','#/map');
+    tab.focus({preventScroll:true});
+  }
+  function moveDay(n) {
+    date.value = api.shift(date.value || api.day(Date.now()),n);
+    loadDay();
+  }
+  date.onchange = loadDay;
+  pick.onchange = () => { origin = ''; draw(); fit(false,false); };
+  guides.onchange = () => draw();
+  preciseCopy.onchange = () => {
+    precise.checked = preciseCopy.checked;
+    precise.dispatchEvent(new Event('change',{bubbles:true}));
+  };
+  precise.addEventListener('change',() => {
+    preciseCopy.checked = precise.checked;
+    if (active && data) { draw(); fit(false,false); }
+  });
+  // Never send an automatically fitted route viewport to an online tile service.
+  base.addEventListener('change',event => {
+    if (!active || !base.value.startsWith('google-')) return;
+    event.stopImmediatePropagation();
+    base.value = previousBase;
+    display(true);
+    status.textContent = 'Hide Pocket routes before using an online map.';
+  },true);
+  let previousBase = base.value;
+  base.addEventListener('change',() => { if (!online()) previousBase = base.value; });
+  async function loadDay() {
+    stopLoading();
+    if (!date.value || !date.validity.valid || date.value < '0002-01-01' || date.value > '9999-12-30') {
+      status.textContent = 'Choose a valid date.';
+      return;
+    }
+    if (online()) {
+      status.textContent = 'Choose a local map to keep your route private.';
+      showLocal.hidden = false;
+      return;
+    }
+    previousBase = base.value;
+    if (!initialView) initialView = {center:map.getCenter(),zoom:map.getZoom()};
+    const control = new AbortController(), signal = control.signal;
+    request = control;
+    active = true;
+    tab.classList.add('pr-on');
+    preciseCopy.checked = precise.checked;
+    const day = date.value;
+    if (location.hash.startsWith('#/map?pocket=')) history.replaceState(null,'','#/map?pocket='+day);
+    status.textContent = 'Reading saved GPS runs…';
+    async function read(kind,fields) {
+      const response = await fetch('/api/pocket/'+kind+'?'+new URLSearchParams(fields),
+        {cache:'no-store',signal,mode:'same-origin'});
+      if (!response.ok) throw Error('Pocket history unavailable');
+      return response.json();
+    }
+    try {
+      const result = await api.load(day,read,signal,(tracks,total,done=0) => {
+        if (signal.aborted) return;
+        if (!data) {
+          data = {tracks};
+          setup();
+          draw();
+          fit(false,false);
+        }
+        status.textContent = 'Checking packets · '+fmt(done)+' / '+fmt(total);
+      });
+      if (signal.aborted) return;
+      data = result;
+      ready = true;
+      const warnings = [];
+      if (!result.tracks.length) warnings.push('No saved Pocket receiver runs on this day.');
+      if (result.truncated) warnings.push('Partial day · history display limit reached.');
+      if (result.excluded) warnings.push(fmt(result.excluded)+' ineligible markers omitted.');
+      if (result.unavailable) warnings.push(fmt(result.unavailable)+' packet details unavailable. Reload to retry.');
+      status.textContent = warnings.join(' ');
+      draw();
+    } catch (error) {
+      if (signal.aborted) return;
+      hide();
+      display(true);
+      status.textContent = 'Could not load this day from Pocket History. Tap reload to retry.';
+    }
+  }
+
+  function setup() {
+    const tracks = data.tracks;
+    info.hidden = !tracks.length;
+    if (!tracks.length) return;
+    pick.add(new Option('All runs · '+tracks.length,'all'));
+    const withRadio = tracks.filter(t => api.id(t.run.receiver) && t.count);
+    if (withRadio.length) pick.add(new Option('LoRa + GPS · '+withRadio.length,'radio'));
+    let color = 0;
+    tracks.forEach((t,i) => {
+      t.color = t.count && api.id(t.run.receiver) ? palette[color++ % palette.length] : '#b7c9e5';
+      const gps = t.count ? fmt(t.count)+' fixes' : 'no fixes';
+      const part = startLabel(t.run)+' · '+gps;
+      pick.add(new Option(part,String(i)));
+    });
+  }
+  function selected() {
+    if (!data) return [];
+    if (pick.value === 'radio') return data.tracks.filter(t => api.id(t.run.receiver) && t.count);
+    if (pick.value === 'all') return data.tracks;
+    return data.tracks.filter((t,i) => String(i) === pick.value);
+  }
+  function fit(includeGuides, collapse) {
+    const points = includeGuides ? routeBounds.concat(guideBounds) : routeBounds;
+    if (!points.length || online()) return;
+    if (mobile() && collapse) { display(false); dock.classList.remove('open'); }
+    const inset = mobile() && !panel.hidden ? Math.min(dock.offsetHeight, map.getSize().y * .52) : 0;
+    map.fitBounds(points,{paddingTopLeft:[35,65],paddingBottomRight:[35,55+inset],
+      maxZoom:precise.checked ? 17 : 13,animate:false});
+  }
+  function cluster(packets) {
+    // Keep the marker on a real receiving fix. Never use a computed radio position.
+    const cells = new Map();
+    for (const item of packets) {
+      const p = projection(item.point), pixel = map.project(p,map.getZoom());
+      const name = Math.round(pixel.x/16)+','+Math.round(pixel.y/16);
+      if (!cells.has(name)) cells.set(name,{p,packets:[]});
+      cells.get(name).packets.push(item);
+    }
+    return [...cells.values()];
+  }
+  let reception = null;
+  function closeReception() {
+    if (reception) map.closePopup(reception);
+    reception = null;
+  }
+  function collapseOnPhone() {
+    if (!mobile()) return;
+    display(false);
+    dock.classList.remove('open');
+  }
+  function browsePackets() {
+    const items = selected().flatMap(t=>t.packets).filter(p=>!origin || p.sender === origin)
+      .sort((a,b)=>a.at-b.at || a.id-b.id);
+    if (!items.length) return;
+    openReception(items,catalog());
+  }
+  function openReception(items, names) {
+    collapseOnPhone();
+    closeReception();
+    reception = L.popup({className:'pr-reception', maxWidth:254,
+      autoPanPaddingTopLeft:[16,60],autoPanPaddingBottomRight:[16,76]});
+    const instance = reception;
+
+    const root = node('div',null,'pr-popup');
+    let index = 0;
+    const show = () => {
+      const p = items[index];
+      const relay = p.relay != null
+        ? '0x'+p.relay.toString(16).toUpperCase().padStart(2,'0') : 'unknown';
+      const snr = p.snr == null ? 'SNR unknown' : p.snr+' dB SNR';
+      const position = names.get(p.sender)?.position;
+      const recorded = position?.time;
+      const when = Number.isFinite(recorded) && recorded > 0 && recorded < 1e11
+        ? api.day(recorded*1000)+' '+api.time(recorded*1000)+' ET' : 'time unknown';
+      root.replaceChildren(node('small',api.time(p.at)+' ET · fresh RF'),
+        node('strong',label(names,p.sender)),
+        node('div','Origin '+p.sender),
+        node('div','Received by '+label(names,p.receiver)),
+        node('b',p.rssi+' dBm · '+snr),
+        node('div',p.hops),
+        node('div','Relay byte '+relay+' · not unique'),
+        node('div','Packet '+(p.packet ?? 'unknown')+' · MQTT off'),
+        node('small','Receiver fix '+api.time(p.fixTime)+' · ±'+Math.round(p.point.accuracy)+' m'),
+        node('small',api.coordinate(position) ? 'Latest known origin position · '+when :
+          'Origin position unavailable.'));
+      if (items.length > 1) {
+        const step = delta => {
+          index=(index+items.length+delta)%items.length;
+          show();
+          root.querySelector(delta > 0 ? 'button:last-child' : 'button:first-child').focus({preventScroll:true});
+        };
+        root.append(group('pr-pager',button('‹','Previous packet',()=>step(-1)),
+          node('span',(index+1)+' of '+items.length),button('›','Next packet',()=>step(1))));
+      }
+      instance.setLatLng(projection(p.point)).setContent(root);
+    };
+    show();
+    instance.openOn(map);
+  }
+  function drawSpots(packets,names) {
+    spots.clearLayers();
+    guideBounds = [];
+    const destinations = new Set();
+    if (guides.checked) for (const p of packets) {
+      const originPos = names.get(p.sender)?.position;
+      if (!api.coordinate(originPos)) continue;
+      const end = projection(originPos), start = projection(p.point);
+      guideBounds.push(end);
+      L.polyline([start,end],{pane:'pocketGuide',color:'#ffd487',weight:origin ? 2.5 : 1.6,
+        opacity:origin ? .95 : .67,dashArray:'2 7',lineCap:'round',interactive:false}).addTo(spots);
+      if (destinations.has(p.sender)) continue;
+      destinations.add(p.sender);
+      const ring = L.circleMarker(end,{pane:'pocketSpot',color:'#ffcf69',weight:2,fillOpacity:0,
+        radius:11,interactive:false}).addTo(spots);
+      ring.bindTooltip(node('span',label(names,p.sender)),{
+        permanent:true,className:'pr-map-label',direction:'top',offset:[0,-10]});
+    }
+    fitLinks.disabled = !guideBounds.length;
+    for (const c of cluster(packets)) {
+      const many = c.packets.length > 1;
+      const tip = many ? c.packets.length+' receptions · tap to browse' :
+        label(names,c.packets[0].sender)+' · '+c.packets[0].rssi+' dBm';
+      const marker = L.circleMarker(c.p,{pane:'pocketSpot',radius:many ? 10 : 6.5,color:'#261a0d',
+        weight:2,fillColor:'#ffcf69',fillOpacity:1}).addTo(spots);
+      marker.bindTooltip(node('span',many ? String(c.packets.length) : tip),many ?
+        {permanent:true,direction:'center',className:'pr-marker-count'} : {});
+      marker.on('click',() => openReception(c.packets,names));
+    }
+  }
+  function locationSignature(names) {
+    return JSON.stringify(data.tracks.flatMap(t => t.packets.map(p => {
+      const n = names.get(p.sender);
+      return [p.sender,n?.name,n?.display_name,n?.position?.latitude,n?.position?.longitude,n?.position?.time];
+    })));
+  }
+  function draw() {
+    if (!active || !data || online()) return;
+    erase();
+    const tracks = selected(), names = catalog();
+    signature = locationSignature(names);
+    const packets = ready ? tracks.flatMap(t => t.packets) : [];
+    const counts = new Map();
+    for (const p of packets) counts.set(p.sender,(counts.get(p.sender)||0)+1);
+    if (!counts.has(origin)) origin = '';
+    const filtered = packets.filter(p => !origin || p.sender === origin);
+    const pathCount = tracks.reduce((n,t) => n + t.count,0);
+    for (const t of tracks) {
+      const coords = [];
+      for (const segment of t.parts) {
+        const points = segment.map(projection);
+        for (const pt of points) { coords.push(pt); routeBounds.push(pt); }
+        if (points.length===1 && segment!==t.parts[0] && segment!==t.parts.at(-1)) {
+          L.circleMarker(points[0],{pane:'pocketTrack',radius:3,weight:2,color:t.color,interactive:false}).addTo(lines);
+        }
+        if (points.length>1) {
+          L.polyline(points,{pane:'pocketTrack',color:'#091519',weight:6.5,opacity:.8,interactive:false}).addTo(lines);
+          L.polyline(points,{pane:'pocketTrack',color:t.color,weight:3.4,opacity:.98,interactive:false,
+            dashArray:api.id(t.run.receiver) ? null : '6 5'}).addTo(lines);
+        }
+      }
+      if (coords.length) {
+        for (const [pt,tag] of [[coords[0],'Start'],[coords.at(-1),'Last GPS']]) {
+          const ms = tag === 'Start' ? t.parts[0][0].recorded : t.parts.at(-1).at(-1).recorded;
+          L.circleMarker(pt,{pane:'pocketSpot',radius:5,weight:2,color:'#0b1822',fillColor:t.color,fillOpacity:1})
+            .bindTooltip(node('span',tag+' · '+api.time(ms)+' ET')).addTo(lines);
+        }
+      }
+    }
+    drawSpots(filtered,names);
+    browse.hidden = !filtered.length;
+    browse.textContent = 'Browse '+fmt(filtered.length)+(filtered.length===1 ? ' packet' : ' packets');
+    fitTrip.disabled = !routeBounds.length;
+    const chips = group('pr-stats');
+    for (const [value,title] of [[fmt(pathCount),'GPS fixes'],[ready?fmt(packets.length):'…','Fresh RF'],
+      [ready?fmt(counts.size):'…','Origins']])
+      chips.append(group('',node('b',value),node('span',title)));
+    summary.replaceChildren(chips);
+    const seen = tracks.filter(t => t.count);
+    const key = node('div',null,'pr-key');
+    for (const t of seen) {
+      if (tracks.length > 1 && !api.id(t.run.receiver)) continue;
+      const pickRun = button(startLabel(t.run),'Choose run at '+startLabel(t.run),() => {
+        pick.value = String(data.tracks.indexOf(t)); pick.onchange();
+      });
+      pickRun.style.setProperty('--run',t.color);
+      key.append(pickRun);
+    }
+    summary.append(key);
+    if (!seen.length) summary.append(node('p','No saved GPS fixes for this selection.'));
+    else if (tracks.length === 1) {
+      const t = tracks[0], last = t.parts.at(-1).at(-1);
+      summary.append(node('p','Last GPS '+api.time(last.recorded)+' · '+
+        (api.id(t.run.receiver) ? label(names,api.id(t.run.receiver)) : 'GPS only')));
+    }
+    caption.textContent = (precise.checked ? 'Precise receiver fixes.' : 'Rounded to 0.01°. Turn on Precise map for streets.')+
+      ' Lines stop at gaps over 15 s. Gold dots are receptions.'+
+      (guides.checked ? ' Dotted guides use latest known origin positions. Relay paths are unknown.' : '');
+    origins.replaceChildren();
+    if (!ready || !packets.length) {
+      if (ready && seen.length) origins.append(node('p','No fresh GPS-paired packets in this selection.'));
+      return;
+    }
+    const known = [...counts.keys()].filter(k=>api.coordinate(names.get(k)?.position)).length;
+    const heading = group('pr-heading',node('strong','Origins · '+known+' located'));
+    if (origin) heading.append(button('All','Show all packet origins',()=>{origin='';draw();fit(false,true);}));
+    origins.append(heading);
+    const rows = [...counts].sort(([a,x],[b,y]) => y-x || label(names,a).localeCompare(label(names,b)));
+    for (const [id,n] of rows) {
+      const name = label(names,id), position = names.get(id)?.position;
+      const entry = button('',name+' · '+n+' packets',() => {
+        origin = origin === id ? '' : id;
+        draw();
+        if (!origin) { fit(false,true); return; }
+        const bounds = packets.filter(p => p.sender===id).map(p=>projection(p.point));
+        if (guides.checked && api.coordinate(position)) bounds.push(projection(position));
+        if (mobile()) { display(false); dock.classList.remove('open'); }
+        map.fitBounds(bounds,{padding:[50,65],maxZoom:precise.checked ? 16 : 13,animate:false});
+      });
+      const sub = (name === id ? '' : id + ' · ')+(api.coordinate(position) ? 'last position' : 'no position');
+      entry.append(group('',node('strong',name),node('small',sub)),node('b',String(n)));
+      entry.className = 'pr-origin';
+      entry.setAttribute('aria-pressed',String(origin===id));
+      origins.append(entry);
+    }
+  }
+
+  // The station periodically rebuilds its own overlays. Keep our layers separate.
+  map.on('meshdeck:render',() => {
+    if (ready && data && signature !== locationSignature(catalog())) draw();
+  });
+  map.on('zoomend',() => {
+    if (!ready || !data || !active) return;
+    const items = selected().flatMap(t => t.packets).filter(p => !origin || p.sender === origin);
+    drawSpots(items,catalog());
+  });
+  function fromFragment() {
+    if (location.hash.split('?')[0] !== '#/map') return;
+    const value = new URLSearchParams(location.hash.split('?')[1]).get('pocket');
+    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+    if (date.value===value && active) { display(true); return; }
+    date.value = value;
+    if (date.value) { display(true); loadDay(); }
+  }
+  window.addEventListener('hashchange',fromFragment);
+  if (state) fromFragment();
+  else map.once('meshdeck:render',fromFragment);
+})();
