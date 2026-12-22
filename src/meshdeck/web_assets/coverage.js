@@ -206,7 +206,7 @@
     const w=edge.position_not_contemporaneous?(isTwoWay?2.0:1.4):(isTwoWay?3.5:2.4);
     const line=L.polyline([a,b],{color:col,weight:w,opacity:op,dashArray:dash}).addTo(links);
     const posNote=edge.position_not_contemporaneous?' · position not contemporaneous':'';
-    const detail=`${nodeName(edge.node_a)} / ${nodeName(edge.node_b)} · ${edge.directionality} · ${edge.occasion_count} occasions · median SNR ${num(edge.median_snr_db,' dB')} · sources: ${(edge.sources||[]).join(', ')}${posNote}`;
+    const detail=`${nodeName(edge.node_a)} / ${nodeName(edge.node_b)} · ${edge.directionality} · ${edge.occasion_count} ${edge.occasion_count===1?'occasion':'occasions'} · last heard ${stamp(edge.last_seen)} · median SNR ${num(edge.median_snr_db,' dB')} · sources: ${(edge.sources||[]).join(', ')}${posNote}`;
     line.bindTooltip(tooltipText(detail));
     line.on('click',e=>{
      if(siteMode||!$('map-tool-banner').classList.contains('hidden')||$('map-workspace').querySelector('.bridge-picking'))return;

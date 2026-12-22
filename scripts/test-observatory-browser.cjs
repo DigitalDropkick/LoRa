@@ -104,6 +104,17 @@ async function inspect(browser, device, width, height) {
     if(local){
       assert.ok(await p.locator('#bridge-form').isHidden());
       await ready(()=>document.querySelector('#bridge-evidence').textContent.includes('observed link'));
+      await p.evaluate(()=>{
+        const map=window.meshCoverage.map;
+        let edge;
+        map.eachLayer(line=>{
+          if(line instanceof L.Polyline && line.getTooltip()?.getContent()?.textContent?.includes('median SNR'))edge=line;
+        });
+        if(!edge)throw Error('Expected a plotted link');
+        edge.fire('click',{latlng:edge.getCenter()});
+      });
+      assert.match(await p.locator('#map .leaflet-popup-content').textContent(),/last heard .*median SNR/);
+      await p.evaluate(()=>window.meshCoverage.map.closePopup());
       await p.locator('#map-layers-btn').click();
       await p.locator('#map-link-layer').selectOption('none');
       assert.match(await p.locator('#bridge-evidence').textContent(),/Links hidden/);

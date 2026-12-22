@@ -765,7 +765,7 @@ async function home(){
  const quiet=alerts.quiet>alerts.wake?clock>=alerts.quiet||clock<alerts.wake:clock>=alerts.quiet&&clock<alerts.wake;
  const silent=Object.keys(prefs).filter(k=>k.startsWith("profile:")&&prefs[k].watch).map(k=>k.slice(8)).filter(id=>!d.records.some(r=>r.node===id&&now/1000-r.last<(alerts.hours||12)*3600));
  const warnings=[...silent,...d.heartbeat.filter(r=>!r.connected||now/1000-r.last>300).map(r=>r.receiver)];
- $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Planning","tab:Resilience")+button("Antenna Lab","tab:Antenna Lab")+button("Time machine","tab:Time machine")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
+ $("station-summary").innerHTML=row('<strong>Receiver comparison · 24 hours</strong>'+button("Field coverage","tab:Field")+button("Planning","go:planning")+button("Resilience","tab:Resilience")+button("Antenna Lab","tab:Antenna Lab")+button("Time machine","tab:Time machine")+button("Compare","tab:Receivers")+button("All nodes","tab:Search")+button("Packet waterfall","tab:Packets")+button("Briefing","brief"))+summary(d)+(warnings.length?'<p>'+warnings.length+' watchlist or receiver checks need attention.</p>':"");
  const id=warnings.sort().join(",");
  if(previousAlerts!==null&&id!==previousAlerts&&!quiet&&window.Notification?.permission==="granted")new Notification("MeshDeck",{body:warnings.length?warnings.length+" station checks need attention":"Station checks recovered"});
  previousAlerts=id;

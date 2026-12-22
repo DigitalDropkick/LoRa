@@ -36,7 +36,7 @@ builds one ZIP at a time in temporary storage, with a 512 MiB compressed limit.
 
 ## Compare candidate repeater sites
 
-**Planning** (on a phone, **Plan**) opens the relay planner on the same map as **Map**. Your zoom, base map, evidence filters and precision setting carry over. Counts describe the filtered layers, including points outside the viewport. Tap a link for its sources, directionality, reception count and median SNR. Solid and dashed links show two-way and one-way observations respectively. Thin links use positions from other times. **7-day links** opens the underlying report.
+**Planning** in the navigation or station overview (on a phone, **Plan**) opens the relay planner on the same map as **Map**. Your zoom, base map, evidence filters and precision setting carry over. Counts describe the filtered layers, including points outside the viewport. Tap a link for its sources, directionality, reception count and median SNR. Solid and dashed links show two-way and one-way observations respectively. Thin links use positions from other times. **7-day links** opens the underlying report. The separate **Resilience** shortcut opens the station impact report.
 
 Use **Hide** to uncover the map. To model a route, choose **Show precise locations on this screen** if needed, check the starting position and antenna heights, then use **Pick on map**. Dotted paths are modeled. **Close** removes the temporary plan and leaves the map open.
 
