@@ -45,7 +45,7 @@
     const save=$('hs-export-save'), status=$('hs-export-status');
     const verify=$('hs-export-verify'), file=verify.querySelector('input');
     const memory=new Map(), tabOnly=new Set();
-    let busy=false, listed=false;
+    let busy=false, listed=false, opening=0;
     const key=()=>['meshdeck.signals.1',scope.value,originals.checked?'private':'standard'].join('.');
     function readState(){
       if(tabOnly.has(key()))return memory.get(key());
@@ -74,7 +74,7 @@
         'Private ZIP. Originals can contain radio addresses, names, precise locations and raw broadcasts. Keep it local.':
         'Addresses and recordings get labels unique to this ZIP. Names, coordinates and original payloads are omitted.';
       for(const input of [scope,mode,fields.hours,originals,file])input.disabled=busy;
-      save.disabled=busy||(incremental&&!record.after);
+      save.disabled=busy||!scope.value||(incremental&&!record.after);
       verify.hidden=busy||!record.pending||diagnostic||mode.value==='period';
     }
     function change(){
@@ -82,19 +82,38 @@
       if(mode.value==='diagnostic')originals.checked=false;
       controls();
     }
-    $('hs-export-open').onclick=async()=>{
-      if(!busy){originals.checked=false;change();}
+    async function openExport(receiver=''){
+      if(busy){dialog.showModal();return;}
+      const call=++opening, target=receiver?'station.'+receiver:'home';
+      originals.checked=false;
+      // Leave an unavailable receiver unselected. Never substitute Home for a station.
+      scope.value=target;change();
       dialog.showModal();
-      if(listed)return;
+      if(listed&&scope.value)return;
+      if(receiver)status.textContent='Checking receiver history…';
       try{
         const response=await fetch('/api/home-signals/sources',{cache:'no-store'});
         if(!response.ok)throw Error();
-        for(const value of (await response.json()).receivers){
-          scope.add(new Option('Station · '+value.slice('station.'.length)+' · all sites',value));
+        const {receivers}=await response.json();
+        if(call!==opening||!dialog.open)return;
+        const selected=scope.value;
+        for(const value of receivers){
+          if(!Array.from(scope.options).some(option=>option.value===value))
+            scope.add(new Option('Station · '+value.slice('station.'.length)+' · all sites',value));
         }
         listed=true;
-      }catch{if(!busy)status.textContent='Station list unavailable. Reopen Export to retry.';}
-    };
+        if(!busy){
+          scope.value=selected||target;
+          controls();
+          if(!scope.value)status.textContent='Receiver unavailable. Choose a history to export.';
+          else if(!selected)status.textContent='';
+        }
+      }catch{
+        if(call===opening&&!busy)status.textContent='Station list unavailable. Reopen Export ZIP to retry.';
+      }
+    }
+    $('hs-export-open').onclick=()=>openExport();
+    $('ph-export-open').onclick=()=>openExport($('ph-stations').hidden?'':$('ph-store').value);
     $('hs-export-close').onclick=()=>dialog.close();
     for(const elem of [mode,scope,originals,fields.hours])elem.onchange=change;
     async function sha256(blob){
@@ -103,7 +122,7 @@
     }
     form.onsubmit=async event=>{
       event.preventDefault();
-      if(busy||save.disabled)return;
+      if(busy||save.disabled||!scope.value)return;
       if(!window.crypto?.subtle){status.textContent='Open the private HTTPS dashboard to verify downloads.';return;}
       const params=new URLSearchParams({scope:scope.value,mode:mode.value,private:originals.checked?'1':'0'});
       if(mode.value==='period')params.set('hours',fields.hours.value);
@@ -147,8 +166,8 @@
     };
     dialog.addEventListener('close',()=>{if(!busy){originals.checked=false;change();}});
   }
+  exportControls();
   function controls(){
-    exportControls();
     for(const id of ['hs-days','hs-end']) $(id).onchange=()=>{day='';page=0;load();};
     for(const id of ['hs-protocol','hs-group']) $(id).onchange=()=>{page=0;load();};
     $('hs-refresh').onclick=()=>load();

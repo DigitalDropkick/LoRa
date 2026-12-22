@@ -139,7 +139,9 @@ async function inspect(browser, device, width, height) {
     await ready(()=>location.hash==='#/map' && document.querySelector('#bridge.hidden'));
     if(local){
       await go('#/home-signals',()=>document.querySelector('#home-signals:not(.hidden)'));
-      await p.locator('#hs-export-open').click();
+      await p.getByRole('button',{name:'Export ZIP'}).click();
+      assert.equal(new URL(p.url()).hash,'#/home-signals');
+      assert.ok(await p.locator('#hs-export[open]').isVisible());
       const form=p.locator('#hs-export-form'), modes=form.locator('[name=mode]');
       assert.deepEqual(await modes.locator('option').allTextContents(),
         ['Complete','Incremental','Diagnostic','Time window']);
@@ -153,6 +155,28 @@ async function inspect(browser, device, width, height) {
       assert.ok(await p.locator('#hs-export-hours').isHidden());
       assert.ok(await p.locator('#hs-export-originals').isHidden());
       assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await p.locator('#hs-export-close').click();
+      await p.getByRole('link',{name:'Browse history',exact:true}).click();
+      await ready(()=>location.hash==='#/pocket/explore' && document.querySelector('#pocket-history:not(.hidden)'));
+      const field=p.locator('#pocket-history');
+      assert.ok(await field.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'field actions fit');
+      await field.getByRole('button',{name:'Export ZIP'}).click();
+      assert.ok(await p.locator('#hs-export[open]').isVisible());
+      assert.equal(new URL(p.url()).hash,'#/pocket/explore');
+      assert.equal(await form.locator('[name=scope]').inputValue(),'home');
+      assert.ok(!await form.locator('[name=originals]').isChecked());
+      await p.locator('#hs-export-close').click();
+      assert.ok(await field.isVisible());
+      // A receiver no longer in the export index must never fall back to Home.
+      await p.evaluate(()=>{
+        const store=document.getElementById('ph-store');
+        document.getElementById('ph-stations').hidden=false;
+        store.add(new Option('Unavailable','unavailable',false,true));
+      });
+      await field.getByRole('button',{name:'Export ZIP'}).click();
+      await ready(()=>document.getElementById('hs-export-status').textContent.includes('unavailable'));
+      assert.equal(await form.locator('[name=scope]').inputValue(),'');
+      assert.ok(await form.locator('[type=submit]').isDisabled());
       await p.locator('#hs-export-close').click();
     }
     if(local && device==='desktop'){

@@ -8,7 +8,10 @@ bridge or radio ownership. There is no dependency from the daemon to the web app
 
 ## Export Home signals
 
-Choose **Home signals → Export**, then select Home or one station receiver.
+Choose **Export ZIP** on **Home signals** or **Field history**. Select Home or
+one station receiver, choose an export type and press **Download ZIP**.
+**Browse history** opens the survey list. From Field history, Export ZIP
+preselects the station currently in view when available.
 Home uses the reviewed site assignments behind the day chart. Each station
 uses its own measurements across sites. Keeping the histories separate avoids
 counting the same run twice. The export includes measured BLE advertisements,

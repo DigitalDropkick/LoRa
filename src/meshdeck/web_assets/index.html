@@ -83,7 +83,9 @@
 <!-- VIEW 2: MAP -->
 <section id="pocket-history" data-view="pocket" class="view hidden" aria-label="Pocket History">
   <div class="overview-lead"><div><h2>Field history</h2><p id="ph-sync" class="caption" aria-live="polite">Reading the station index…</p></div>
-    <nav class="evidence-nav" aria-label="Pocket History views"><a href="#/home-signals">Home signals</a> <a href="#/pocket/explore">Explore</a> <a href="#/pocket/review">New to baseline</a></nav></div>
+    <nav class="evidence-nav" aria-label="Pocket History views"><a href="#/home-signals">Home signals</a> <a href="#/pocket/explore">Explore</a> <a href="#/pocket/review">New to baseline</a>
+      <button type="button" id="ph-export-open" class="primary-action" aria-haspopup="dialog" aria-controls="hs-export">↓ Export ZIP</button>
+    </nav></div>
   <div role="region" class="card ph-stations" id="ph-stations" aria-label="Managed receivers" hidden>
     <div class="ph-station-bar"><label>History source<select id="ph-store"><option value="">Primary phone sync</option></select></label>
       <button type="button" id="ph-receipts">Refresh receipts</button></div>
@@ -119,31 +121,12 @@
 </section>
 <section id="home-signals" data-view="home-signals" class="view hidden" aria-label="Home signals">
   <div class="overview-lead"><div><h2>Changes at Home</h2><p>Which measured addresses returned, which first appeared, and which match your equipment.</p></div>
-    <a class="report-action" href="#/pocket/explore">Explore full history</a></div>
+    <div class="hs-actions">
+      <button type="button" id="hs-export-open" class="primary-action" aria-haspopup="dialog" aria-controls="hs-export">↓ Export ZIP</button>
+      <a class="report-action" href="#/pocket/explore">Browse history</a>
+    </div></div>
   <div class="hs-toolbar"><label>History window <select id="hs-days"><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></label>
-    <label>Through <input id="hs-end" type="date"></label><button type="button" id="hs-refresh">Refresh</button>
-    <button type="button" id="hs-export-open" class="primary-action" aria-haspopup="dialog">Export</button></div>
-  <dialog id="hs-export" aria-labelledby="hs-export-title">
-    <div class="card-head"><h3 id="hs-export-title">Export signals</h3><button type="button" id="hs-export-close">Close</button></div>
-    <p class="caption">Exports Wi-Fi, Bluetooth LE and Classic measurements from one history. The chart filters apply only to the page.</p>
-    <form id="hs-export-form">
-      <label>History<select name="scope"><option value="home">Home · assigned recordings</option></select></label>
-      <label>Export type<select name="mode">
-        <option value="complete">Complete</option><option value="incremental">Incremental</option>
-        <option value="diagnostic">Diagnostic</option><option value="period">Time window</option>
-      </select></label>
-      <label id="hs-export-hours" hidden>Last<select name="hours">
-        <option value="6">6 hours</option><option value="12">12 hours</option><option value="24" selected>24 hours</option>
-        <option value="72">3 days</option><option value="168">7 days</option>
-      </select></label>
-      <p class="caption" id="hs-export-help"></p>
-      <label class="check" id="hs-export-originals"><input name="originals" type="checkbox"> Include original Pocket records</label>
-      <p class="caption" id="hs-export-privacy"></p>
-      <button class="primary-action" type="submit" id="hs-export-save">Download ZIP</button>
-    </form>
-    <p class="caption" id="hs-export-status" role="status"></p>
-    <label id="hs-export-verify" hidden>Verify saved ZIP for the next incremental export<input type="file" accept=".zip,application/zip"></label>
-  </dialog>
+    <label>Through <input id="hs-end" type="date"></label><button type="button" id="hs-refresh">Refresh</button></div>
   <p id="hs-state" class="caption" role="status"></p>
   <section class="card hs-evidence" id="hs-saved-walk" aria-label="Saved comparison" hidden></section>
   <div id="hs-main" hidden>
@@ -395,6 +378,28 @@
   <div id="plan-gaps-pane" class="card hidden"><div class="card-head"><h3>Coverage gaps from drive surveys</h3></div><div id="planning-gaps-content"><p class="caption">Loading survey gaps…</p></div></div>
   <div id="plan-census-pane" class="card hidden"><div class="card-head"><h3>30-day mesh census</h3></div><div id="planning-census-content"><p class="caption">Loading mesh census…</p></div></div>
 </section>
+
+  <dialog id="hs-export" aria-labelledby="hs-export-title">
+    <div class="card-head"><h3 id="hs-export-title">Export signals</h3><button type="button" id="hs-export-close">Close</button></div>
+    <p class="caption">Exports Wi-Fi, Bluetooth LE and Classic measurements from one history. Page filters do not limit the ZIP.</p>
+    <form id="hs-export-form">
+      <label>History<select name="scope"><option value="home">Home · assigned recordings</option></select></label>
+      <label>Export type<select name="mode">
+        <option value="complete">Complete</option><option value="incremental">Incremental</option>
+        <option value="diagnostic">Diagnostic</option><option value="period">Time window</option>
+      </select></label>
+      <label id="hs-export-hours" hidden>Last<select name="hours">
+        <option value="6">6 hours</option><option value="12">12 hours</option><option value="24" selected>24 hours</option>
+        <option value="72">3 days</option><option value="168">7 days</option>
+      </select></label>
+      <p class="caption" id="hs-export-help"></p>
+      <label class="check" id="hs-export-originals"><input name="originals" type="checkbox"> Include original Pocket records</label>
+      <p class="caption" id="hs-export-privacy"></p>
+      <button class="primary-action" type="submit" id="hs-export-save">Download ZIP</button>
+    </form>
+    <p class="caption" id="hs-export-status" role="status"></p>
+    <label id="hs-export-verify" hidden>Verify saved ZIP for the next incremental export<input type="file" accept=".zip,application/zip"></label>
+  </dialog>
 
 <!-- EXPORT DIALOG -->
 <section id="exports" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-title">
