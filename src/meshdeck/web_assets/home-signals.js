@@ -39,7 +39,116 @@
   function params(){const f={days:$('hs-days').value,protocol:$('hs-protocol').value,group:$('hs-group').value,page};
     if($('hs-end').value)f.end=$('hs-end').value;
     if(day)f.day=day;return f;}
+  function exportControls(){
+    const dialog=$('hs-export'), form=$('hs-export-form'), fields=form.elements;
+    const scope=fields.scope, mode=fields.mode, originals=fields.originals;
+    const save=$('hs-export-save'), status=$('hs-export-status');
+    const verify=$('hs-export-verify'), file=verify.querySelector('input');
+    const memory=new Map(), tabOnly=new Set();
+    let busy=false, listed=false;
+    const key=()=>['meshdeck.signals.1',scope.value,originals.checked?'private':'standard'].join('.');
+    function readState(){
+      if(tabOnly.has(key()))return memory.get(key());
+      try{return JSON.parse(localStorage.getItem(key())||'null')||memory.get(key())||{};}
+      catch{return memory.get(key())||{};}
+    }
+    function remember(value){
+      memory.set(key(),value);
+      try{localStorage.setItem(key(),JSON.stringify(value));tabOnly.delete(key());return true;}
+      catch{tabOnly.add(key());return false;}
+    }
+    function controls(){
+      const record=readState(), diagnostic=mode.value==='diagnostic';
+      const incremental=mode.value==='incremental';
+      const help={
+        complete:'All retained measurements. Verify the saved file below to enable incremental exports in this browser.',
+        incremental:record.after?'Newly indexed measurements since the last verified ZIP for this history and privacy setting.':
+          'First download and verify a Complete ZIP for this history and privacy setting.',
+        diagnostic:'Counts, missing signal levels and index freshness only. Phone writer health is unavailable here.',
+        period:'Measured in the selected rolling window ending now. Late arrivals keep their measurement time.'
+      };
+      $('hs-export-hours').hidden=mode.value!=='period';
+      $('hs-export-help').textContent=help[mode.value];
+      $('hs-export-originals').hidden=diagnostic;
+      $('hs-export-privacy').textContent=diagnostic?'':originals.checked?
+        'Private ZIP. Originals can contain radio addresses, names, precise locations and raw broadcasts. Keep it local.':
+        'Addresses and recordings get labels unique to this ZIP. Names, coordinates and original payloads are omitted.';
+      for(const input of [scope,mode,fields.hours,originals,file])input.disabled=busy;
+      save.disabled=busy||(incremental&&!record.after);
+      verify.hidden=busy||!record.pending||diagnostic||mode.value==='period';
+    }
+    function change(){
+      status.textContent='';file.value='';
+      if(mode.value==='diagnostic')originals.checked=false;
+      controls();
+    }
+    $('hs-export-open').onclick=async()=>{
+      if(!busy){originals.checked=false;change();}
+      dialog.showModal();
+      if(listed)return;
+      try{
+        const response=await fetch('/api/home-signals/sources',{cache:'no-store'});
+        if(!response.ok)throw Error();
+        for(const value of (await response.json()).receivers){
+          scope.add(new Option('Station · '+value.slice('station.'.length)+' · all sites',value));
+        }
+        listed=true;
+      }catch{if(!busy)status.textContent='Station list unavailable. Reopen Export to retry.';}
+    };
+    $('hs-export-close').onclick=()=>dialog.close();
+    for(const elem of [mode,scope,originals,fields.hours])elem.onchange=change;
+    async function sha256(blob){
+      const bytes=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+      return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(busy||save.disabled)return;
+      if(!window.crypto?.subtle){status.textContent='Open the private HTTPS dashboard to verify downloads.';return;}
+      const params=new URLSearchParams({scope:scope.value,mode:mode.value,private:originals.checked?'1':'0'});
+      if(mode.value==='period')params.set('hours',fields.hours.value);
+      if(mode.value==='incremental')params.set('after',readState().after);
+      busy=true;controls();status.textContent='Preparing a verified ZIP. Large histories may take a minute…';
+      try{
+        const response=await fetch('/api/home-signals/export?'+params,{cache:'no-store',headers:{'X-MeshDeck-Export':'signals'}});
+        if(!response.ok){
+          status.textContent=({409:'History changed. Download and verify a new Complete ZIP.',
+            413:'ZIP exceeds 512 MiB. Choose a shorter time window.',
+            429:'Another signals export is in progress. Please retry shortly.'})[response.status]||
+            'The station could not verify this history. Check the source and retry.';
+          return;
+        }
+        const digest=response.headers.get('X-Signal-SHA256'), rows=Number(response.headers.get('X-Signal-Rows'));
+        const next=response.headers.get('X-Signal-Checkpoint');
+        const blob=await response.blob();
+        if(await sha256(blob)!==digest)throw Error();
+        const link=node('a');
+        link.download=response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]||'meshdeck-signals.zip';
+        link.href=URL.createObjectURL(blob);
+        document.body.append(link);link.click();link.remove();
+        setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+        if(next){remember({...readState(),pending:{digest,next,size:blob.size}});file.value='';}
+        status.textContent=fmt(rows)+' measurements · '+fmt(blob.size)+' bytes · transfer verified. '+
+          (next?'Choose the saved ZIP below to advance the checkpoint.':'Checkpoint unchanged.');
+      }catch{status.textContent='Download failed or checksum mismatch. Checkpoint unchanged. Please retry.';}
+      finally{busy=false;controls();}
+    };
+    file.onchange=async()=>{
+      const copy=file.files[0], pending=readState().pending;
+      if(!copy||!pending||busy)return;
+      busy=true;controls();status.textContent='Verifying the saved copy…';
+      try{
+        if(copy.size!==pending.size||await sha256(copy)!==pending.digest||
+           readState().pending?.digest!==pending.digest)throw Error();
+        const stored=remember({after:pending.next});
+        status.textContent='Saved ZIP verified. Incremental export ready '+(stored?'in this browser.':'in this tab until reload.');
+      }catch{status.textContent='That file could not be verified as the latest ZIP. Checkpoint unchanged.';}
+      finally{file.value='';busy=false;controls();}
+    };
+    dialog.addEventListener('close',()=>{if(!busy){originals.checked=false;change();}});
+  }
   function controls(){
+    exportControls();
     for(const id of ['hs-days','hs-end']) $(id).onchange=()=>{day='';page=0;load();};
     for(const id of ['hs-protocol','hs-group']) $(id).onchange=()=>{page=0;load();};
     $('hs-refresh').onclick=()=>load();

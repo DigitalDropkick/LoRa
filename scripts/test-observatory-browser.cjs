@@ -126,6 +126,24 @@ async function inspect(browser, device, width, height) {
     await ready(()=>location.hash==='#/planning' && document.querySelector('#bridge:not(.hidden)'));
     await p.locator('[data-nav=map]:visible').first().click();
     await ready(()=>location.hash==='#/map' && document.querySelector('#bridge.hidden'));
+    if(local){
+      await go('#/home-signals',()=>document.querySelector('#home-signals:not(.hidden)'));
+      await p.locator('#hs-export-open').click();
+      const form=p.locator('#hs-export-form'), modes=form.locator('[name=mode]');
+      assert.deepEqual(await modes.locator('option').allTextContents(),
+        ['Complete','Incremental','Diagnostic','Time window']);
+      assert.ok(await p.locator('#hs-export-hours').isHidden());
+      assert.ok(!await form.locator('[name=originals]').isChecked());
+      await modes.selectOption('incremental');
+      assert.ok(await form.locator('[type=submit]').isDisabled());
+      await modes.selectOption('period');
+      assert.ok(await p.locator('#hs-export-hours').isVisible());
+      await modes.selectOption('diagnostic');
+      assert.ok(await p.locator('#hs-export-hours').isHidden());
+      assert.ok(await p.locator('#hs-export-originals').isHidden());
+      assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await p.locator('#hs-export-close').click();
+    }
     if(local && device==='desktop'){
       // A bookmarked Plan can open before the first station state arrives.
       const cold=await context.newPage();

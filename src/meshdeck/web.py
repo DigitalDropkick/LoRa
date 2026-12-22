@@ -323,6 +323,10 @@ def create_app(
     def pwa_sw():
         return FileResponse(ASSETS / "sw.js", media_type="application/javascript")
 
+    from meshdeck import signal_export
+
+    signal_export.add_routes(app, history)
+
     @app.get("/api/pocket/{kind}")
     def pocket(
         kind: Literal[

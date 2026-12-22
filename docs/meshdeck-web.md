@@ -6,6 +6,34 @@ and `meshdeck-web.service`. The existing `meshdeck.service` remains the only rad
 owner. Stopping the web service has no effect on terminal operation, the shell
 bridge or radio ownership. There is no dependency from the daemon to the web app.
 
+## Export Home signals
+
+Choose **Home signals → Export**, then select Home or one station receiver.
+Home uses the reviewed site assignments behind the day chart. Each station
+uses its own measurements across sites. Keeping the histories separate avoids
+counting the same run twice. The export includes measured BLE advertisements,
+Classic responses, Android Wi-Fi updates and native beacons. It ignores the
+current chart filters, page size and cached sightings.
+
+* **Complete** downloads all qualifying rows from the chosen history.
+* **Incremental** uses new index entries since the last verified Complete or
+  Incremental file, including late imports. Select the downloaded ZIP in the
+  verification field. Its SHA-256 must match before this browser advances its
+  checkpoint. Each history and privacy setting has its own checkpoint. Site
+  reassignments can require a new Complete file. Pocket sync is independent.
+* **Diagnostic** reports counts, missing RSSI and index freshness, with Home
+  chart reconciliation or station archive health. Phone writer state is unavailable.
+* **Time window** uses measurement time over the last 6, 12, 24, 72 or 168 hours.
+  The start is included and the end is excluded. Neither this nor Diagnostic
+  advances a checkpoint.
+
+ZIPs include a manifest and member checksums. Measurement ZIPs include
+`records.jsonl` with labels local to that ZIP. **Include original Pocket records**
+instead writes those archived measurement records with private fields intact.
+Keep them private. This is a signal extract for analysis, separate from the full
+phone backup, registry, packet captures and station radio history. The station
+builds one ZIP at a time in temporary storage, with a 512 MiB compressed limit.
+
 ## Compare candidate repeater sites
 
 **Planning** (on a phone, **Plan**) opens the relay planner on the same map as **Map**. Your zoom, base map, evidence filters and precision setting carry over. Counts describe the filtered layers, including points outside the viewport. Tap a link for its sources, directionality, reception count and median SNR. Solid and dashed links show two-way and one-way observations respectively. Thin links use positions from other times. **7-day links** opens the underlying report.
