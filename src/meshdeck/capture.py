@@ -189,16 +189,31 @@ class Capture:
             raise KeyError("Unknown or ambiguous X750 capture")
         return matches[0]
 
+    def _x750_artifact(self, params):
+        record = self._x750_record(params)
+        digest = params.get("digest")
+        matches = [
+            item for item in record["artifacts"] if item["sha256"] == digest
+        ]
+        if len(matches) != 1:
+            raise KeyError("Unknown X750 artifact")
+        return record, matches[0]
+
+    def download(self, params):
+        if params.get("source") != "x750":
+            raise KeyError("Unknown capture")
+        record, item = self._x750_artifact(params)
+        if item["availability"] != "attached":
+            raise KeyError("X750 artifact is not attached")
+        path = self.x750.receipts / record["envelope_id"] / "artifacts" / item["name"]
+        if not path.is_file():
+            raise KeyError("X750 artifact is not attached")
+        return path
+
     def original(self, params):
         if params.get("source") == "x750":
-            record = self._x750_record(params)
+            record, item = self._x750_artifact(params)
             digest = params.get("digest")
-            matches = [
-                item for item in record["artifacts"] if item["sha256"] == digest
-            ]
-            if len(matches) != 1:
-                raise KeyError("Unknown X750 artifact")
-            item = matches[0]
             result = {
                 "name": item["name"],
                 "digest": digest,
@@ -207,14 +222,14 @@ class Capture:
             }
             if item["availability"] != "attached":
                 return result
-            data = self.x750.artifact(record["envelope_id"], item["name"])
             if item["content_type"].startswith("text/") or any(
                 token in item["content_type"]
                 for token in ("json", "csv", "xml", "javascript")
             ):
+                data = self.x750.artifact(record["envelope_id"], item["name"])
                 result["original"] = data.decode("utf-8")
             else:
-                result["content_base64"] = base64.b64encode(data).decode()
+                result["download"] = True
             return result
         if params.get("source") != "pocket":
             raise KeyError("Unknown capture")
@@ -237,18 +252,39 @@ class Capture:
             job = record["job"]
             state = "partial" if job["partial"] else job["state"]
             kind = "pcap" if action.startswith(("wireless.", "capture.")) else "other"
+            records = sorted(
+                (
+                    candidate for candidate in self.x750.list()
+                    if candidate["source"]["id"] == record["source"]["id"]
+                    and candidate["job"]["id"] == job["id"]
+                ),
+                key=lambda candidate: (
+                    candidate["time"]["ended_at"],
+                    candidate.get("segment", {}).get("name", ""),
+                ),
+            )
             frame_sources = [{
                 "source": "x750",
-                "installation": record["source"]["id"],
+                "installation": candidate["source"]["id"],
                 "capture": job["id"],
                 "digest": item["sha256"],
                 "segment": item["name"],
-                "mhz": record.get("segment", {}).get("frequency", 0),
-            } for item in record["artifacts"] if (
+                "mhz": candidate.get("segment", {}).get("frequency", 0),
+            } for candidate in records for item in candidate["artifacts"] if (
                 item["availability"] == "attached"
                 and (item["content_type"] == "application/vnd.tcpdump.pcap"
                      or item["name"].endswith(".pcap"))
             )]
+            artifacts = [{
+                "name": item["name"],
+                "kind": item["kind"],
+                "mime": item["content_type"],
+                "digest": item["sha256"],
+                "bytes": item["size"],
+                "availability": item["availability"],
+                "segment": candidate.get("segment", {}).get("name"),
+                "collected_at": candidate["time"]["ended_at"] * 1000,
+            } for candidate in records for item in candidate["artifacts"]]
             return {
                 "source": "x750",
                 "installation": record["source"]["id"],
@@ -265,17 +301,10 @@ class Capture:
                 "state": state,
                 "collected_at": record["time"]["ended_at"] * 1000,
                 "time": record["time"],
-                "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
+                "summary": f"{action} · {state} · {len(artifacts)} artifacts",
                 "dwell": [],
                 "frame_sources": frame_sources,
-                "artifacts": [{
-                    "name": item["name"],
-                    "kind": item["kind"],
-                    "mime": item["content_type"],
-                    "digest": item["sha256"],
-                    "bytes": item["size"],
-                    "availability": item["availability"],
-                } for item in record["artifacts"]],
+                "artifacts": artifacts,
                 "provenance": "Verified X750 field-evidence/v1 receipt",
             }
         if params.get("source") != "pocket":

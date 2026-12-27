@@ -164,7 +164,7 @@ def test_airdecap_adapter_uses_hash_ssid_and_produces_decrypted_pcap(
     assert kwargs["start_new_session"] is True
 
 
-def test_recovered_password_decrypts_once_and_is_never_exposed(tmp_path):
+def test_recovered_password_decrypts_once_and_is_returned_for_display(tmp_path):
     _, identity = attached(tmp_path, handshake_capture())
     root = tmp_path / "wordlists"
     root.mkdir()
@@ -183,24 +183,46 @@ def test_recovered_password_decrypts_once_and_is_never_exposed(tmp_path):
     assert second == first
     assert len(decryptor.calls) == 1
     assert decryptor.calls[0][1] == "secret"
-    assert "password" not in first
-    assert "secret" not in json.dumps(first)
+    assert first["password"] == "secret"
+    assert second["password"] == "secret"
 
 
-def test_hashcat_start_failure_is_persistent_and_does_not_retry(tmp_path):
+def test_existing_done_job_backfills_recovered_password_for_display(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    service = CaptureDecrypt(tmp_path, root, runner=FakeHashcatRunner())
+    job = service._job_id(identity)
+    folder = service.jobs / job
+    folder.mkdir(parents=True)
+    (folder / "result.json").write_text(json.dumps({"state": "done", "job": job}))
+    (folder / "out.txt").write_text("secret\n")
+
+    result = service.status(job)
+
+    assert result["state"] == "done"
+    assert result["password"] == "secret"
+
+
+def test_hashcat_start_failure_can_be_retried_after_repair(tmp_path):
     _, identity = attached(tmp_path, handshake_capture())
     root = tmp_path / "wordlists"
     root.mkdir()
     (root / "words.txt").write_text("password\n")
     runner = FakeHashcatRunner(error=OSError("hashcat missing"))
-    service = CaptureDecrypt(tmp_path, root, runner=runner)
+    service = CaptureDecrypt(tmp_path, root, runner=runner, decryptor=FakeDecryptor())
 
     first = service.submit(identity)
+    assert first == {"state": "error", "job": first["job"], "error": "Hashcat unavailable"}
+
+    runner.error = None
+    runner.password = "secret"
     second = service.submit(identity)
 
-    assert first == {"state": "error", "job": first["job"], "error": "Hashcat unavailable"}
-    assert second == first
-    assert len(runner.calls) == 1
+    assert second["state"] == "running"
+    assert len(runner.calls) == 2
+    assert service.status(second["job"])["state"] == "done"
 
 
 @pytest.mark.parametrize("hashcat_state,expected", [(5, "exhausted"), (7, "aborted")])

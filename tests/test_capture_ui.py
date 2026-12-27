@@ -39,6 +39,12 @@ def test_capture_ui_has_bounded_pagination_and_spec_empty_state():
     assert "/api/capture/decrypted" in script
     assert "data-decrypt" in script
     assert "Download decrypted" in script
+    assert "WPA password" in script
+    assert "data.password" in script
+    assert "/api/capture/download" in script
+    assert "data.download" in script
+    assert "when(item.collected_at)" in script
+    assert "item.segment || card.segment" in script
 
 
 def test_web_service_allows_private_decrypt_jobs():

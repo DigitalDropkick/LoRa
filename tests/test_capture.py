@@ -343,7 +343,44 @@ def test_x750_live_segment_keeps_running_job_and_segment_identity(tmp_path):
         "segment": record["segment"]["name"],
         "digest": record["artifacts"][0]["sha256"],
     })
-    assert original["content_base64"] == "cGNhcCBzZWdtZW50"
+    assert original["download"] is True
+    download = reader.download({
+        "source": "x750", "installation": "x750", "capture": record["job"]["id"],
+        "segment": record["segment"]["name"],
+        "digest": record["artifacts"][0]["sha256"],
+    })
+    assert download.read_bytes() == b"pcap segment"
+
+
+def test_x750_summary_links_every_segment_with_its_timestamp(tmp_path):
+    pocket_db(tmp_path).close()
+    inbox = FieldEvidenceInbox(tmp_path / "field-evidence")
+    records = []
+    for index, name in enumerate(("wireless-f000001.pcap", "wireless-f000002.pcap")):
+        record = live_receipt(("segment " + name).encode(), name)
+        record["time"]["ended_at"] += index * 60
+        directory = publish(tmp_path, record)
+        (directory / "artifacts").mkdir()
+        (directory / "artifacts" / name).write_bytes(b"segment " + name.encode())
+        inbox.import_receipt(directory)
+        records.append(record)
+
+    summary = Capture(tmp_path).summary({
+        "source": "x750", "installation": "x750", "capture": records[0]["job"]["id"],
+        "segment": records[0]["segment"]["name"],
+    })
+
+    assert [item["name"] for item in summary["artifacts"]] == [
+        "wireless-f000001.pcap", "wireless-f000002.pcap",
+    ]
+    assert [item["segment"] for item in summary["artifacts"]] == [
+        "wireless-f000001.pcap", "wireless-f000002.pcap",
+    ]
+    assert [item["collected_at"] for item in summary["artifacts"]] == [
+        records[0]["time"]["ended_at"] * 1000,
+        records[1]["time"]["ended_at"] * 1000,
+    ]
+    assert len(summary["frame_sources"]) == 2
 
 
 def test_x750_summary_lists_attached_pcap_frame_source(tmp_path):
@@ -514,7 +551,7 @@ def test_x750_decrypt_api_submits_polls_and_downloads(tmp_path, monkeypatch):
         response = client.get("/api/capture/decrypt?job=" + job, headers=HEADERS)
         assert response.status_code == 200
         assert response.json()["state"] == "done"
-        assert "secret" not in response.text
+        assert response.json()["password"] == "secret"
 
         response = client.get("/api/capture/decrypted?job=" + job, headers=HEADERS)
         assert response.status_code == 200

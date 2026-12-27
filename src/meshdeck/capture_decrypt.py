@@ -163,6 +163,16 @@ class CaptureDecrypt:
         temporary.chmod(0o600)
         temporary.replace(folder / "result.json")
 
+    @staticmethod
+    def _recovered_password(folder):
+        path = folder / "out.txt"
+        if not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(4097)
+        lines = raw.decode("utf-8", "replace").splitlines()
+        return lines[0] if lines and lines[0] else None
+
     @contextmanager
     def _locked(self):
         fd = os.open(self.jobs / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -204,7 +214,10 @@ class CaptureDecrypt:
             folder = self.jobs / job
             result_path = folder / "result.json"
             if result_path.is_file():
-                return json.loads(result_path.read_text())
+                saved = json.loads(result_path.read_text())
+                if saved.get("state") != "error" or saved.get("error") != "Hashcat unavailable":
+                    return saved
+                result_path.unlink()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             combined = folder / "input.pcap"
             with combined.open("wb") as output:
@@ -266,7 +279,10 @@ class CaptureDecrypt:
         folder = self.jobs / job
         result_path = folder / "result.json"
         if result_path.is_file():
-            return json.loads(result_path.read_text())
+            saved = json.loads(result_path.read_text())
+            if saved.get("state") != "error" or saved.get("error") != "Hashcat unavailable":
+                return saved
+            result_path.unlink()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.x750.x750.open_artifact(source["envelope_id"], source["member"]) as stream:
             with (folder / "input.pcap").open("wb") as output:
@@ -332,6 +348,11 @@ class CaptureDecrypt:
             return {"state": "unknown", "job": job}
         saved = json.loads(result_path.read_text())
         if saved["state"] != "running":
+            if saved["state"] == "done" and "password" not in saved:
+                password = self._recovered_password(folder)
+                if password is not None:
+                    saved["password"] = password
+                    self._save(folder, saved)
             return saved
         out = folder / "out.txt"
         if out.is_file():
@@ -355,6 +376,7 @@ class CaptureDecrypt:
                     "state": "done",
                     "job": job,
                     "decrypted_pcap": str(output),
+                    "password": lines[0],
                 }
                 self._save(folder, result)
                 return result

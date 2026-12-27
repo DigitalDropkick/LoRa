@@ -34,8 +34,13 @@
     const view = document.getElementById('capture-original-view');
     try {
       view.textContent = 'Reading verified original…';
-      const data = await request('/api/capture/original?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture) + (card.segment ? '&segment=' + encodeURIComponent(card.segment) : '') + '&digest=' + encodeURIComponent(item.digest));
-      if(data.content_base64){
+      const params = new URLSearchParams({source:card.source,installation:card.installation,capture:card.capture,digest:item.digest});
+      const segment = item.segment || card.segment;
+      if(segment) params.set('segment', segment);
+      const data = await request('/api/capture/original?' + params);
+      if(data.download){
+        view.innerHTML = '<a download="' + esc(data.name) + '" href="/api/capture/download?' + params + '">Download original · ' + esc(data.name) + '</a>';
+      } else if(data.content_base64){
         view.innerHTML = '<a download="' + esc(data.name) + '" href="data:' + esc(data.mime || 'application/octet-stream') + ';base64,' + data.content_base64 + '">Download original · ' + esc(data.name) + '</a>';
       } else if(data.availability && data.availability !== 'attached') {
         view.textContent = data.availability === 'remote' ? 'Original retained on X750; fetch privately on demand.' : 'Original no longer available.';
@@ -56,7 +61,8 @@
         view.textContent = 'Cracking WPA password' + progress + eta + left + '…';
         decryptTimer = setTimeout(() => pollDecrypt(job), 2000);
       } else if(data.state === 'done'){
-        view.innerHTML = '<a download="decrypted.pcap" href="/api/capture/decrypted?job=' + encodeURIComponent(job) + '">Download decrypted PCAP</a>';
+        const password = data.password ? '<p>WPA password: <code>' + esc(data.password) + '</code></p>' : '';
+        view.innerHTML = password + '<a download="decrypted.pcap" href="/api/capture/decrypted?job=' + encodeURIComponent(job) + '">Download decrypted PCAP</a>';
         decryptJob = null;
       } else {
         view.textContent = data.need || data.error || (data.state === 'exhausted' ? 'No wordlist recovered the WPA password.' : 'Decryption ended: ' + data.state);
@@ -70,7 +76,7 @@
     decryptJob = null;
     try {
       view.textContent = 'Checking the capture for a WPA handshake…';
-      const params = new URLSearchParams({source:card.source,installation:card.installation,capture:card.capture,digest:item.digest,segment:card.segment || item.name});
+      const params = new URLSearchParams({source:card.source,installation:card.installation,capture:card.capture,digest:item.digest,segment:item.segment || card.segment || item.name});
       const data = await request('/api/capture/decrypt?' + params);
       decryptJob = data.job;
       await pollDecrypt(decryptJob);
@@ -135,10 +141,10 @@
       detail.innerHTML = '<h3>' + esc(summary.title || summary.capture || 'Capture evidence') + '</h3>' +
         '<dl><dt>What this is</dt><dd>' + esc(summary.description || 'Capture evidence exported by a field device.') + '</dd><dt>Source</dt><dd>' + esc(summary.source) + '</dd><dt>Installation</dt><dd>' + esc(summary.installation) + '</dd><dt>Capture</dt><dd>' + esc(summary.capture) + '</dd><dt>Type</dt><dd>' + esc(summary.kind) + '</dd><dt>Result</dt><dd>' + esc(summary.state) + '</dd><dt>Collected</dt><dd>' + esc(when(summary.collected_at)) + '</dd><dt>Summary</dt><dd>' + esc(summary.summary) + '</dd><dt>Provenance</dt><dd>' + esc(summary.provenance) + '</dd></dl><h4>Dwell</h4>' +
         (summary.dwell || []).map(row => '<p>' + esc(row.mhz ?? 'unknown') + ' MHz · requested ' + esc(row.requested_seconds ?? '?') + 's · listening ' + esc(row.listening_ms ?? '?') + ' ms · ' + esc(row.state || 'partial') + '</p>').join('') +
-        (summary.frame_sources || []).map((source,index) => '<button type="button" data-frame-source="' + index + '">Frames · ' + esc(source.mhz) + ' MHz</button>').join('') +
-        '<h4>Attached evidence</h4>' + (card.source === 'x750' ? '<button type="button" data-decrypt-all>Crack all segments</button>' : '') + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Original</button>' : '') + (card.source === 'x750' && item.availability === 'attached' && item.name.toLowerCase().endsWith('.pcap') ? '<button type="button" data-decrypt="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Crack &amp; decrypt</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
-      detail.querySelectorAll('[data-original]').forEach(button => button.addEventListener('click', () => showOriginal(card, {digest:button.dataset.original,name:button.dataset.name})));
-      detail.querySelectorAll('[data-decrypt]').forEach(button => button.addEventListener('click', () => showDecrypt(card, {digest:button.dataset.decrypt,name:button.dataset.name})));
+        (summary.frame_sources || []).map((source,index) => '<button type="button" data-frame-source="' + index + '">Frames · ' + esc(source.segment || source.mhz) + '</button>').join('') +
+        '<h4>Attached evidence</h4>' + (card.source === 'x750' ? '<button type="button" data-decrypt-all>Crack all segments</button>' : '') + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(when(item.collected_at)) + ' · ' + esc(item.segment || 'aggregate export') + '</span><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-segment="' + esc(item.segment || '') + '" data-name="' + esc(item.name) + '">Original</button>' : '') + (card.source === 'x750' && item.availability === 'attached' && item.name.toLowerCase().endsWith('.pcap') ? '<button type="button" data-decrypt="' + esc(item.digest) + '" data-segment="' + esc(item.segment || '') + '" data-name="' + esc(item.name) + '">Crack &amp; decrypt</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
+      detail.querySelectorAll('[data-original]').forEach(button => button.addEventListener('click', () => showOriginal(card, {digest:button.dataset.original,name:button.dataset.name,segment:button.dataset.segment})));
+      detail.querySelectorAll('[data-decrypt]').forEach(button => button.addEventListener('click', () => showDecrypt(card, {digest:button.dataset.decrypt,name:button.dataset.name,segment:button.dataset.segment})));
       detail.querySelectorAll('[data-decrypt-all]').forEach(button => button.addEventListener('click', () => showDecryptAll(card)));
       detail.querySelectorAll('[data-frame-source]').forEach(button => button.addEventListener('click', () => showFrames(card, summary.frame_sources[Number(button.dataset.frameSource)])));
       detail.scrollIntoView({block:'start',behavior:'smooth'});

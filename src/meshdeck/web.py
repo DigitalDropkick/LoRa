@@ -333,7 +333,7 @@ def create_app(
 
     @app.get("/api/capture/{kind}")
     def capture_route(
-        kind: Literal["index", "summary", "original", "frames", "frame", "decrypt", "decrypted"],
+        kind: Literal["index", "summary", "original", "download", "frames", "frame", "decrypt", "decrypted"],
         request: Request,
     ):
         import sqlite3
@@ -380,6 +380,9 @@ def create_app(
             )
             if kind == "index":
                 return reader.index(dict(request.query_params))
+            if kind == "download":
+                path = reader.download(dict(request.query_params))
+                return FileResponse(path, filename=path.name)
             return getattr(reader, kind)(dict(request.query_params))
         except KeyError:
             raise HTTPException(404, "Capture not found.") from None
