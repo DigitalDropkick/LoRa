@@ -163,11 +163,12 @@ class CaptureDecrypt:
             record for record in self.x750.x750.list()
             if record["source"]["id"] == installation and record["job"]["id"] == capture
         ]
-        if len(records) != 1:
+        if not records:
             raise KeyError("Unknown X750 capture")
-        record = records[0]
         artifacts = [
-            item for item in record["artifacts"]
+            (record, item)
+            for record in records
+            for item in record["artifacts"]
             if item["availability"] == "attached" and item["name"].lower().endswith(".pcap")
         ]
         if not artifacts:
@@ -183,14 +184,23 @@ class CaptureDecrypt:
             combined = folder / "input.pcap"
             with combined.open("wb") as output:
                 output.write(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 127))
-                for item in artifacts:
+                for record, item in artifacts:
                     with self.x750.x750.open_artifact(
                         record["envelope_id"], item["name"]
                     ) as stream:
-                        fmt = wpa_hash.pcap_header(stream)
-                        for head, _ts, _orig, data in wpa_hash.packet_records(stream, fmt):
-                            sec, sub, incl, original = struct.unpack(fmt[0] + "IIII", head)
-                            output.write(struct.pack("<IIII", sec, sub, incl, original) + data)
+                        try:
+                            fmt = wpa_hash.pcap_header(stream)
+                            for head, _ts, _orig, data in wpa_hash.packet_records(
+                                stream, fmt, growing=True
+                            ):
+                                sec, sub, incl, original = struct.unpack(
+                                    fmt[0] + "IIII", head
+                                )
+                                output.write(
+                                    struct.pack("<IIII", sec, sub, incl, original) + data
+                                )
+                        except ValueError:
+                            continue
             try:
                 lines = wpa_hash.extract(combined)
             except ValueError:
@@ -216,7 +226,7 @@ class CaptureDecrypt:
                 result = {"state": "error", "job": job, "error": "No wordlists configured"}
                 self._save(folder, result)
                 return result
-            result = {"state": "running", "job": job}
+            result = {"state": "running", "job": job, "wordlists_total": len(wordlists)}
             self._save(folder, result)
             argv = [
                 _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
@@ -266,7 +276,7 @@ class CaptureDecrypt:
             result = {"state": "error", "job": job, "error": "No wordlists configured"}
             self._save(folder, result)
             return result
-        result = {"state": "running", "job": job}
+        result = {"state": "running", "job": job, "wordlists_total": len(wordlists)}
         self._save(folder, result)
         argv = [
             _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
@@ -368,6 +378,11 @@ class CaptureDecrypt:
             max(0, int(estimated_stop - time.time()))
             if isinstance(estimated_stop, (int, float)) else None
         )
+        total_wordlists = saved.get("wordlists_total")
+        wordlists_left = (
+            max(0, round(total_wordlists * (1 - percent / 100.0)))
+            if isinstance(total_wordlists, int) else None
+        )
         return {
             "state": "running",
             "job": job,
@@ -375,4 +390,6 @@ class CaptureDecrypt:
             "eta_seconds": eta,
             "speed": last.get("speed"),
             "recovered": last.get("recovered"),
+            "wordlists_total": total_wordlists,
+            "wordlists_left": wordlists_left,
         }

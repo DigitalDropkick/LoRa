@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for new X750 captures to decrypt
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=2min
+AccuracySec=15s
+[Install]
+WantedBy=timers.target

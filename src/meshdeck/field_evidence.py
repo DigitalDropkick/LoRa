@@ -288,6 +288,22 @@ class FieldEvidenceInbox:
                     if _read_bounded(destination / "artifacts" / name, len(data)) != data:
                         raise ValueError("Stored field evidence attachment changed")
                 return {"envelope_id": envelope_id, "imported": False}
+            previous = _json_loads((destination / "receipt.json").read_bytes())
+            if (
+                previous.get("envelope_id") == envelope_id
+                and previous.get("source") == record.get("source")
+                and previous.get("job", {}).get("id") == record.get("job", {}).get("id")
+                and previous.get("segment") == record.get("segment")
+                and previous.get("artifacts") == record.get("artifacts")
+            ):
+                for name, data in attachments.items():
+                    if _read_bounded(destination / "artifacts" / name, len(data)) != data:
+                        raise ValueError("Stored field evidence attachment changed")
+                temporary = destination / ".receipt.json.tmp"
+                temporary.write_bytes(raw)
+                temporary.chmod(0o600)
+                temporary.replace(destination / "receipt.json")
+                return {"envelope_id": envelope_id, "imported": False}
             raise ValueError("Conflicting field evidence envelope")
         entries, used = self._usage()
         incoming = len(raw) + sum(map(len, attachments.values()))

@@ -2,7 +2,7 @@
 Description=Continuously import X750 field evidence
 [Timer]
 OnActiveSec=10s
-OnUnitInactiveSec=15min
+OnUnitInactiveSec=1min
 AccuracySec=15s
 [Install]
 WantedBy=timers.target

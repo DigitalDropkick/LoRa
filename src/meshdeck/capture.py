@@ -92,6 +92,9 @@ class Capture:
                     "capture": capture,
                     "kind": "wifi",
                     "title": "Wi-Fi survey",
+                    "description": (
+                        "Pocket Wi-Fi survey capture with native dwell metadata and frame readings."
+                    ),
                     "state": state,
                     "collected_at": collected_at,
                     "frames": frames,
@@ -129,6 +132,11 @@ class Capture:
                     "segment": segment_name,
                     "kind": kind,
                     "title": action + (" · " + segment_name if segment_name else ""),
+                    "description": (
+                        "X750 continuous-capture segment exported by the field console."
+                        if segment_name else
+                        "X750 capture job containing all exported segments and artifacts."
+                    ),
                     "state": state,
                     "collected_at": collected_at,
                     "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
@@ -226,6 +234,11 @@ class Capture:
                 "action": action,
                 "kind": kind,
                 "title": action,
+                "description": (
+                    "X750 continuous-capture segment exported by the field console."
+                    if record.get("segment") else
+                    "X750 capture job containing all exported segments and artifacts."
+                ),
                 "state": state,
                 "collected_at": record["time"]["ended_at"] * 1000,
                 "time": record["time"],
@@ -312,6 +325,9 @@ class Capture:
             "capture": capture,
             "kind": "wifi",
             "title": "Wi-Fi survey",
+            "description": (
+                "Pocket Wi-Fi survey capture with native dwell metadata and frame readings."
+            ),
             "state": state,
             "collected_at": last or first or 0,
             "frames": frames,

@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from .field_evidence import FieldEvidenceInbox
@@ -14,15 +15,24 @@ ENVELOPE = re.compile(r"[0-9a-f]{64}")
 
 
 def _transfer(remote, staging):
-    subprocess.run(
-        [
-            "scp", "-q", "-r", "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=12",
-            remote + "/.", str(staging),
-        ],
-        check=True,
-        timeout=1200,
-    )
+    last = None
+    for attempt in range(3):
+        try:
+            subprocess.run(
+                [
+                    "scp", "-q", "-r", "-o", "BatchMode=yes",
+                    "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=12",
+                    remote + "/.", str(staging),
+                ],
+                check=True,
+                timeout=1200,
+            )
+            return
+        except subprocess.CalledProcessError as exc:
+            last = exc
+            if attempt < 2:
+                time.sleep(5)
+    raise last
 
 
 def _acknowledge(ssh, envelope_id):

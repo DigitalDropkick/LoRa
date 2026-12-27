@@ -1,0 +1,15 @@
+[Unit]
+Description=Automatically decrypt newly landed X750 captures
+After=meshdeck-x750-pull.service
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/meshdeck-field
+Environment=PYTHONPATH=%h/.local/opt/meshdeck-station/current/src
+ExecStart=/usr/bin/python3 -B -m meshdeck.capture_autodecrypt --config %h/.local/share/meshdeck-field/x750.json
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+KillMode=process
+TimeoutStartSec=2min
+StandardOutput=append:%h/.local/share/meshdeck-field/autodecrypt.log
+StandardError=append:%h/.local/share/meshdeck-field/autodecrypt.log
