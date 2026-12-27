@@ -1,9 +1,11 @@
 """Readable, read-only capture cards built from existing Pocket evidence."""
 from datetime import datetime, timezone
+import base64
 import re
 
 from .pocket_dwell import evidence
 from .pocket_history import PocketHistory
+from .field_evidence import FieldEvidenceInbox
 
 
 def plural(value, word):
@@ -14,6 +16,7 @@ class Capture:
     def __init__(self, folder):
         self.history = PocketHistory(folder)
         self.folder = self.history.folder
+        self.x750 = FieldEvidenceInbox(self.folder / "field-evidence")
 
     def index(self, params):
         try:
@@ -22,9 +25,11 @@ class Capture:
             raise ValueError("Invalid capture page") from None
         if page < 0:
             raise ValueError("Invalid capture page")
-        if (params.get("source") or "pocket") != "pocket" or (
-            params.get("kind") or "wifi"
-        ) != "wifi":
+        source_filter = params.get("source") or ""
+        kind_filter = params.get("kind") or ""
+        pocket_allowed = source_filter in {"", "pocket"} and kind_filter in {"", "wifi"}
+        x750_allowed = source_filter in {"", "x750"} and kind_filter in {"", "pcap", "other"}
+        if not (pocket_allowed or x750_allowed):
             return {"cards": [], "more": False, "page": page, "bins": []}
         start_value = params.get("start")
         try:
@@ -41,7 +46,7 @@ class Capture:
             groups = db.execute(
                 "SELECT installation,capture FROM native_file GROUP BY installation,capture "
                 "ORDER BY installation,capture LIMIT 501"
-            ).fetchall()
+            ).fetchall() if pocket_allowed else []
             for group in groups[:500]:
                 installation, capture = group
                 files = db.execute(
@@ -94,6 +99,38 @@ class Capture:
                     "channels": channels,
                     "summary": summary,
                 })
+        if x750_allowed:
+            needle = str(params.get("q") or "").casefold()
+            for record in self.x750.list():
+                action = record["source"]["action_id"]
+                kind = (
+                    "pcap" if action.startswith(("wireless.", "capture.")) else "other"
+                )
+                if kind_filter and kind != kind_filter:
+                    continue
+                job = record["job"]
+                if needle and not any(
+                    needle in value.casefold()
+                    for value in (
+                        action, job["id"],
+                        *(item["name"] for item in record["artifacts"]),
+                    )
+                ):
+                    continue
+                collected_at = record["time"]["ended_at"] * 1000
+                if start_at is not None and collected_at < start_at:
+                    continue
+                state = "partial" if job["partial"] else job["state"]
+                cards.append({
+                    "source": "x750",
+                    "installation": record["source"]["id"],
+                    "capture": job["id"],
+                    "kind": kind,
+                    "title": action,
+                    "state": state,
+                    "collected_at": collected_at,
+                    "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
+                })
         cards.sort(key=lambda card: card["collected_at"], reverse=True)
         start = page * 40
         return {
@@ -103,7 +140,44 @@ class Capture:
             "bins": [],
         }
 
+    def _x750_record(self, params):
+        installation = params.get("installation")
+        capture = params.get("capture")
+        for record in self.x750.list():
+            if (
+                record["source"]["id"] == installation
+                and record["job"]["id"] == capture
+            ):
+                return record
+        raise KeyError("Unknown X750 capture")
+
     def original(self, params):
+        if params.get("source") == "x750":
+            record = self._x750_record(params)
+            digest = params.get("digest")
+            matches = [
+                item for item in record["artifacts"] if item["sha256"] == digest
+            ]
+            if len(matches) != 1:
+                raise KeyError("Unknown X750 artifact")
+            item = matches[0]
+            result = {
+                "name": item["name"],
+                "digest": digest,
+                "mime": item["content_type"],
+                "availability": item["availability"],
+            }
+            if item["availability"] != "attached":
+                return result
+            data = self.x750.artifact(record["envelope_id"], item["name"])
+            if item["content_type"].startswith("text/") or any(
+                token in item["content_type"]
+                for token in ("json", "csv", "xml", "javascript")
+            ):
+                result["original"] = data.decode("utf-8")
+            else:
+                result["content_base64"] = base64.b64encode(data).decode()
+            return result
         if params.get("source") != "pocket":
             raise KeyError("Unknown capture")
         installation = params.get("installation")
@@ -119,6 +193,35 @@ class Capture:
         return self.history.native({"digest": digest})
 
     def summary(self, params):
+        if params.get("source") == "x750":
+            record = self._x750_record(params)
+            action = record["source"]["action_id"]
+            job = record["job"]
+            state = "partial" if job["partial"] else job["state"]
+            kind = "pcap" if action.startswith(("wireless.", "capture.")) else "other"
+            return {
+                "source": "x750",
+                "installation": record["source"]["id"],
+                "capture": job["id"],
+                "action": action,
+                "kind": kind,
+                "title": action,
+                "state": state,
+                "collected_at": record["time"]["ended_at"] * 1000,
+                "time": record["time"],
+                "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
+                "dwell": [],
+                "frame_sources": [],
+                "artifacts": [{
+                    "name": item["name"],
+                    "kind": item["kind"],
+                    "mime": item["content_type"],
+                    "digest": item["sha256"],
+                    "bytes": item["size"],
+                    "availability": item["availability"],
+                } for item in record["artifacts"]],
+                "provenance": "Verified X750 field-evidence/v1 receipt",
+            }
         if params.get("source") != "pocket":
             raise KeyError("Unknown capture")
         installation, capture = params.get("installation"), params.get("capture")

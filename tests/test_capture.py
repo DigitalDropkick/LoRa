@@ -4,8 +4,10 @@ import sqlite3
 from urllib.parse import urlencode
 
 from test_capture_frames import archive, beacon, identity, pcap
+from test_field_evidence import publish, receipt
 
 from meshdeck.capture import Capture
+from meshdeck.field_evidence import FieldEvidenceInbox
 from meshdeck.web import create_app
 from meshdeck.web_auth import AccessPolicy, ServeAccess
 from fastapi.testclient import TestClient
@@ -267,6 +269,54 @@ def test_pocket_summary_lists_retained_frame_sources(tmp_path):
         "member": member,
         "mhz": 2412,
     }]
+
+
+def test_x750_receipt_is_a_separate_capture_provenance_lane(tmp_path):
+    pocket_db(tmp_path).close()
+    record = receipt()
+    record["source"]["action_id"] = "wireless.continuous"
+    directory = publish(tmp_path, record)
+    FieldEvidenceInbox(tmp_path / "field-evidence").import_receipt(directory)
+
+    reader = Capture(tmp_path)
+    cards = reader.index({"source": "x750", "kind": "pcap"})["cards"]
+    assert len(cards) == 1
+    assert cards[0]["source"] == "x750"
+    assert cards[0]["installation"] == "x750"
+    assert cards[0]["capture"] == record["job"]["id"]
+    assert cards[0]["kind"] == "pcap"
+    summary = reader.summary({
+        "source": "x750", "installation": "x750", "capture": record["job"]["id"]
+    })
+    assert summary["action"] == "wireless.continuous"
+    assert summary["state"] == "complete"
+    assert summary["time"]["ended_at"] == 1789330001
+
+
+def test_x750_original_reads_attached_verified_artifact(tmp_path):
+    pocket_db(tmp_path).close()
+    record = receipt()
+    payload = b'{"continuous":true}'
+    record["artifacts"] = [{
+        "name": "capture.json",
+        "kind": "json",
+        "content_type": "application/json",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "availability": "attached",
+    }]
+    directory = publish(tmp_path, record)
+    (directory / "artifacts").mkdir()
+    (directory / "artifacts" / "capture.json").write_bytes(payload)
+    FieldEvidenceInbox(tmp_path / "field-evidence").import_receipt(directory)
+
+    result = Capture(tmp_path).original({
+        "source": "x750", "installation": "x750", "capture": record["job"]["id"],
+        "digest": record["artifacts"][0]["sha256"],
+    })
+
+    assert result["name"] == "capture.json"
+    assert result["original"] == payload.decode()
 
 
 def test_capture_original_requires_exact_capture_identity(tmp_path):

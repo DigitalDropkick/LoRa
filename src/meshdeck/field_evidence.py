@@ -1,0 +1,318 @@
+"""Private local inbox for X750 field-evidence/v1 receipts."""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA = "field-evidence/v1"
+MAX_RECEIPT = 256 * 1024
+MAX_ATTACHMENTS = 16 * 1024 * 1024
+MAX_INBOX_ENTRIES = 256
+MAX_INBOX_BYTES = 256 * 1024 * 1024
+REQUIRED = {"schema", "envelope_id", "source", "job", "time", "summary", "artifacts", "privacy"}
+OPTIONAL = {"site", "installation", "receiver"}
+JOB_ID = re.compile(r"job-[0-9]+-[0-9]+")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]+")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _read_bounded(path, limit):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise ValueError("Invalid or oversized field evidence file")
+        data = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+        if (
+            len(data) > limit
+            or len(data) != before.st_size
+            or (before.st_ino, before.st_size, before.st_mtime_ns)
+            != (after.st_ino, after.st_size, after.st_mtime_ns)
+        ):
+            raise ValueError("Field evidence file changed during reading")
+    return data
+
+
+def _json_loads(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate field evidence JSON key")
+            result[key] = value
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def _validate(record):
+    if (
+        not isinstance(record, dict)
+        or set(record) - REQUIRED - OPTIONAL
+        or set(record) != REQUIRED | (set(record) & OPTIONAL)
+    ):
+        raise ValueError("Invalid field evidence schema")
+    if record["schema"] != SCHEMA:
+        raise ValueError("Unsupported field evidence schema")
+    source, job = record["source"], record["job"]
+    if not isinstance(source, dict) or set(source) != {
+        "type",
+        "id",
+        "action_id",
+        "collector_version",
+    }:
+        raise ValueError("Invalid field evidence source")
+    if source["type"] != "x750" or source["id"] != "x750":
+        raise ValueError("Invalid X750 source identity")
+    if any(
+        not isinstance(source[key], str) or not 0 < len(source[key]) <= 255
+        for key in ("action_id", "collector_version")
+    ):
+        raise ValueError("Invalid X750 source identity")
+    if not isinstance(job, dict) or set(job) != {"id", "state", "partial"}:
+        raise ValueError("Invalid field evidence job")
+    if not isinstance(job["id"], str) or not JOB_ID.fullmatch(job["id"]):
+        raise ValueError("Invalid field evidence job ID")
+    if (
+        not isinstance(job["state"], str)
+        or job["state"] not in {"complete", "stopped", "failed"}
+        or type(job["partial"]) is not bool
+    ):
+        raise ValueError("Invalid field evidence job state")
+    expected = hashlib.sha256((SCHEMA + "\0x750\0" + job["id"]).encode()).hexdigest()
+    if record["envelope_id"] != expected:
+        raise ValueError("Field evidence envelope identity mismatch")
+    if record["summary"] != {"kind": "generic_job_receipt"}:
+        raise ValueError("Only generic X750 receipts are supported")
+    if not isinstance(record["time"], dict) or set(record["time"]) != {
+        "observed_at",
+        "started_at",
+        "ended_at",
+        "clock_quality",
+    }:
+        raise ValueError("Invalid field evidence timestamps")
+    if any(
+        type(record["time"][key]) is not int or record["time"][key] < 0
+        for key in ("observed_at", "started_at", "ended_at")
+    ):
+        raise ValueError("Invalid field evidence timestamps")
+    if not isinstance(record["time"]["clock_quality"], str):
+        raise ValueError("Invalid field evidence clock quality")
+    if not isinstance(record["privacy"], dict) or set(record["privacy"]) != {
+        "options",
+        "stdout",
+        "location",
+        "payload",
+    }:
+        raise ValueError("Invalid field evidence privacy flags")
+    if any(type(value) is not bool for value in record["privacy"].values()):
+        raise ValueError("Invalid field evidence privacy flags")
+    if not isinstance(record["artifacts"], list):
+        raise ValueError("Invalid field evidence artifacts")
+    names = set()
+    attached_bytes = 0
+    for item in record["artifacts"]:
+        if not isinstance(item, dict) or set(item) != {
+            "name",
+            "kind",
+            "content_type",
+            "size",
+            "sha256",
+            "availability",
+        }:
+            raise ValueError("Invalid field evidence artifact")
+        name = item["name"]
+        if (
+            not isinstance(name, str)
+            or len(name) > 255
+            or not NAME.fullmatch(name)
+            or ".." in name
+            or name in names
+        ):
+            raise ValueError("Invalid or duplicate field evidence artifact name")
+        names.add(name)
+        if any(
+            not isinstance(item[key], str) or not 0 < len(item[key]) <= 255
+            for key in ("kind", "content_type")
+        ):
+            raise ValueError("Invalid field evidence artifact metadata")
+        availability = item["availability"]
+        if not isinstance(availability, str) or availability not in {
+            "attached",
+            "remote",
+            "expired",
+        }:
+            raise ValueError("Invalid field evidence artifact availability")
+        if availability == "expired":
+            if item["size"] is not None or item["sha256"] is not None:
+                raise ValueError("Expired field evidence artifact has payload metadata")
+            continue
+        if type(item["size"]) is not int or not 0 <= item["size"] <= 2**63 - 1:
+            raise ValueError("Invalid field evidence artifact size")
+        if not isinstance(item["sha256"], str) or not DIGEST.fullmatch(item["sha256"]):
+            raise ValueError("Invalid field evidence artifact digest")
+        if availability == "attached":
+            attached_bytes += item["size"]
+            if item["size"] > MAX_ATTACHMENTS or attached_bytes > MAX_ATTACHMENTS:
+                raise ValueError("Field evidence attachments exceed per-job limit")
+    for key in OPTIONAL & set(record):
+        if not isinstance(record[key], str):
+            raise ValueError("Invalid field evidence label")
+
+
+class FieldEvidenceInbox:
+    """Import and read generic X750 job receipts."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        if self.root.is_symlink():
+            raise ValueError("Field evidence inbox root must not be a symlink")
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.root.chmod(0o700)
+        self.receipts = self.root / "receipts"
+        self.receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.receipts.chmod(0o700)
+        self.staging = self.root / ".staging"
+        self.staging.mkdir(mode=0o700, exist_ok=True)
+        self.staging.chmod(0o700)
+        self.lock_path = self.root / ".lock"
+        fd = os.open(
+            self.lock_path,
+            os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        os.close(fd)
+        self.lock_path.chmod(0o600)
+
+    @contextmanager
+    def _locked(self):
+        fd = os.open(self.lock_path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _usage(self):
+        entries, total = 0, 0
+        for path in self.receipts.iterdir():
+            if path.is_dir():
+                entries += 1
+                for child in path.rglob("*"):
+                    if child.is_file():
+                        total += child.stat().st_size
+        return entries, total
+
+    def import_receipt(self, directory):
+        with self._locked():
+            return self._import_receipt(directory)
+
+    def _import_receipt(self, directory):
+        directory = Path(directory)
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ValueError("Field evidence receipt directory must not be a symlink")
+        raw = _read_bounded(directory / "receipt.json", MAX_RECEIPT)
+        record = _json_loads(raw)
+        _validate(record)
+        attachments = {}
+        attached = [item for item in record["artifacts"] if item["availability"] == "attached"]
+        if attached and not stat.S_ISDIR((directory / "artifacts").lstat().st_mode):
+            raise ValueError("Field evidence artifact directory must not be a symlink")
+        for item in attached:
+            data = _read_bounded(directory / "artifacts" / item["name"], item["size"])
+            if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+                raise ValueError("Attached field evidence failed verification")
+            attachments[item["name"]] = data
+        envelope_id = record["envelope_id"]
+        destination = self.receipts / envelope_id
+        if destination.exists():
+            if (destination / "receipt.json").read_bytes() == raw:
+                for name, data in attachments.items():
+                    if _read_bounded(destination / "artifacts" / name, len(data)) != data:
+                        raise ValueError("Stored field evidence attachment changed")
+                return {"envelope_id": envelope_id, "imported": False}
+            raise ValueError("Conflicting field evidence envelope")
+        entries, used = self._usage()
+        incoming = len(raw) + sum(map(len, attachments.values()))
+        if entries >= MAX_INBOX_ENTRIES or used + incoming > MAX_INBOX_BYTES:
+            raise ValueError("Field evidence inbox capacity reached")
+        staging = Path(tempfile.mkdtemp(prefix=".import-", dir=self.staging))
+        try:
+            (staging / "receipt.json").write_bytes(raw)
+            (staging / "receipt.json").chmod(0o600)
+            for name, data in attachments.items():
+                target = staging / "artifacts" / name
+                target.parent.mkdir(mode=0o700, exist_ok=True)
+                target.write_bytes(data)
+                target.chmod(0o600)
+            staging.rename(destination)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+        return {"envelope_id": envelope_id, "imported": True}
+
+    @contextmanager
+    def open_artifact(self, envelope_id, name):
+        """Verify an attached artifact with streaming reads, then rewind it."""
+        record = self.get(envelope_id)
+        item = next(item for item in record["artifacts"] if item["name"] == name)
+        if item["availability"] != "attached":
+            yield None
+            return
+        path = self.receipts / envelope_id / "artifacts" / name
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size != item["size"]:
+                raise ValueError("Stored field evidence attachment failed verification")
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+            after = os.fstat(stream.fileno())
+            if (
+                digest.hexdigest() != item["sha256"]
+                or (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            ):
+                raise ValueError("Stored field evidence attachment failed verification")
+            stream.seek(0)
+            try:
+                yield stream
+            finally:
+                final = os.fstat(stream.fileno())
+                stream.seek(0)
+                final_digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    final_digest.update(chunk)
+                if (
+                    final_digest.hexdigest() != item["sha256"]
+                    or (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (final.st_ino, final.st_size, final.st_mtime_ns, final.st_ctime_ns)
+                ):
+                    raise ValueError("Field evidence file changed during reading")
+
+    def artifact(self, envelope_id, name):
+        record = self.get(envelope_id)
+        item = next(item for item in record["artifacts"] if item["name"] == name)
+        if item["availability"] != "attached":
+            return None
+        data = _read_bounded(self.receipts / envelope_id / "artifacts" / name, item["size"])
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise ValueError("Stored field evidence attachment failed verification")
+        return data
+
+    def get(self, envelope_id):
+        return _json_loads((self.receipts / envelope_id / "receipt.json").read_bytes())
+
+    def list(self):
+        return [
+            _json_loads(path.read_bytes()) for path in sorted(self.receipts.glob("*/receipt.json"))
+        ]

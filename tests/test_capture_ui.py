@@ -33,6 +33,7 @@ def test_capture_ui_has_bounded_pagination_and_spec_empty_state():
     assert "/api/capture/frames" in script
     assert "/api/capture/frame" in script
     assert "frame_sources" in script
+    assert "content_base64" in script
     assert "data-original" in script
 
 

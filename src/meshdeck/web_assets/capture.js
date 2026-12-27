@@ -33,7 +33,13 @@
     try {
       view.textContent = 'Reading verified original…';
       const data = await request('/api/capture/original?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture) + '&digest=' + encodeURIComponent(item.digest));
-      view.innerHTML = '<h4>Original · ' + esc(data.name) + '</h4><pre>' + esc(data.original) + '</pre>';
+      if(data.content_base64){
+        view.innerHTML = '<a download="' + esc(data.name) + '" href="data:' + esc(data.mime || 'application/octet-stream') + ';base64,' + data.content_base64 + '">Download original · ' + esc(data.name) + '</a>';
+      } else if(data.availability && data.availability !== 'attached') {
+        view.textContent = data.availability === 'remote' ? 'Original retained on X750; fetch privately on demand.' : 'Original no longer available.';
+      } else {
+        view.innerHTML = '<h4>Original · ' + esc(data.name) + '</h4><pre>' + esc(data.original) + '</pre>';
+      }
     } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
   const showFrame = async (index, elementStart = 0) => {
