@@ -21,10 +21,45 @@ from test_capture_x750 import (
     receipt,
 )
 
-from meshdeck.capture_decrypt import AirdecapDecryptor, CaptureDecrypt, HashcatRunner
+from meshdeck.capture_decrypt import AirdecapDecryptor, CaptureDecrypt, HashcatRunner, _hashcat_argv, _tool_environment
 from meshdeck.field_evidence import FieldEvidenceInbox
 
 STA = bytes.fromhex("020000000002")
+
+
+def test_portable_hashcat_environment_includes_opencl_and_linker_paths(tmp_path, monkeypatch):
+    root = tmp_path / ".local/opt/capture-tools"
+    library = root / "usr/lib/x86_64-linux-gnu"
+    gcc = root / "usr/lib/gcc/x86_64-linux-gnu/14"
+    vendors = root / "etc/OpenCL/vendors"
+    for path in (library, gcc, vendors):
+        path.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv("LIBRARY_PATH", raising=False)
+    environment = _tool_environment()
+    assert environment["LD_LIBRARY_PATH"] == str(library)
+    assert environment["LIBRARY_PATH"] == str(library) + ":" + str(gcc)
+    assert environment["OCL_ICD_VENDORS"] == str(vendors)
+
+
+def test_large_wordlist_sets_use_one_ordered_symlink_directory(tmp_path):
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    wordlists = []
+    for index in range(33):
+        path = root / (str(index) + ".txt")
+        path.write_text("password\n")
+        wordlists.append(path)
+    folder = tmp_path / "job"
+    folder.mkdir()
+    argv = _hashcat_argv(folder, wordlists)
+    assert argv[6] == str(folder / "dictionaries")
+    links = sorted((folder / "dictionaries").iterdir())
+    assert len(links) == 33
+    assert all(path.is_symlink() for path in links)
+    assert [path.resolve() for path in links] == wordlists
+    assert _hashcat_argv(folder, wordlists[:32])[6:8] == [str(path) for path in wordlists[:2]]
 
 
 def handshake_capture():

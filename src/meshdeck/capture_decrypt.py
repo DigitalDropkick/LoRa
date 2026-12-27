@@ -37,9 +37,34 @@ def _tool_environment():
     if library.is_dir():
         current = environment.get("LD_LIBRARY_PATH")
         environment["LD_LIBRARY_PATH"] = str(library) + (f":{current}" if current else "")
+        linker_paths = [str(library)]
+        gcc_root = root / "usr/lib/gcc/x86_64-linux-gnu"
+        if gcc_root.is_dir():
+            linker_paths.extend(str(path) for path in sorted(gcc_root.iterdir()) if path.is_dir())
+        current_linker = environment.get("LIBRARY_PATH")
+        environment["LIBRARY_PATH"] = ":".join(linker_paths) + (f":{current_linker}" if current_linker else "")
     if vendors.is_dir():
         environment["OCL_ICD_VENDORS"] = str(vendors)
     return environment
+
+
+def _hashcat_argv(folder, wordlists):
+    dictionaries = [str(path) for path in wordlists]
+    if len(dictionaries) > 32:
+        directory = folder / "dictionaries"
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(mode=0o700)
+        for index, path in enumerate(wordlists):
+            (directory / (str(index).zfill(8) + path.suffix)).symlink_to(path)
+        dictionaries = [str(directory)]
+    return [
+        _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
+        *dictionaries,
+        "--potfile-path", str(folder / "pot"),
+        "--outfile", str(folder / "out.txt"), "--outfile-format", "2",
+        "--status", "--status-timer", "2", "--status-json", "--quiet", "--force",
+    ]
 
 
 class HashcatRunner:
@@ -228,13 +253,7 @@ class CaptureDecrypt:
                 return result
             result = {"state": "running", "job": job, "wordlists_total": len(wordlists)}
             self._save(folder, result)
-            argv = [
-                _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
-                *(str(path) for path in wordlists),
-                "--potfile-path", str(folder / "pot"),
-                "--outfile", str(folder / "out.txt"), "--outfile-format", "2",
-                "--status", "--status-timer", "2", "--status-json", "--quiet", "--force",
-            ]
+            argv = _hashcat_argv(folder, wordlists)
             try:
                 self.runner.start(argv, folder)
             except Exception:
@@ -278,13 +297,7 @@ class CaptureDecrypt:
             return result
         result = {"state": "running", "job": job, "wordlists_total": len(wordlists)}
         self._save(folder, result)
-        argv = [
-            _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
-            *(str(path) for path in wordlists),
-            "--potfile-path", str(folder / "pot"),
-            "--outfile", str(folder / "out.txt"), "--outfile-format", "2",
-            "--status", "--status-timer", "2", "--status-json", "--quiet", "--force",
-        ]
+        argv = _hashcat_argv(folder, wordlists)
         try:
             self.runner.start(argv, folder)
         except Exception:
