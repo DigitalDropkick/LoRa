@@ -1,0 +1,290 @@
+import hashlib
+import json
+import sqlite3
+
+from meshdeck.capture import Capture
+from meshdeck.web import create_app
+from meshdeck.web_auth import AccessPolicy, ServeAccess
+from fastapi.testclient import TestClient
+
+
+HOST = "observer.example.ts.net:8443"
+HEADERS = {
+    "x-forwarded-for": "100.100.100.1",
+    "x-forwarded-host": HOST,
+    "x-forwarded-proto": "https",
+    "tailscale-user-login": "owner@example.test",
+}
+IDENTITY = {
+    "Node": {"StableID": "trusted", "Tags": []},
+    "UserProfile": {"LoginName": "owner@example.test"},
+}
+
+
+class Data:
+    history = None
+
+    def close(self):
+        pass
+
+
+def native(folder, name, body):
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    (folder / "native").mkdir(exist_ok=True)
+    (folder / "native" / digest).write_bytes(data)
+    return digest, len(data)
+
+
+def pocket_db(folder):
+    db = sqlite3.connect(folder / "history.sqlite3")
+    db.executescript(
+        """PRAGMA user_version=1;
+        CREATE TABLE native_file(installation,capture,name,digest,bytes);
+        CREATE TABLE reading(id INTEGER PRIMARY KEY,installation,cursor,source,category,
+          session,address,recorded,event,journal,rssi,receiver,block,offset);
+        CREATE TABLE capture_reading(ident,capture);
+        CREATE TABLE artifact(digest PRIMARY KEY,path,kind,rows,t);
+        CREATE TABLE environment_file(artifact,installation,session,name,digest,bytes);
+        """
+    )
+    return db
+
+
+def test_pocket_native_capture_card_has_typed_counts_and_state(tmp_path):
+    db = pocket_db(tmp_path)
+    dwell = {
+        "frequency_mhz": 2412,
+        "requested_seconds": 5,
+        "listening_ms": 5000,
+        "started_ms": 1000,
+        "state": "complete",
+    }
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','2412.dwell.json',?,?)",
+        native(tmp_path, "2412.dwell.json", dwell),
+    )
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','inventory.json',?,?)",
+        native(tmp_path, "inventory.json", {"coverage": [{"frequency_mhz": 2412}]}),
+    )
+    db.execute(
+        "INSERT INTO reading VALUES(1,'fixture',1,'Native Wi-Fi','beacon','survey-1',"
+        "'AA:BB:CC:DD:EE:FF',2000,2000,2000,-40,'',1,0)"
+    )
+    db.execute("INSERT INTO capture_reading VALUES(1,'bench')")
+    db.commit()
+    db.close()
+
+    result = Capture(tmp_path).index({})
+
+    assert result["more"] is False
+    assert len(result["cards"]) == 1
+    card = result["cards"][0]
+    assert card["source"] == "pocket"
+    assert card["installation"] == "fixture"
+    assert card["capture"] == "bench"
+    assert card["kind"] == "wifi"
+    assert card["state"] == "complete"
+    assert card["collected_at"] == 2000
+    assert card["frames"] == 1
+    assert card["devices"] == 1
+    assert card["channels"] == 1
+    assert card["summary"] == "1 frame · 1 device · 1 channel · complete"
+
+
+def test_pocket_summary_preserves_dwell_and_exact_artifacts(tmp_path):
+    db = pocket_db(tmp_path)
+    dwell = {
+        "frequency_mhz": 2412,
+        "requested_seconds": 5,
+        "listening_ms": 5000,
+        "started_ms": 1000,
+        "state": "complete",
+    }
+    dwell_file = native(tmp_path, "2412.dwell.json", dwell)
+    inventory_file = native(tmp_path, "inventory.json", {"coverage": []})
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','2412.dwell.json',?,?)", dwell_file
+    )
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','inventory.json',?,?)", inventory_file
+    )
+    db.commit()
+    db.close()
+
+    result = Capture(tmp_path).summary({
+        "source": "pocket", "installation": "fixture", "capture": "bench"
+    })
+
+    assert result["source"] == "pocket"
+    assert result["installation"] == "fixture"
+    assert result["capture"] == "bench"
+    assert result["frames"] == 0
+    assert result["devices"] == 0
+    assert result["channels"] == 1
+    assert result["dwell"][0]["mhz"] == 2412
+    assert result["dwell"][0]["verified"] is True
+    assert result["dwell"][0]["requested_seconds"] == 5
+    assert result["dwell"][0]["listening_ms"] == 5000
+    assert [(a["name"], a["digest"], a["bytes"], a["availability"])
+            for a in result["artifacts"]] == [
+        ("2412.dwell.json", dwell_file[0], dwell_file[1], "attached"),
+        ("inventory.json", inventory_file[0], inventory_file[1], "attached"),
+    ]
+
+
+def test_capture_index_searches_capture_identity(tmp_path):
+    db = pocket_db(tmp_path)
+    for capture in ("alpha", "beta"):
+        db.execute(
+            "INSERT INTO native_file VALUES('fixture',?,'inventory.json',?,?)",
+            (capture, *native(tmp_path, capture + ".json", {"capture": capture})),
+        )
+    db.commit()
+    db.close()
+
+    result = Capture(tmp_path).index({"q": "alpha"})
+
+    assert [card["capture"] for card in result["cards"]] == ["alpha"]
+
+
+def test_capture_index_paginates_at_forty_cards(tmp_path):
+    db = pocket_db(tmp_path)
+    for number in range(41):
+        capture = f"capture-{number:02d}"
+        db.execute(
+            "INSERT INTO native_file VALUES('fixture',?,'inventory.json',?,?)",
+            (capture, *native(tmp_path, capture + ".json", {"capture": capture})),
+        )
+    db.commit()
+    db.close()
+
+    first = Capture(tmp_path).index({"page": "0"})
+    second = Capture(tmp_path).index({"page": "1"})
+
+    assert len(first["cards"]) == 40
+    assert first["more"] is True
+    assert first["page"] == 0
+    assert len(second["cards"]) == 1
+    assert second["more"] is False
+    assert second["page"] == 1
+
+
+def test_capture_index_applies_source_and_type_filters(tmp_path):
+    db = pocket_db(tmp_path)
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','inventory.json',?,?)",
+        native(tmp_path, "inventory.json", {"coverage": []}),
+    )
+    db.commit()
+    db.close()
+
+    reader = Capture(tmp_path)
+    assert len(reader.index({"source": "pocket", "kind": "wifi"})["cards"]) == 1
+    assert reader.index({"source": "x750"})["cards"] == []
+    assert reader.index({"kind": "pcap"})["cards"] == []
+
+
+def test_capture_index_applies_start_date_to_collection_time(tmp_path):
+    db = pocket_db(tmp_path)
+    for capture, started in (("old", 86400000), ("new", 172800000)):
+        db.execute(
+            "INSERT INTO native_file VALUES('fixture',?,'2412.dwell.json',?,?)",
+            (capture, *native(tmp_path, capture + ".json", {
+                "frequency_mhz": 2412,
+                "requested_seconds": 5,
+                "listening_ms": 5000,
+                "started_ms": started,
+                "state": "complete",
+            })),
+        )
+    db.commit()
+    db.close()
+
+    result = Capture(tmp_path).index({"start": "1970-01-03"})
+
+    assert [card["capture"] for card in result["cards"]] == ["new"]
+
+
+def test_capture_index_sorts_latest_collection_first(tmp_path):
+    db = pocket_db(tmp_path)
+    for capture, started in (("a-old", 86400000), ("z-new", 172800000)):
+        db.execute(
+            "INSERT INTO native_file VALUES('fixture',?,'2412.dwell.json',?,?)",
+            (capture, *native(tmp_path, capture + ".json", {
+                "frequency_mhz": 2412,
+                "requested_seconds": 5,
+                "listening_ms": 5000,
+                "started_ms": started,
+                "state": "complete",
+            })),
+        )
+    db.commit()
+    db.close()
+
+    result = Capture(tmp_path).index({})
+
+    assert [card["capture"] for card in result["cards"]] == ["z-new", "a-old"]
+
+
+def test_capture_original_requires_exact_capture_identity(tmp_path):
+    db = pocket_db(tmp_path)
+    digest, size = native(tmp_path, "inventory.json", {"coverage": [1, 2, 3]})
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','inventory.json',?,?)",
+        (digest, size),
+    )
+    db.commit()
+    db.close()
+
+    reader = Capture(tmp_path)
+    result = reader.original({
+        "source": "pocket", "installation": "fixture", "capture": "bench",
+        "digest": digest,
+    })
+    assert result["name"] == "inventory.json"
+    assert result["digest"] == digest
+    assert result["original"] == '{"coverage": [1, 2, 3]}'
+    try:
+        reader.original({
+            "source": "pocket", "installation": "other", "capture": "bench",
+            "digest": digest,
+        })
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("Cross-installation original access was allowed")
+
+
+def test_capture_api_is_private_and_read_only(tmp_path):
+    db = pocket_db(tmp_path)
+    digest, size = native(tmp_path, "inventory.json", {"coverage": []})
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','inventory.json',?,?)",
+        (digest, size),
+    )
+    db.commit()
+    db.close()
+    guard = ServeAccess(AccessPolicy(HOST, ("owner@example.test",)), lambda ip: IDENTITY)
+    with TestClient(
+        create_app(Data(), guard, pocket_dir=tmp_path), client=("127.0.0.1", 1234)
+    ) as client:
+        assert client.get("/api/capture/index").status_code == 403
+        response = client.get("/api/capture/index", headers=HEADERS)
+        assert response.status_code == 200
+        assert response.json()["cards"][0]["capture"] == "bench"
+        assert client.post("/api/capture/index", headers=HEADERS).status_code == 405
+        response = client.get(
+            "/api/capture/summary?source=pocket&installation=fixture&capture=bench",
+            headers=HEADERS,
+        )
+        assert response.status_code == 200
+        assert response.json()["artifacts"][0]["name"] == "inventory.json"
+        response = client.get(
+            "/api/capture/original?source=pocket&installation=fixture&capture=bench&digest="
+            + digest,
+            headers=HEADERS,
+        )
+        assert response.status_code == 200
+        assert response.json()["original"] == '{"coverage": []}'

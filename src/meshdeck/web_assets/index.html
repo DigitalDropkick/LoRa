@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b101b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MeshDeck"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/assets/icon.svg"><title>MeshDeck · Network Observatory</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M5 7L26 5L17 27Z%27 fill=%27none%27 stroke=%27%2355ded1%27 stroke-width=%273%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/assets/vendor/maps/maplibre.css"><link rel="stylesheet" href="/assets/style.css"><script src="/assets/vendor/leaflet/leaflet.js" defer></script><script src="/assets/reports.js" defer></script><script src="/assets/pocket-stations.js" defer></script><script src="/assets/pocket-history.js" defer></script><script src="/assets/home-signals.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/planner.js" defer></script><script src="/assets/intelligence.js" defer></script><script src="/assets/vendor/maps/pmtiles.js" defer></script><script src="/assets/basemap.js" defer></script><script src="/assets/coverage.js" defer></script><link rel="stylesheet" href="/assets/controls.css"><script src="/assets/controls.js" defer></script><link rel="stylesheet" href="/assets/station.css"><script defer src="/assets/station.js"></script><link rel="stylesheet" href="/assets/bridge.css"><script src="/assets/bridge.js" defer></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b101b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MeshDeck"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/assets/icon.svg"><title>MeshDeck · Network Observatory</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M5 7L26 5L17 27Z%27 fill=%27none%27 stroke=%27%2355ded1%27 stroke-width=%273%27/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/assets/vendor/maps/maplibre.css"><link rel="stylesheet" href="/assets/style.css"><script src="/assets/vendor/leaflet/leaflet.js" defer></script><script src="/assets/reports.js" defer></script><script src="/assets/pocket-stations.js" defer></script><script src="/assets/pocket-history.js" defer></script><script src="/assets/home-signals.js" defer></script><script src="/assets/app.js" defer></script><script src="/assets/planner.js" defer></script><script src="/assets/intelligence.js" defer></script><script src="/assets/vendor/maps/pmtiles.js" defer></script><script src="/assets/basemap.js" defer></script><script src="/assets/coverage.js" defer></script><link rel="stylesheet" href="/assets/controls.css"><script src="/assets/controls.js" defer></script><link rel="stylesheet" href="/assets/station.css"><script defer src="/assets/station.js"></script><link rel="stylesheet" href="/assets/capture.css"><script src="/assets/capture.js" defer></script><link rel="stylesheet" href="/assets/bridge.css"><script src="/assets/bridge.js" defer></script></head>
 <body class="tablet">
 <aside class="sidebar" id="sidebar" aria-label="Main navigation">
   <a class="brand" href="#/overview" aria-label="MeshDeck overview"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 10 30 8 20 31 8 10 32 27 30 8M20 31 32 27"/><circle cx="8" cy="10" r="3"/><circle cx="30" cy="8" r="3"/><circle cx="20" cy="31" r="3"/><circle cx="32" cy="27" r="3"/></svg><span>MESHDECK</span></a>
@@ -13,6 +13,7 @@
     <a href="#/readiness" data-nav="readiness" title="Readiness"><span class="nav-icon">◇</span><span>Readiness</span></a>
     <a href="#/planning" data-nav="planning" title="Planning"><span class="nav-icon">△</span><span>Planning</span></a>
     <a href="#/home-signals" data-nav="home-signals" title="Home signals"><span class="nav-icon" aria-hidden="true">▥</span><span>Home signals</span></a>
+    <a href="#/capture" data-nav="capture" title="Capture"><span class="nav-icon">▣</span><span>Capture</span></a>
     <a href="#/pocket" data-nav="pocket" title="Pocket History"><span class="nav-icon">▤</span><span>Pocket History</span></a>
   </nav>
   <button type="button" class="owner-open" hidden aria-haspopup="dialog">Radio controls</button>
@@ -31,6 +32,7 @@
   <a href="#/power" data-nav="power">☀ Power (Solar & battery)</a>
   <a href="#/readiness" data-nav="readiness">◇ Readiness (Critical nodes & alerts)</a>
   <a href="#/home-signals" data-nav="home-signals">▥ Home signals</a>
+  <a href="#/capture" data-nav="capture">▣ Capture</a>
   <a href="#/pocket" data-nav="pocket">▤ Pocket History</a>
   <a href="#/tests" data-nav="tests">▥ Route tests and responders</a>
 </div>
@@ -80,6 +82,20 @@
   </details>
 </section>
 
+<section id="capture" data-view="capture" class="view hidden" aria-label="Capture">
+  <div class="overview-lead"><div><h2>Collected captures</h2><p id="capture-sync" class="caption">Readable evidence from Pocket and X750. Historical results do not mean listening now.</p></div></div>
+  <form id="capture-filters" class="card capture-filters">
+    <label>Source<select name="source"><option value="">All sources</option><option value="pocket">Pocket</option><option value="x750">X750</option></select></label>
+    <label>Type<select name="kind"><option value="">All types</option><option value="wifi">Wi-Fi</option><option value="pcap">Packet capture</option><option value="other">Other exports</option></select></label>
+    <label>From<input type="date" name="start"></label>
+    <label>Search<input type="search" name="q" placeholder="Capture or artifact"></label>
+    <button type="submit">Apply filters</button><button type="button" id="capture-clear">Clear</button>
+  </form>
+  <p id="capture-state" role="status" class="caption"></p>
+  <div id="capture-feed" class="capture-feed" aria-live="polite"></div>
+  <nav id="capture-pages" class="evidence-nav" aria-label="Capture pages"></nav>
+  <div id="capture-detail-wrap" class="hidden"><button type="button" id="capture-back">← Back to captures</button><article id="capture-detail" class="card capture-detail"></article></div>
+</section>
 <!-- VIEW 2: MAP -->
 <section id="pocket-history" data-view="pocket" class="view hidden" aria-label="Pocket History">
   <div class="overview-lead"><div><h2>Field history</h2><p id="ph-sync" class="caption" aria-live="polite">Reading the station index…</p></div>

@@ -168,7 +168,7 @@ window.addEventListener('resize',()=>{if(state && currentView==='map')drawMap();
 
 
 // Release 2 & 3: Hash router, size classes, Help/Export dialogs, and Overview renderer
-const VIEW_TITLES = {'home-signals':'Home signals',pocket:'Pocket History',overview:'Overview',map:'Map',nodes:'Nodes',network:'Network',tests:'Tests',power:'Power',readiness:'Readiness',planning:'Planning'};
+const VIEW_TITLES = {'home-signals':'Home signals',pocket:'Pocket History',capture:'Capture',overview:'Overview',map:'Map',nodes:'Nodes',network:'Network',tests:'Tests',power:'Power',readiness:'Readiness',planning:'Planning'};
 const OLD_ANCHOR_MAP = {'#overview':'#/overview','#geography':'#/map','#explorer':'#/nodes','#reliability':'#/nodes','#history':'#/tests','#power':'#/power','#readiness':'#/readiness','#exports':'#/tests?export=1'};
 let currentView = 'overview', lastRefreshEpoch = 0;
 const scrollByView = new Map();
@@ -281,6 +281,8 @@ function applyRouteFromHash(){
     loadNetworkAndPlanningPanes(activeSub);
   }
   if(view === 'pocket') window.PocketHistoryView?.open(sub);
+  if(view === 'capture') window.MeshCapture?.open(sub);
+  else window.MeshCapture?.close();
   if(view === 'home-signals') window.HomeSignals.open();
   else window.HomeSignals.close();
   if(view === 'tests'){

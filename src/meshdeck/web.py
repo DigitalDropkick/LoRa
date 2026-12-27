@@ -271,6 +271,8 @@ def create_app(
         name: Literal[
             "bridge.js",
             "bridge.css",
+            "capture.js",
+            "capture.css",
             "app.js",
             "controls.js",
             "station.js",
@@ -327,6 +329,24 @@ def create_app(
     from meshdeck import signal_export
 
     signal_export.add_routes(app, history)
+
+    @app.get("/api/capture/{kind}")
+    def capture_route(kind: Literal["index", "summary", "original"], request: Request):
+        import sqlite3
+
+        from meshdeck.capture import Capture
+
+        try:
+            reader = Capture(history.folder)
+            if kind == "index":
+                return reader.index(dict(request.query_params))
+            return getattr(reader, kind)(dict(request.query_params))
+        except KeyError:
+            raise HTTPException(404, "Capture not found.") from None
+        except (ValueError, OverflowError):
+            raise HTTPException(400, "Invalid capture filter or identity.") from None
+        except (OSError, sqlite3.Error):
+            raise HTTPException(503, "Capture history unavailable.") from None
 
     @app.get("/api/pocket/{kind}")
     def pocket(
