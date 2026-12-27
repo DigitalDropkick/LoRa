@@ -218,7 +218,7 @@ class CaptureDecrypt:
                 (
                     path for path in self.wordlist_root.rglob("*")
                     if path.is_file()
-                    and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist"}
+                    and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist", ".uniq", ".dict"}
                 ),
                 key=lambda path: (path.stat().st_size, str(path)),
             )
@@ -268,7 +268,7 @@ class CaptureDecrypt:
         wordlists = sorted(
             (
                 path for path in self.wordlist_root.rglob("*")
-                if path.is_file() and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist"}
+                if path.is_file() and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist", ".uniq", ".dict"}
             ),
             key=lambda path: (path.stat().st_size, str(path)),
         )
