@@ -1,5 +1,6 @@
 """Readable, read-only capture cards built from existing Pocket evidence."""
 from datetime import datetime, timezone
+import re
 
 from .pocket_dwell import evidence
 from .pocket_history import PocketHistory
@@ -137,6 +138,26 @@ class Capture:
                 "WHERE r.installation=? AND cr.capture=? AND r.source='Native Wi-Fi'",
                 (installation, capture),
             ).fetchone()
+            frame_sources = []
+            for row in db.execute(
+                "SELECT DISTINCT f.artifact,f.session,f.name FROM environment_file f "
+                "JOIN reading r ON r.installation=f.installation AND r.session=f.session "
+                "JOIN capture_reading cr ON cr.ident=r.id AND cr.capture=? "
+                "WHERE f.installation=? AND r.source='Native Wi-Fi' ORDER BY f.name",
+                (capture, installation),
+            ):
+                match = re.fullmatch(
+                    r"beacons/[0-9a-f]{32}/([0-9]{4})\.beacons\.pcap", row["name"]
+                )
+                if match:
+                    frame_sources.append({
+                        "artifact": row["artifact"],
+                        "installation": installation,
+                        "session": row["session"],
+                        "survey": capture,
+                        "member": row["name"],
+                        "mhz": int(match[1]),
+                    })
         artifacts = []
         for row in files:
             path = self.folder / "native" / row["digest"]
@@ -178,6 +199,7 @@ class Capture:
                  plural(channels, "channel"), state)
             ),
             "dwell": dwell,
+            "frame_sources": frame_sources,
             "artifacts": artifacts,
             "provenance": "Pocket station-native metadata and capture membership",
         }

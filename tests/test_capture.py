@@ -1,6 +1,9 @@
 import hashlib
 import json
 import sqlite3
+from urllib.parse import urlencode
+
+from test_capture_frames import archive, beacon, identity, pcap
 
 from meshdeck.capture import Capture
 from meshdeck.web import create_app
@@ -228,6 +231,44 @@ def test_capture_index_sorts_latest_collection_first(tmp_path):
     assert [card["capture"] for card in result["cards"]] == ["z-new", "a-old"]
 
 
+def test_pocket_summary_lists_retained_frame_sources(tmp_path):
+    db = pocket_db(tmp_path)
+    db.execute(
+        "INSERT INTO native_file VALUES('fixture','bench','inventory.json',?,?)",
+        native(tmp_path, "inventory.json", {"coverage": []}),
+    )
+    db.execute(
+        "INSERT INTO reading VALUES(1,'fixture',1,'Native Wi-Fi','beacon','survey-1',"
+        "'AA:BB:CC:DD:EE:FF',2000,2000,2000,-40,'',1,0)"
+    )
+    db.execute("INSERT INTO capture_reading VALUES(1,'bench')")
+    parent = "a" * 64
+    member = "beacons/" + "0" * 32 + "/2412.beacons.pcap"
+    db.execute(
+        "INSERT INTO artifact VALUES(?,'/tmp/parent.zip','analysis export',0,0)",
+        (parent,),
+    )
+    db.execute(
+        "INSERT INTO environment_file VALUES(?,'fixture','survey-1',?,?,?)",
+        (parent, member, "b" * 64, 100),
+    )
+    db.commit()
+    db.close()
+
+    result = Capture(tmp_path).summary({
+        "source": "pocket", "installation": "fixture", "capture": "bench"
+    })
+
+    assert result["frame_sources"] == [{
+        "artifact": parent,
+        "installation": "fixture",
+        "session": "survey-1",
+        "survey": "bench",
+        "member": member,
+        "mhz": 2412,
+    }]
+
+
 def test_capture_original_requires_exact_capture_identity(tmp_path):
     db = pocket_db(tmp_path)
     digest, size = native(tmp_path, "inventory.json", {"coverage": [1, 2, 3]})
@@ -288,3 +329,25 @@ def test_capture_api_is_private_and_read_only(tmp_path):
         )
         assert response.status_code == 200
         assert response.json()["original"] == '{"coverage": []}'
+
+
+def test_capture_frame_api_reads_verified_retained_archive(tmp_path):
+    capture = pcap(beacon())
+    parent = archive(tmp_path, capture)
+    params = identity(tmp_path, parent, capture)
+    guard = ServeAccess(AccessPolicy(HOST, ("owner@example.test",)), lambda ip: IDENTITY)
+    with TestClient(
+        create_app(Data(), guard, pocket_dir=tmp_path), client=("127.0.0.1", 1234)
+    ) as client:
+        response = client.get("/api/capture/frames?" + urlencode(params), headers=HEADERS)
+        assert response.status_code == 200
+        frame = response.json()["frames"][0]
+        response = client.get(
+            "/api/capture/frame?" + urlencode({
+                **params, "offset": frame["offset"], "sha256": frame["sha256"]
+            }),
+            headers=HEADERS,
+        )
+        assert response.status_code == 200
+        assert response.json()["fields"][0]["label"] == "Network name (SSID)"
+

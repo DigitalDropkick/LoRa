@@ -331,12 +331,24 @@ def create_app(
     signal_export.add_routes(app, history)
 
     @app.get("/api/capture/{kind}")
-    def capture_route(kind: Literal["index", "summary", "original"], request: Request):
+    def capture_route(
+        kind: Literal["index", "summary", "original", "frames", "frame"],
+        request: Request,
+    ):
         import sqlite3
 
         from meshdeck.capture import Capture
 
         try:
+            if kind in {"frames", "frame"}:
+                from meshdeck.capture_frames import CaptureFrames
+
+                reader = CaptureFrames(history.folder)
+                return (
+                    reader.page(dict(request.query_params))
+                    if kind == "frames"
+                    else reader.frame(dict(request.query_params))
+                )
             reader = Capture(history.folder)
             if kind == "index":
                 return reader.index(dict(request.query_params))

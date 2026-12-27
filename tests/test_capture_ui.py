@@ -30,6 +30,9 @@ def test_capture_ui_has_bounded_pagination_and_spec_empty_state():
     assert "params.set('page'" in script
     assert "No retained captures match these filters." in script
     assert "/api/capture/original" in script
+    assert "/api/capture/frames" in script
+    assert "/api/capture/frame" in script
+    assert "frame_sources" in script
     assert "data-original" in script
 
 

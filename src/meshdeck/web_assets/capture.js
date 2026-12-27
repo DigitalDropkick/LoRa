@@ -11,6 +11,9 @@
   let cards = [];
   let page = 0;
   let more = false;
+  let selectedCard = null;
+  let selectedSource = null;
+  let selectedFrames = [];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const when = value => Number.isFinite(Number(value)) && Number(value) > 0 ? new Date(Number(value)).toLocaleString() : 'Time not recorded';
   const query = () => {
@@ -33,6 +36,43 @@
       view.innerHTML = '<h4>Original · ' + esc(data.name) + '</h4><pre>' + esc(data.original) + '</pre>';
     } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
+  const showFrame = async (index, elementStart = 0) => {
+    const row = selectedFrames[index];
+    if(!row) return;
+    const params = new URLSearchParams(selectedSource);
+    params.set('offset', String(row.offset));
+    params.set('sha256', row.sha256);
+    params.set('element_start', String(elementStart));
+    try {
+      const data = await request('/api/capture/frame?' + params);
+      const view = document.getElementById('capture-frame-original');
+      const receiver = Object.entries(data.receiver || {}).map(([key,value]) => '<dt>' + esc(key) + '</dt><dd>' + esc(value) + '</dd>').join('');
+      view.innerHTML = '<h4>Original frame · offset ' + esc(data.offset) + '</h4><p>' + esc(data.frame_kind) + ' · ' + esc(data.transmitter || 'transmitter unavailable') + ' · stored ' + esc(data.stored_bytes) + ' / original ' + esc(data.original_bytes) + ' bytes</p><p>Member ' + esc(data.member) + '<br>Frame SHA-256 ' + esc(data.sha256) + '<br>PCAP SHA-256 ' + esc(data.pcap_sha256) + '</p><dl>' + receiver + '<dt>sequence</dt><dd>' + esc(data.sequence) + '</dd><dt>fragment</dt><dd>' + esc(data.fragment) + '</dd></dl><div class="capture-frame-nav"></div><h5>Information elements</h5>' +
+        (data.fields || []).map(field => '<div class="capture-artifact"><strong>' + esc(field.id) + ' · ' + esc(field.label) + '</strong><span>declared ' + esc(field.declared_bytes) + ' bytes · offset ' + esc(field.offset) + ' · ' + (field.complete ? 'complete' : 'truncated') + '</span><code>' + esc(field.value_hex) + '</code></div>').join('') +
+        (data.next_element_start !== undefined ? '<button type="button" id="capture-more-elements">Next information elements</button>' : '');
+      const nav = view.querySelector('.capture-frame-nav');
+      if(index > 0){const button = document.createElement('button');button.textContent = '← Previous frame';button.addEventListener('click', () => showFrame(index - 1));nav.append(button);}
+      if(index + 1 < selectedFrames.length){const button = document.createElement('button');button.textContent = 'Next frame →';button.addEventListener('click', () => showFrame(index + 1));nav.append(button);}
+      document.getElementById('capture-more-elements')?.addEventListener('click', () => showFrame(index, data.next_element_start));
+    } catch(error){if(error.name !== 'AbortError') document.getElementById('capture-frame-original').innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+  };
+  const showFrames = async (card, source, offset = 0) => {
+    const params = new URLSearchParams(source);
+    params.set('limit', '100');
+    if(offset) params.set('offset', String(offset));
+    try {
+      const data = await request('/api/capture/frames?' + params);
+      selectedCard = card;
+      selectedSource = source;
+      selectedFrames = data.frames || [];
+      detailWrap.classList.remove('hidden');
+      detail.innerHTML = '<button type="button" id="capture-summary-return">← Summary</button><h3>Frames · ' + esc(source.mhz) + ' MHz</h3><p>Bounded original frame headers. Select one for receiver fields and information elements.</p><div id="capture-frame-list">' +
+        selectedFrames.map((row,index) => '<button type="button" class="capture-card" data-frame-index="' + index + '"><strong>' + esc(row.frame_kind) + ' · ' + esc(row.transmitter || row.bssid || 'address unavailable') + '</strong><span>' + esc(when(Number(row.at) * 1000)) + ' · offset ' + esc(row.offset) + '</span><span>signal ' + esc(row.receiver?.signal ?? 'unreported') + ' dBm · ' + esc(row.stored_bytes) + ' / ' + esc(row.original_bytes) + ' bytes' + (row.truncated ? ' · truncated' : '') + '</span></button>').join('') + '</div><nav id="capture-frame-pages"></nav><div id="capture-frame-original"></div>';
+      document.getElementById('capture-summary-return').addEventListener('click', () => showDetail(card));
+      detail.querySelectorAll('[data-frame-index]').forEach(button => button.addEventListener('click', () => showFrame(Number(button.dataset.frameIndex))));
+      if(data.next_offset !== undefined){const button = document.getElementById('capture-frame-pages');const next = document.createElement('button');next.textContent = 'Next 100 frames';next.addEventListener('click', () => showFrames(card, source, data.next_offset));button.append(next);}
+    } catch(error){if(error.name !== 'AbortError') detail.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+  };
   const showDetail = async card => {
     try {
       const summary = await request('/api/capture/summary?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture));
@@ -40,8 +80,10 @@
       detail.innerHTML = '<h3>' + esc(summary.title || summary.capture || 'Capture evidence') + '</h3>' +
         '<dl><dt>Source</dt><dd>' + esc(summary.source) + '</dd><dt>Installation</dt><dd>' + esc(summary.installation) + '</dd><dt>Capture</dt><dd>' + esc(summary.capture) + '</dd><dt>Type</dt><dd>' + esc(summary.kind) + '</dd><dt>Result</dt><dd>' + esc(summary.state) + '</dd><dt>Collected</dt><dd>' + esc(when(summary.collected_at)) + '</dd><dt>Summary</dt><dd>' + esc(summary.summary) + '</dd><dt>Provenance</dt><dd>' + esc(summary.provenance) + '</dd></dl><h4>Dwell</h4>' +
         (summary.dwell || []).map(row => '<p>' + esc(row.mhz ?? 'unknown') + ' MHz · requested ' + esc(row.requested_seconds ?? '?') + 's · listening ' + esc(row.listening_ms ?? '?') + ' ms · ' + esc(row.state || 'partial') + '</p>').join('') +
+        (summary.frame_sources || []).map((source,index) => '<button type="button" data-frame-source="' + index + '">Frames · ' + esc(source.mhz) + ' MHz</button>').join('') +
         '<h4>Attached evidence</h4>' + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Original</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
       detail.querySelectorAll('[data-original]').forEach(button => button.addEventListener('click', () => showOriginal(card, {digest:button.dataset.original,name:button.dataset.name})));
+      detail.querySelectorAll('[data-frame-source]').forEach(button => button.addEventListener('click', () => showFrames(card, summary.frame_sources[Number(button.dataset.frameSource)])));
       detail.scrollIntoView({block:'start',behavior:'smooth'});
     } catch(error){if(error.name !== 'AbortError') detail.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
