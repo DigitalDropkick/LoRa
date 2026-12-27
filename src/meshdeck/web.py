@@ -372,7 +372,12 @@ def create_app(
                     if kind == "frames"
                     else reader.frame(dict(request.query_params))
                 )
-            reader = Capture(history.folder)
+            reader = Capture(
+                history.folder,
+                decrypt_jobs=(
+                    capture_work / "jobs" if capture_work is not None else None
+                ),
+            )
             if kind == "index":
                 return reader.index(dict(request.query_params))
             return getattr(reader, kind)(dict(request.query_params))

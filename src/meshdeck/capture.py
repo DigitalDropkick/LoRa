@@ -1,5 +1,7 @@
 """Readable, read-only capture cards built from existing Pocket evidence."""
 import base64
+import hashlib
+import json
 import re
 from datetime import UTC, datetime
 
@@ -13,10 +15,11 @@ def plural(value, word):
 
 
 class Capture:
-    def __init__(self, folder):
+    def __init__(self, folder, decrypt_jobs=None):
         self.history = PocketHistory(folder)
         self.folder = self.history.folder
         self.x750 = FieldEvidenceInbox(self.folder / "field-evidence", read_only=True)
+        self.decrypt_jobs = decrypt_jobs
 
     def index(self, params):
         try:
@@ -125,6 +128,23 @@ class Capture:
                     continue
                 state = "partial" if job["partial"] else job["state"]
                 segment_name = record.get("segment", {}).get("name")
+                decryption = None
+                decrypt_job = None
+                if self.decrypt_jobs is not None:
+                    identity = {
+                        "source": "x750",
+                        "installation": record["source"]["id"],
+                        "capture": job["id"],
+                    }
+                    decrypt_job = hashlib.sha256(
+                        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+                    ).hexdigest()
+                    result_path = self.decrypt_jobs / decrypt_job / "result.json"
+                    if result_path.is_file():
+                        try:
+                            decryption = json.loads(result_path.read_text()).get("state")
+                        except (OSError, ValueError):
+                            decryption = None
                 cards.append({
                     "source": "x750",
                     "installation": record["source"]["id"],
@@ -139,9 +159,12 @@ class Capture:
                     ),
                     "state": state,
                     "collected_at": collected_at,
+                    "decryption": decryption,
+                    "decrypted": decryption == "done",
+                    "decrypt_job": decrypt_job,
                     "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
                 })
-        cards.sort(key=lambda card: card["collected_at"], reverse=True)
+        cards.sort(key=lambda card: (not card.get("decrypted"), -card["collected_at"]))
         start = page * 40
         return {
             "cards": cards[start:start + 40],
