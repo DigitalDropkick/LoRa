@@ -75,6 +75,18 @@
       await pollDecrypt(decryptJob);
     } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
+  const showDecryptAll = async card => {
+    const view = document.getElementById('capture-original-view');
+    clearTimeout(decryptTimer);
+    decryptJob = null;
+    try {
+      view.textContent = 'Combining all capture segments for cracking…';
+      const params = new URLSearchParams({source:card.source,installation:card.installation,capture:card.capture});
+      const data = await request('/api/capture/decrypt?' + params);
+      decryptJob = data.job;
+      await pollDecrypt(decryptJob);
+    } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+  };
   const showFrame = async (index, elementStart = 0) => {
     const row = selectedFrames[index];
     if(!row) return;
@@ -123,9 +135,10 @@
         '<dl><dt>Source</dt><dd>' + esc(summary.source) + '</dd><dt>Installation</dt><dd>' + esc(summary.installation) + '</dd><dt>Capture</dt><dd>' + esc(summary.capture) + '</dd><dt>Type</dt><dd>' + esc(summary.kind) + '</dd><dt>Result</dt><dd>' + esc(summary.state) + '</dd><dt>Collected</dt><dd>' + esc(when(summary.collected_at)) + '</dd><dt>Summary</dt><dd>' + esc(summary.summary) + '</dd><dt>Provenance</dt><dd>' + esc(summary.provenance) + '</dd></dl><h4>Dwell</h4>' +
         (summary.dwell || []).map(row => '<p>' + esc(row.mhz ?? 'unknown') + ' MHz · requested ' + esc(row.requested_seconds ?? '?') + 's · listening ' + esc(row.listening_ms ?? '?') + ' ms · ' + esc(row.state || 'partial') + '</p>').join('') +
         (summary.frame_sources || []).map((source,index) => '<button type="button" data-frame-source="' + index + '">Frames · ' + esc(source.mhz) + ' MHz</button>').join('') +
-        '<h4>Attached evidence</h4>' + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Original</button>' : '') + (card.source === 'x750' && item.availability === 'attached' && item.name.toLowerCase().endsWith('.pcap') ? '<button type="button" data-decrypt="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Crack &amp; decrypt</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
+        '<h4>Attached evidence</h4>' + (card.source === 'x750' && !card.segment ? '<button type="button" data-decrypt-all>Crack all segments</button>' : '') + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Original</button>' : '') + (card.source === 'x750' && item.availability === 'attached' && item.name.toLowerCase().endsWith('.pcap') ? '<button type="button" data-decrypt="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Crack &amp; decrypt</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
       detail.querySelectorAll('[data-original]').forEach(button => button.addEventListener('click', () => showOriginal(card, {digest:button.dataset.original,name:button.dataset.name})));
       detail.querySelectorAll('[data-decrypt]').forEach(button => button.addEventListener('click', () => showDecrypt(card, {digest:button.dataset.decrypt,name:button.dataset.name})));
+      detail.querySelectorAll('[data-decrypt-all]').forEach(button => button.addEventListener('click', () => showDecryptAll(card)));
       detail.querySelectorAll('[data-frame-source]').forEach(button => button.addEventListener('click', () => showFrames(card, summary.frame_sources[Number(button.dataset.frameSource)])));
       detail.scrollIntoView({block:'start',behavior:'smooth'});
     } catch(error){if(error.name !== 'AbortError') detail.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}

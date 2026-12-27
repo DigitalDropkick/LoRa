@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -147,11 +148,90 @@ class CaptureDecrypt:
             os.close(fd)
 
     def submit(self, params):
+        if not params.get("segment"):
+            return self._submit_capture(params)
         identity = self.x750._identity(params)
         source = self.x750._resolve(identity)
         job = self._job_id(identity)
         with self._locked():
             return self._submit_resolved(identity, source, job)
+
+    def _submit_capture(self, params):
+        installation = params.get("installation")
+        capture = params.get("capture")
+        records = [
+            record for record in self.x750.x750.list()
+            if record["source"]["id"] == installation and record["job"]["id"] == capture
+        ]
+        if len(records) != 1:
+            raise KeyError("Unknown X750 capture")
+        record = records[0]
+        artifacts = [
+            item for item in record["artifacts"]
+            if item["availability"] == "attached" and item["name"].lower().endswith(".pcap")
+        ]
+        if not artifacts:
+            raise ValueError("No attached PCAP segments")
+        identity = {"source": "x750", "installation": installation, "capture": capture}
+        job = self._job_id(identity)
+        with self._locked():
+            folder = self.jobs / job
+            result_path = folder / "result.json"
+            if result_path.is_file():
+                return json.loads(result_path.read_text())
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            combined = folder / "input.pcap"
+            with combined.open("wb") as output:
+                output.write(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 127))
+                for item in artifacts:
+                    with self.x750.x750.open_artifact(
+                        record["envelope_id"], item["name"]
+                    ) as stream:
+                        fmt = wpa_hash.pcap_header(stream)
+                        for head, _ts, _orig, data in wpa_hash.packet_records(stream, fmt):
+                            sec, sub, incl, original = struct.unpack(fmt[0] + "IIII", head)
+                            output.write(struct.pack("<IIII", sec, sub, incl, original) + data)
+            try:
+                lines = wpa_hash.extract(combined)
+            except ValueError:
+                lines = []
+            if not lines:
+                result = {
+                    "state": "need_more_data",
+                    "job": job,
+                    "need": "No WPA handshake in these segments. More wireless data is required.",
+                }
+                self._save(folder, result)
+                return result
+            (folder / "hash.txt").write_text("\n".join(lines) + "\n")
+            wordlists = sorted(
+                (
+                    path for path in self.wordlist_root.rglob("*")
+                    if path.is_file()
+                    and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist"}
+                ),
+                key=lambda path: (path.stat().st_size, str(path)),
+            )
+            if not wordlists:
+                result = {"state": "error", "job": job, "error": "No wordlists configured"}
+                self._save(folder, result)
+                return result
+            result = {"state": "running", "job": job}
+            self._save(folder, result)
+            argv = [
+                _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
+                *(str(path) for path in wordlists),
+                "--potfile-path", str(folder / "pot"),
+                "--outfile", str(folder / "out.txt"), "--outfile-format", "2",
+                "--status", "--status-timer", "2", "--status-json", "--quiet", "--force",
+            ]
+            try:
+                self.runner.start(argv, folder)
+            except Exception:
+                result = {"state": "error", "job": job, "error": "Hashcat unavailable"}
+                self._save(folder, result)
+                return result
+            return result
 
     def _submit_resolved(self, identity, source, job):
         folder = self.jobs / job

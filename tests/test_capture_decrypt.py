@@ -376,3 +376,25 @@ def test_capture_without_handshake_is_idempotently_need_more_data(tmp_path):
     assert "handshake" in first["need"].lower()
     assert second == first
     assert service.status(first["job"]) == first
+
+
+def test_capture_without_segment_combines_all_attached_pcaps(tmp_path):
+    data = handshake_capture()
+    record = receipt(
+        artifact(data, name="seg-a.pcap"),
+        artifact(data, name="seg-b.pcap"),
+    )
+    publish(tmp_path, record, {"seg-a.pcap": data, "seg-b.pcap": data})
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    runner = FakeHashcatRunner()
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+
+    result = service.submit({"source": "x750", "installation": "x750", "capture": JOB})
+
+    assert result["state"] == "running"
+    assert len(runner.calls) == 1
+    folder = service.jobs / result["job"]
+    assert (folder / "input.pcap").stat().st_size > len(data)
+    assert len((folder / "hash.txt").read_text().splitlines()) >= 1
