@@ -1,0 +1,298 @@
+"""Private WPA crack/decrypt jobs for attached X750 PCAP artifacts."""
+
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .capture_x750 import CaptureX750
+
+_HELPER = Path(__file__).resolve().parents[2] / "tools" / "field" / "wpa_hash.py"
+_SPEC = importlib.util.spec_from_file_location("_meshdeck_wpa_hash", _HELPER)
+wpa_hash = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(wpa_hash)
+
+
+def _tool(name):
+    executable = shutil.which(name)
+    if executable:
+        return executable
+    portable = Path.home() / ".local/opt/capture-tools/usr/bin" / name
+    return str(portable) if portable.is_file() else name
+
+
+def _tool_environment():
+    environment = os.environ.copy()
+    root = Path.home() / ".local/opt/capture-tools"
+    library = root / "usr/lib/x86_64-linux-gnu"
+    vendors = root / "etc/OpenCL/vendors"
+    if library.is_dir():
+        current = environment.get("LD_LIBRARY_PATH")
+        environment["LD_LIBRARY_PATH"] = str(library) + (f":{current}" if current else "")
+    if vendors.is_dir():
+        environment["OCL_ICD_VENDORS"] = str(vendors)
+    return environment
+
+
+class HashcatRunner:
+    """Start one detached hashcat process with bounded private status output."""
+
+    @staticmethod
+    def _pump_log(read_fd, folder):
+        path = folder / "status.log"
+        temporary = folder / ".status.log.tmp"
+        retained = bytearray()
+        with os.fdopen(read_fd, "rb") as stream:
+            while chunk := stream.read(64 * 1024):
+                retained.extend(chunk)
+                if len(retained) > 256 * 1024:
+                    del retained[:-256 * 1024]
+                temporary.write_bytes(retained)
+                temporary.chmod(0o600)
+                temporary.replace(path)
+
+    def start(self, argv, folder):
+        (folder / "status.log").write_bytes(b"")
+        read_fd, write_fd = os.pipe()
+        thread = threading.Thread(
+            target=self._pump_log, args=(read_fd, folder), daemon=True
+        )
+        thread.start()
+        try:
+            subprocess.Popen(
+                argv,
+                stdout=write_fd,
+                stderr=subprocess.STDOUT,
+                cwd=folder,
+                start_new_session=True,
+                env=_tool_environment(),
+            )
+        finally:
+            os.close(write_fd)
+
+
+class AirdecapDecryptor:
+    """Decrypt a WPA capture with the locally installed airdecap-ng helper."""
+
+    def decrypt(self, folder, password):
+        output = folder / "decrypted.pcap"
+        if output.is_file():
+            return output
+        with (folder / "hash.txt").open("rb") as stream:
+            line = stream.read(64 * 1024).decode("ascii", "replace").splitlines()[0]
+        fields = line.split("*")
+        if len(fields) < 6 or fields[0] != "WPA" or fields[1] not in {"01", "02"}:
+            raise ValueError("WPA hash has no SSID")
+        ssid = bytes.fromhex(fields[5]).decode("utf-8")
+        executable = _tool("airdecap-ng")
+        if not Path(executable).is_file() and not shutil.which(executable):
+            raise FileNotFoundError("airdecap-ng is not installed")
+        completed = subprocess.run(
+            [executable, "-e", ssid, "-p", password, str(folder / "input.pcap")],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            cwd=folder,
+            timeout=300,
+            start_new_session=True,
+        )
+        created = folder / "input-dec.pcap"
+        if completed.returncode != 0 or not created.is_file():
+            raise ValueError("airdecap-ng did not produce a decrypted capture")
+        created.replace(output)
+        return output
+
+
+class CaptureDecrypt:
+    """Resolve exact attached captures and run deterministic local decrypt jobs."""
+
+    def __init__(self, folder, wordlist_root, *, runner=None, decryptor=None, jobs_root=None):
+        self.x750 = CaptureX750(Path(folder))
+        self.wordlist_root = Path(wordlist_root)
+        self.runner = runner or HashcatRunner()
+        self.decryptor = decryptor or AirdecapDecryptor()
+        self.jobs = (
+            Path(jobs_root) / "jobs"
+            if jobs_root
+            else Path(folder) / "capture-decrypt" / "jobs"
+        )
+        self.jobs.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    @staticmethod
+    def _job_id(identity):
+        encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
+    @staticmethod
+    def _save(folder, result):
+        temporary = folder / ".result.json.tmp"
+        temporary.write_text(json.dumps(result, sort_keys=True))
+        temporary.chmod(0o600)
+        temporary.replace(folder / "result.json")
+
+    @contextmanager
+    def _locked(self):
+        fd = os.open(self.jobs / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def submit(self, params):
+        identity = self.x750._identity(params)
+        source = self.x750._resolve(identity)
+        job = self._job_id(identity)
+        with self._locked():
+            return self._submit_resolved(identity, source, job)
+
+    def _submit_resolved(self, identity, source, job):
+        folder = self.jobs / job
+        result_path = folder / "result.json"
+        if result_path.is_file():
+            return json.loads(result_path.read_text())
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with self.x750.x750.open_artifact(source["envelope_id"], source["member"]) as stream:
+            with (folder / "input.pcap").open("wb") as output:
+                shutil.copyfileobj(stream, output, 1024 * 1024)
+        try:
+            lines = wpa_hash.extract(folder / "input.pcap")
+        except ValueError:
+            lines = []
+        if not lines:
+            result = {
+                "state": "need_more_data",
+                "job": job,
+                "need": "No WPA handshake in this capture. More wireless data is required.",
+            }
+            self._save(folder, result)
+            return result
+        (folder / "hash.txt").write_text("\n".join(lines) + "\n")
+        wordlists = sorted(
+            (
+                path for path in self.wordlist_root.rglob("*")
+                if path.is_file() and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist"}
+            ),
+            key=lambda path: (path.stat().st_size, str(path)),
+        )
+        if not wordlists:
+            result = {"state": "error", "job": job, "error": "No wordlists configured"}
+            self._save(folder, result)
+            return result
+        result = {"state": "running", "job": job}
+        self._save(folder, result)
+        argv = [
+            _tool("hashcat"), "-m", "22000", "-a", "0", str(folder / "hash.txt"),
+            *(str(path) for path in wordlists),
+            "--potfile-path", str(folder / "pot"),
+            "--outfile", str(folder / "out.txt"), "--outfile-format", "2",
+            "--status", "--status-timer", "2", "--status-json", "--quiet", "--force",
+        ]
+        try:
+            self.runner.start(argv, folder)
+        except Exception:
+            result = {"state": "error", "job": job, "error": "Hashcat unavailable"}
+            self._save(folder, result)
+            return result
+        return result
+
+    def decrypted(self, job):
+        result = self.status(job)
+        if result.get("state") != "done":
+            raise KeyError("Decrypted capture is not available")
+        path = Path(result["decrypted_pcap"]).resolve()
+        expected = (self.jobs / job).resolve() / "decrypted.pcap"
+        if path != expected or not path.is_file():
+            raise KeyError("Decrypted capture is not available")
+        return path
+
+    def status(self, job):
+        if (
+            not isinstance(job, str) or len(job) != 64
+            or any(character not in "0123456789abcdef" for character in job)
+        ):
+            return {"state": "unknown", "job": job}
+        with self._locked():
+            return self._status(job)
+
+    def _status(self, job):
+        folder = self.jobs / job
+        result_path = folder / "result.json"
+        if not result_path.is_file():
+            return {"state": "unknown", "job": job}
+        saved = json.loads(result_path.read_text())
+        if saved["state"] != "running":
+            return saved
+        out = folder / "out.txt"
+        if out.is_file():
+            with out.open("rb") as stream:
+                raw = stream.read(4097)
+            lines = raw.decode("utf-8", "replace").splitlines()
+            if lines and lines[0]:
+                if self.decryptor is None:
+                    result = {"state": "error", "job": job, "error": "Decryptor unavailable"}
+                    self._save(folder, result)
+                    return result
+                try:
+                    output = self.decryptor.decrypt(folder, lines[0])
+                    if not Path(output).is_file():
+                        raise ValueError("No decrypted capture")
+                except Exception:
+                    result = {"state": "error", "job": job, "error": "Decryption failed"}
+                    self._save(folder, result)
+                    return result
+                result = {
+                    "state": "done",
+                    "job": job,
+                    "decrypted_pcap": str(output),
+                }
+                self._save(folder, result)
+                return result
+        log = folder / "status.log"
+        last = None
+        if log.is_file():
+            with log.open("rb") as stream:
+                stream.seek(0, 2)
+                size = stream.tell()
+                stream.seek(max(0, size - 64 * 1024))
+                lines = stream.read(64 * 1024).decode("utf-8", "replace").splitlines()
+            for line in lines:
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(value, dict):
+                    last = value
+        if last is None:
+            return saved
+        if last.get("status") in {5, 7}:
+            result = {
+                "state": "exhausted" if last["status"] == 5 else "aborted",
+                "job": job,
+            }
+            self._save(folder, result)
+            return result
+        progress = last.get("progress") or [0, 0]
+        total = progress[1] if len(progress) > 1 else 0
+        done = progress[0] if progress else 0
+        percent = round(100.0 * done / total, 1) if total else 0.0
+        estimated_stop = last.get("estimated_stop")
+        eta = (
+            max(0, int(estimated_stop - time.time()))
+            if isinstance(estimated_stop, (int, float)) else None
+        )
+        return {
+            "state": "running",
+            "job": job,
+            "progress": percent,
+            "eta_seconds": eta,
+            "speed": last.get("speed"),
+            "recovered": last.get("recovered"),
+        }

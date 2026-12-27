@@ -17,6 +17,7 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=read-only
+ReadWritePaths=/home/ddropkick/.local/share/meshdeck/workspace/capture-decrypt
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -25,7 +26,7 @@ LockPersonality=true
 RestrictRealtime=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 UMask=0077
-MemoryMax=256M
+MemoryMax=2G
 TasksMax=64
 
 [Install]

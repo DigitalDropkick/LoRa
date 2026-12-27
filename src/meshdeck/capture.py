@@ -1,11 +1,11 @@
 """Readable, read-only capture cards built from existing Pocket evidence."""
-from datetime import datetime, timezone
 import base64
 import re
+from datetime import UTC, datetime
 
+from .field_evidence import FieldEvidenceInbox
 from .pocket_dwell import evidence
 from .pocket_history import PocketHistory
-from .field_evidence import FieldEvidenceInbox
 
 
 def plural(value, word):
@@ -16,7 +16,7 @@ class Capture:
     def __init__(self, folder):
         self.history = PocketHistory(folder)
         self.folder = self.history.folder
-        self.x750 = FieldEvidenceInbox(self.folder / "field-evidence")
+        self.x750 = FieldEvidenceInbox(self.folder / "field-evidence", read_only=True)
 
     def index(self, params):
         try:
@@ -35,7 +35,7 @@ class Capture:
         try:
             start_at = (
                 int(datetime.fromisoformat(start_value).replace(
-                    tzinfo=timezone.utc
+                    tzinfo=UTC
                 ).timestamp() * 1000)
                 if start_value else None
             )
@@ -71,9 +71,9 @@ class Capture:
                 state = states.pop() if len(states) == 1 else "partial" if states else "partial"
                 counts = db.execute(
                     "SELECT count(*),count(DISTINCT r.address),min(r.journal),max(r.journal) "
-                    "FROM reading r JOIN capture_reading cr ON cr.ident=r.id "
-                    "WHERE r.installation=? AND cr.capture=? AND r.source='Native Wi-Fi'",
-                    (installation, capture),
+                    "FROM capture_reading cr CROSS JOIN reading r ON r.id=cr.ident "
+                    "WHERE cr.capture=? AND r.installation=? AND r.source='Native Wi-Fi'",
+                    (capture, installation),
                 ).fetchone()
                 frames, devices, first, last = counts
                 collected_at = last or first or max(
@@ -121,12 +121,14 @@ class Capture:
                 if start_at is not None and collected_at < start_at:
                     continue
                 state = "partial" if job["partial"] else job["state"]
+                segment_name = record.get("segment", {}).get("name")
                 cards.append({
                     "source": "x750",
                     "installation": record["source"]["id"],
                     "capture": job["id"],
+                    "segment": segment_name,
                     "kind": kind,
-                    "title": action,
+                    "title": action + (" · " + segment_name if segment_name else ""),
                     "state": state,
                     "collected_at": collected_at,
                     "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
@@ -143,13 +145,18 @@ class Capture:
     def _x750_record(self, params):
         installation = params.get("installation")
         capture = params.get("capture")
+        segment = params.get("segment")
+        matches = []
         for record in self.x750.list():
             if (
                 record["source"]["id"] == installation
                 and record["job"]["id"] == capture
+                and record.get("segment", {}).get("name") == segment
             ):
-                return record
-        raise KeyError("Unknown X750 capture")
+                matches.append(record)
+        if len(matches) != 1:
+            raise KeyError("Unknown or ambiguous X750 capture")
+        return matches[0]
 
     def original(self, params):
         if params.get("source") == "x750":
@@ -199,10 +206,23 @@ class Capture:
             job = record["job"]
             state = "partial" if job["partial"] else job["state"]
             kind = "pcap" if action.startswith(("wireless.", "capture.")) else "other"
+            frame_sources = [{
+                "source": "x750",
+                "installation": record["source"]["id"],
+                "capture": job["id"],
+                "digest": item["sha256"],
+                "segment": item["name"],
+                "mhz": record.get("segment", {}).get("frequency", 0),
+            } for item in record["artifacts"] if (
+                item["availability"] == "attached"
+                and (item["content_type"] == "application/vnd.tcpdump.pcap"
+                     or item["name"].endswith(".pcap"))
+            )]
             return {
                 "source": "x750",
                 "installation": record["source"]["id"],
                 "capture": job["id"],
+                "segment": record.get("segment"),
                 "action": action,
                 "kind": kind,
                 "title": action,
@@ -211,7 +231,7 @@ class Capture:
                 "time": record["time"],
                 "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
                 "dwell": [],
-                "frame_sources": [],
+                "frame_sources": frame_sources,
                 "artifacts": [{
                     "name": item["name"],
                     "kind": item["kind"],

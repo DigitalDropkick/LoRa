@@ -183,7 +183,7 @@ def test_oversize_receipt_is_rejected_without_becoming_visible(tmp_path):
 
 
 @pytest.mark.parametrize("actual", [b"", b"tampered evidence!!"])
-def test_attached_size_or_hash_mismatch_is_not_imported(tmp_path, actual):
+def test_attached_size_or_hash_mismatch_degrades_to_partial_receipt(tmp_path, actual):
     record = receipt()
     payload = b"expected evidence"
     record["artifacts"] = [
@@ -206,6 +206,31 @@ def test_attached_size_or_hash_mismatch_is_not_imported(tmp_path, actual):
 
     assert inbox.list() == []
     assert list((tmp_path / "inbox" / "receipts").iterdir()) == []
+
+
+def test_failed_attachment_retains_partial_generic_receipt(tmp_path):
+    record = receipt()
+    payload = b"expected evidence"
+    record["artifacts"] = [{
+        "name": "native-output.txt",
+        "kind": "text",
+        "content_type": "text/plain",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "availability": "attached",
+    }]
+    directory = publish(tmp_path, record)
+    (directory / "artifacts").mkdir()
+    (directory / "artifacts" / "native-output.txt").write_bytes(b"tampered")
+    inbox = FieldEvidenceInbox(tmp_path / "inbox")
+
+    result = inbox.import_receipt(directory)
+
+    assert result["imported"] is True
+    stored = inbox.get(record["envelope_id"])
+    assert stored["job"]["partial"] is True
+    assert stored["summary"] == {"kind": "generic_job_receipt"}
+    assert stored["artifacts"][0]["availability"] == "expired"
 
 
 def test_failed_attachment_write_cleans_atomic_staging(tmp_path, monkeypatch):

@@ -40,6 +40,7 @@ def create_app(
     nas_peer=None,
     google_key=None,
     workspace=None,
+    capture_work=None,
 ):
     from meshdeck.pocket_history import PocketHistory
 
@@ -332,7 +333,7 @@ def create_app(
 
     @app.get("/api/capture/{kind}")
     def capture_route(
-        kind: Literal["index", "summary", "original", "frames", "frame"],
+        kind: Literal["index", "summary", "original", "frames", "frame", "decrypt", "decrypted"],
         request: Request,
     ):
         import sqlite3
@@ -340,10 +341,32 @@ def create_app(
         from meshdeck.capture import Capture
 
         try:
-            if kind in {"frames", "frame"}:
-                from meshdeck.capture_frames import CaptureFrames
+            if kind in {"decrypt", "decrypted"}:
+                from meshdeck.capture_decrypt import CaptureDecrypt
 
-                reader = CaptureFrames(history.folder)
+                service = CaptureDecrypt(
+                    history.folder,
+                    history.folder / "wordlists",
+                    jobs_root=capture_work or history.folder / "capture-decrypt",
+                )
+                if kind == "decrypted":
+                    return FileResponse(
+                        service.decrypted(request.query_params.get("job", "")),
+                        media_type="application/vnd.tcpdump.pcap",
+                        filename="decrypted.pcap",
+                    )
+                if request.query_params.get("job"):
+                    return service.status(request.query_params["job"])
+                return service.submit(dict(request.query_params))
+            if kind in {"frames", "frame"}:
+                if request.query_params.get("source") == "x750":
+                    from meshdeck.capture_x750 import CaptureX750
+
+                    reader = CaptureX750(history.folder)
+                else:
+                    from meshdeck.capture_frames import CaptureFrames
+
+                    reader = CaptureFrames(history.folder)
                 return (
                     reader.page(dict(request.query_params))
                     if kind == "frames"
@@ -670,6 +693,7 @@ def main():
         control_devices=devices,
         nas_peer=config.get("nas_peer"),
         workspace=Path.home() / ".local/share/meshdeck/workspace" if devices else None,
+        capture_work=Path.home() / ".local/share/meshdeck/workspace/capture-decrypt",
         google_key=args.config.parent / "google-tiles.key",
     )
     import uvicorn

@@ -17,7 +17,7 @@ MAX_ATTACHMENTS = 16 * 1024 * 1024
 MAX_INBOX_ENTRIES = 256
 MAX_INBOX_BYTES = 256 * 1024 * 1024
 REQUIRED = {"schema", "envelope_id", "source", "job", "time", "summary", "artifacts", "privacy"}
-OPTIONAL = {"site", "installation", "receiver"}
+OPTIONAL = {"site", "installation", "receiver", "segment"}
 JOB_ID = re.compile(r"job-[0-9]+-[0-9]+")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]+")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -83,14 +83,36 @@ def _validate(record):
         raise ValueError("Invalid field evidence job ID")
     if (
         not isinstance(job["state"], str)
-        or job["state"] not in {"complete", "stopped", "failed"}
+        or job["state"] not in {"complete", "stopped", "failed", "running", "stopping"}
         or type(job["partial"]) is not bool
     ):
         raise ValueError("Invalid field evidence job state")
-    expected = hashlib.sha256((SCHEMA + "\0x750\0" + job["id"]).encode()).hexdigest()
-    if record["envelope_id"] != expected:
-        raise ValueError("Field evidence envelope identity mismatch")
-    if record["summary"] != {"kind": "generic_job_receipt"}:
+    live = "segment" in record
+    if live:
+        segment = record["segment"]
+        if (
+            not isinstance(segment, dict)
+            or not {"name", "index", "order"} <= set(segment)
+            or set(segment) - {"name", "index", "order", "phy", "frequency", "channel", "round"}
+            or not isinstance(segment["name"], str)
+            or not NAME.fullmatch(segment["name"])
+            or any(
+                type(segment[key]) is not int or segment[key] < 0
+                for key in set(segment) - {"name", "phy"}
+            )
+            or "phy" in segment and segment["phy"] not in {"phy0", "phy1", "phy2"}
+            or record["summary"] != {"kind": "live_segment_receipt"}
+            or job["partial"] is not True
+            or not isinstance(record["artifacts"], list)
+            or len(record["artifacts"]) != 1
+            or not isinstance(record["artifacts"][0], dict)
+            or record["artifacts"][0].get("name") != segment["name"]
+        ):
+            raise ValueError("Invalid live field evidence segment")
+    elif (
+        record["summary"] != {"kind": "generic_job_receipt"}
+        or job["state"] in {"running", "stopping"}
+    ):
         raise ValueError("Only generic X750 receipts are supported")
     if not isinstance(record["time"], dict) or set(record["time"]) != {
         "observed_at",
@@ -163,7 +185,17 @@ def _validate(record):
             attached_bytes += item["size"]
             if item["size"] > MAX_ATTACHMENTS or attached_bytes > MAX_ATTACHMENTS:
                 raise ValueError("Field evidence attachments exceed per-job limit")
-    for key in OPTIONAL & set(record):
+    if live:
+        identity = (
+            SCHEMA + "\0x750\0" + job["id"] + "\0" + segment["name"] + "\0"
+            + record["artifacts"][0]["sha256"]
+        )
+    else:
+        identity = SCHEMA + "\0x750\0" + job["id"]
+    expected = hashlib.sha256(identity.encode()).hexdigest()
+    if record["envelope_id"] != expected:
+        raise ValueError("Field evidence envelope identity mismatch")
+    for key in (OPTIONAL - {"segment"}) & set(record):
         if not isinstance(record[key], str):
             raise ValueError("Invalid field evidence label")
 
@@ -171,19 +203,21 @@ def _validate(record):
 class FieldEvidenceInbox:
     """Import and read generic X750 job receipts."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
         self.root = Path(root)
         if self.root.is_symlink():
             raise ValueError("Field evidence inbox root must not be a symlink")
+        self.receipts = self.root / "receipts"
+        self.staging = self.root / ".staging"
+        self.lock_path = self.root / ".lock"
+        if read_only:
+            return
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.chmod(0o700)
-        self.receipts = self.root / "receipts"
         self.receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.receipts.chmod(0o700)
-        self.staging = self.root / ".staging"
         self.staging.mkdir(mode=0o700, exist_ok=True)
         self.staging.chmod(0o700)
-        self.lock_path = self.root / ".lock"
         fd = os.open(
             self.lock_path,
             os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
@@ -224,13 +258,28 @@ class FieldEvidenceInbox:
         _validate(record)
         attachments = {}
         attached = [item for item in record["artifacts"] if item["availability"] == "attached"]
-        if attached and not stat.S_ISDIR((directory / "artifacts").lstat().st_mode):
+        broken_directory = attached and not stat.S_ISDIR((directory / "artifacts").lstat().st_mode)
+        if broken_directory:
             raise ValueError("Field evidence artifact directory must not be a symlink")
+        degraded = False
         for item in attached:
-            data = _read_bounded(directory / "artifacts" / item["name"], item["size"])
-            if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
-                raise ValueError("Attached field evidence failed verification")
+            data = None
+            try:
+                data = _read_bounded(directory / "artifacts" / item["name"], item["size"])
+                if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+                    raise ValueError("Attached field evidence failed verification")
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, ValueError) and (
+                    data is None or not data or len(data) >= item["size"]
+                ):
+                    raise
+                item.update(availability="expired", size=None, sha256=None)
+                record["job"]["partial"] = True
+                degraded = True
+                continue
             attachments[item["name"]] = data
+        if degraded:
+            raw = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
         envelope_id = record["envelope_id"]
         destination = self.receipts / envelope_id
         if destination.exists():
@@ -288,10 +337,11 @@ class FieldEvidenceInbox:
                 yield stream
             finally:
                 final = os.fstat(stream.fileno())
-                stream.seek(0)
                 final_digest = hashlib.sha256()
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                offset = 0
+                while chunk := os.pread(stream.fileno(), 1024 * 1024, offset):
                     final_digest.update(chunk)
+                    offset += len(chunk)
                 if (
                     final_digest.hexdigest() != item["sha256"]
                     or (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)

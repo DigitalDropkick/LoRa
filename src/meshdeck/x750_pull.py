@@ -10,7 +10,6 @@ from pathlib import Path
 
 from .field_evidence import FieldEvidenceInbox
 
-
 ENVELOPE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -33,7 +32,7 @@ def _acknowledge(ssh, envelope_id):
         [
             "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=12", ssh,
-            "/usr/libexec/ddk-input-sealer", "acknowledge", envelope_id,
+            "/usr/libexec/ddk-input-sealer", "ack", envelope_id,
         ],
         check=True,
         timeout=60,

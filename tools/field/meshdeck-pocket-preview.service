@@ -1,0 +1,15 @@
+[Unit]
+Description=MeshDeck live OnePlus radar preview relay
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/meshdeck-field
+ExecStart=/usr/bin/python3 -B sync.py --preview-watch
+Restart=always
+RestartSec=15s
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

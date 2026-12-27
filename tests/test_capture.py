@@ -4,6 +4,8 @@ import sqlite3
 from urllib.parse import urlencode
 
 from test_capture_frames import archive, beacon, identity, pcap
+from test_capture_decrypt import handshake_capture
+from test_capture_x750 import attached as x750_attached, beacon as x750_beacon, pcap as x750_pcap
 from test_field_evidence import publish, receipt
 
 from meshdeck.capture import Capture
@@ -31,6 +33,30 @@ class Data:
 
     def close(self):
         pass
+
+
+def live_receipt(payload=b"pcap segment", name="phy0-f2412-ch1-r1.pcap"):
+    record = receipt()
+    record["source"]["action_id"] = "wireless.continuous"
+    record["job"] = {"id": record["job"]["id"], "state": "running", "partial": True}
+    record["segment"] = {
+        "name": name, "index": 1, "phy": "phy0", "frequency": 2412,
+        "channel": 1, "round": 1, "order": 1789330001000000000,
+    }
+    record["summary"] = {"kind": "live_segment_receipt"}
+    record["artifacts"] = [{
+        "name": name,
+        "kind": "pcap",
+        "content_type": "application/vnd.tcpdump.pcap",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "availability": "attached",
+    }]
+    record["envelope_id"] = hashlib.sha256(
+        ("field-evidence/v1\0x750\0" + record["job"]["id"] + "\0" + name + "\0"
+         + record["artifacts"][0]["sha256"]).encode()
+    ).hexdigest()
+    return record
 
 
 def native(folder, name, body):
@@ -293,6 +319,44 @@ def test_x750_receipt_is_a_separate_capture_provenance_lane(tmp_path):
     assert summary["time"]["ended_at"] == 1789330001
 
 
+def test_x750_live_segment_keeps_running_job_and_segment_identity(tmp_path):
+    pocket_db(tmp_path).close()
+    record = live_receipt()
+    directory = publish(tmp_path, record)
+    (directory / "artifacts").mkdir()
+    (directory / "artifacts" / record["segment"]["name"]).write_bytes(b"pcap segment")
+    FieldEvidenceInbox(tmp_path / "field-evidence").import_receipt(directory)
+
+    reader = Capture(tmp_path)
+    card = reader.index({"source": "x750", "kind": "pcap"})["cards"][0]
+    assert card["capture"] == record["job"]["id"]
+    assert card["segment"] == record["segment"]["name"]
+    assert card["state"] == "partial"
+    summary = reader.summary({
+        "source": "x750", "installation": "x750", "capture": record["job"]["id"],
+        "segment": record["segment"]["name"],
+    })
+    assert summary["state"] == "partial"
+    assert summary["segment"]["frequency"] == 2412
+    original = reader.original({
+        "source": "x750", "installation": "x750", "capture": record["job"]["id"],
+        "segment": record["segment"]["name"],
+        "digest": record["artifacts"][0]["sha256"],
+    })
+    assert original["content_base64"] == "cGNhcCBzZWdtZW50"
+
+
+def test_x750_summary_lists_attached_pcap_frame_source(tmp_path):
+    capture = x750_pcap(x750_beacon())
+    _, params = x750_attached(tmp_path, capture)
+
+    result = Capture(tmp_path).summary({
+        "source": "x750", "installation": "x750", "capture": params["capture"]
+    })
+
+    assert result["frame_sources"] == [{**params, "mhz": 0}]
+
+
 def test_x750_original_reads_attached_verified_artifact(tmp_path):
     pocket_db(tmp_path).close()
     record = receipt()
@@ -400,4 +464,60 @@ def test_capture_frame_api_reads_verified_retained_archive(tmp_path):
         )
         assert response.status_code == 200
         assert response.json()["fields"][0]["label"] == "Network name (SSID)"
+
+
+def test_x750_frame_api_reads_attached_radiotap(tmp_path):
+    capture = x750_pcap(x750_beacon())
+    _, params = x750_attached(tmp_path, capture)
+    guard = ServeAccess(AccessPolicy(HOST, ("owner@example.test",)), lambda ip: IDENTITY)
+    with TestClient(
+        create_app(Data(), guard, pocket_dir=tmp_path), client=("127.0.0.1", 1234)
+    ) as client:
+        response = client.get("/api/capture/frames?" + urlencode(params), headers=HEADERS)
+        assert response.status_code == 200
+        frame = response.json()["frames"][0]
+        response = client.get(
+            "/api/capture/frame?" + urlencode({
+                **params, "offset": frame["offset"], "sha256": frame["sha256"]
+            }),
+            headers=HEADERS,
+        )
+        assert response.status_code == 200
+        assert response.json()["fields"][0]["label"] == "Network name (SSID)"
+
+
+def test_x750_decrypt_api_submits_polls_and_downloads(tmp_path, monkeypatch):
+    _, identity = x750_attached(tmp_path, handshake_capture())
+    words = tmp_path / "wordlists"
+    words.mkdir()
+    (words / "words.txt").write_text("secret\n")
+
+    def start(self, argv, folder):
+        (folder / "out.txt").write_text("secret\n")
+
+    def decrypt(self, folder, password):
+        output = folder / "decrypted.pcap"
+        output.write_bytes(b"decrypted capture")
+        return output
+
+    monkeypatch.setattr("meshdeck.capture_decrypt.HashcatRunner.start", start)
+    monkeypatch.setattr("meshdeck.capture_decrypt.AirdecapDecryptor.decrypt", decrypt)
+    guard = ServeAccess(AccessPolicy(HOST, ("owner@example.test",)), lambda ip: IDENTITY)
+    with TestClient(
+        create_app(Data(), guard, pocket_dir=tmp_path, capture_work=tmp_path / "work"), client=("127.0.0.1", 1234)
+    ) as client:
+        response = client.get("/api/capture/decrypt?" + urlencode(identity), headers=HEADERS)
+        assert response.status_code == 200
+        job = response.json()["job"]
+        assert response.json()["state"] == "running"
+
+        response = client.get("/api/capture/decrypt?job=" + job, headers=HEADERS)
+        assert response.status_code == 200
+        assert response.json()["state"] == "done"
+        assert "secret" not in response.text
+
+        response = client.get("/api/capture/decrypted?job=" + job, headers=HEADERS)
+        assert response.status_code == 200
+        assert response.content == b"decrypted capture"
+        assert response.headers["content-type"] == "application/vnd.tcpdump.pcap"
 

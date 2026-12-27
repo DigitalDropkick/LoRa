@@ -6,7 +6,7 @@ import pytest
 
 from test_field_evidence import publish, receipt
 from meshdeck.field_evidence import FieldEvidenceInbox
-from meshdeck.x750_pull import pull
+from meshdeck.x750_pull import _acknowledge, pull
 
 
 def config(tmp_path):
@@ -51,7 +51,7 @@ def test_pull_does_not_ack_malformed_or_failed_evidence(tmp_path):
     assert FieldEvidenceInbox(config(tmp_path)["inbox"]).list() == []
 
 
-def test_x750_pull_has_a_bounded_minute_timer():
+def test_x750_pull_has_a_bounded_fifteen_minute_timer():
     from pathlib import Path
 
     root = Path(__file__).parents[1]
@@ -59,5 +59,15 @@ def test_x750_pull_has_a_bounded_minute_timer():
     timer = (root / "tools/field/meshdeck-x750-pull.timer").read_text()
     assert "meshdeck.x750_pull" in service
     assert "Type=oneshot" in service
-    assert "OnUnitInactiveSec=1min" in timer
+    assert "OnUnitInactiveSec=15min" in timer
+
+
+def test_ack_uses_exact_router_ack_verb(monkeypatch):
+    calls = []
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: calls.append(args[0]))
+    envelope = "a" * 64
+
+    _acknowledge("router", envelope)
+
+    assert calls[0][-2:] == ["ack", envelope]
 

@@ -4,6 +4,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/.local/share/meshdeck-field
+Environment=PYTHONPATH=%h/.local/opt/meshdeck-station/current/src
 ExecStart=/usr/bin/python3 -B -m meshdeck.x750_pull --config %h/.local/share/meshdeck-field/x750.json
 UMask=0077
 Nice=10

@@ -1,0 +1,378 @@
+"""Standalone WPA crack/decrypt jobs for attached X750 captures."""
+
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_capture_x750 import (
+    AP,
+    JOB,
+    artifact,
+    attached,
+    beacon,
+    ethernet,
+    pcap,
+    publish,
+    receipt,
+)
+
+from meshdeck.capture_decrypt import AirdecapDecryptor, CaptureDecrypt, HashcatRunner
+from meshdeck.field_evidence import FieldEvidenceInbox
+
+STA = bytes.fromhex("020000000002")
+
+
+def handshake_capture():
+    def eapol(key_info, nonce, mic=b""):
+        frame = bytearray(99)
+        frame[1] = 3
+        frame[5:7] = key_info.to_bytes(2, "big")
+        frame[9:17] = b"replay01"
+        frame[17:49] = nonce
+        if mic:
+            frame[81:97] = mic
+        return bytes(frame)
+
+    def data(source, destination, key):
+        header = bytes((8, 0, 0, 0)) + destination + source + AP + b"\x20\x00"
+        return beacon()[:16] + header + b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" + key
+
+    first = data(AP, STA, eapol(0x0080, b"A" * 32))
+    second = data(STA, AP, eapol(0x0100, b"B" * 32, b"M" * 16))
+    return pcap(beacon(), first, second)
+
+
+class FakeHashcatRunner:
+    def __init__(self, *, password=None, status=3, error=None):
+        self.calls = []
+        self.password = password
+        self.status_code = status
+        self.error = error
+
+    def start(self, argv, folder):
+        self.calls.append((argv, folder))
+        if self.error:
+            raise self.error
+        if self.password is not None:
+            (folder / "out.txt").write_text(self.password + "\n")
+        (folder / "status.log").write_text(json.dumps({
+            "status": self.status_code, "progress": [2, 10], "speed": [100],
+        }) + "\n")
+
+
+class FakeDecryptor:
+    def __init__(self, error=None):
+        self.calls = []
+        self.error = error
+
+    def decrypt(self, folder, password):
+        self.calls.append((folder, password))
+        if self.error:
+            raise self.error
+        output = folder / "decrypted.pcap"
+        output.write_bytes(b"decrypted capture")
+        return output
+
+
+def test_decrypt_failure_is_a_private_persistent_job_error(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    runner = FakeHashcatRunner(password="secret")
+    decryptor = FakeDecryptor(RuntimeError("secret helper output"))
+    service = CaptureDecrypt(tmp_path, root, runner=runner, decryptor=decryptor)
+    submitted = service.submit(identity)
+
+    first = service.status(submitted["job"])
+    second = service.status(submitted["job"])
+
+    assert first == {"state": "error", "job": submitted["job"], "error": "Decryption failed"}
+    assert second == first
+    assert len(decryptor.calls) == 1
+
+
+def test_airdecap_adapter_uses_hash_ssid_and_produces_decrypted_pcap(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    (folder / "input.pcap").write_bytes(b"encrypted")
+    (folder / "hash.txt").write_text(
+        "WPA*02*mic*ap*sta*46697874757265*nonce*eapol*00\n"
+    )
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        (folder / "input-dec.pcap").write_bytes(b"decrypted")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(
+        "meshdeck.capture_decrypt.shutil.which", lambda name: "/usr/bin/airdecap-ng"
+    )
+    monkeypatch.setattr("meshdeck.capture_decrypt.subprocess.run", fake_run)
+
+    output = AirdecapDecryptor().decrypt(folder, "secret")
+
+    assert output == folder / "decrypted.pcap"
+    assert output.read_bytes() == b"decrypted"
+    argv, kwargs = calls[0]
+    assert argv[:5] == ["/usr/bin/airdecap-ng", "-e", "Fixture", "-p", "secret"]
+    assert kwargs["cwd"] == folder
+    assert kwargs["timeout"] == 300
+    assert kwargs["start_new_session"] is True
+
+
+def test_recovered_password_decrypts_once_and_is_never_exposed(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    runner = FakeHashcatRunner(password="secret")
+    decryptor = FakeDecryptor()
+    service = CaptureDecrypt(tmp_path, root, runner=runner, decryptor=decryptor)
+    submitted = service.submit(identity)
+
+    first = service.status(submitted["job"])
+    second = service.status(submitted["job"])
+
+    assert first["state"] == "done"
+    assert first["job"] == submitted["job"]
+    assert Path(first["decrypted_pcap"]).read_bytes() == b"decrypted capture"
+    assert second == first
+    assert len(decryptor.calls) == 1
+    assert decryptor.calls[0][1] == "secret"
+    assert "password" not in first
+    assert "secret" not in json.dumps(first)
+
+
+def test_hashcat_start_failure_is_persistent_and_does_not_retry(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    runner = FakeHashcatRunner(error=OSError("hashcat missing"))
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+
+    first = service.submit(identity)
+    second = service.submit(identity)
+
+    assert first == {"state": "error", "job": first["job"], "error": "Hashcat unavailable"}
+    assert second == first
+    assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize("hashcat_state,expected", [(5, "exhausted"), (7, "aborted")])
+def test_hashcat_terminal_states_are_persistent(tmp_path, hashcat_state, expected):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    runner = FakeHashcatRunner(status=hashcat_state)
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+    submitted = service.submit(identity)
+
+    first = service.status(submitted["job"])
+    second = service.status(submitted["job"])
+
+    assert first == {"state": expected, "job": submitted["job"]}
+    assert second == first
+
+
+def test_default_hashcat_runner_bounds_log_and_retains_latest_status(tmp_path, monkeypatch):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    status = b'{"status": 3, "progress": [2, 10]}\n'
+
+    def fake_popen(argv, **kwargs):
+        target = kwargs["stdout"]
+        fd = target if isinstance(target, int) else target.fileno()
+        os.write(fd, b"x" * (300 * 1024) + status)
+        return SimpleNamespace(pid=123)
+
+    monkeypatch.setattr("meshdeck.capture_decrypt.subprocess.Popen", fake_popen)
+
+    HashcatRunner().start(["hashcat", "--status-json"], folder)
+
+    log = folder / "status.log"
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        if log.is_file() and log.stat().st_size == 256 * 1024:
+            break
+        time.sleep(0.01)
+    assert log.stat().st_size <= 256 * 1024
+    assert log.read_bytes().endswith(status)
+
+
+def test_default_hashcat_runner_detaches_from_caller(tmp_path, monkeypatch):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    calls = []
+
+    def fake_popen(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(pid=123)
+
+    monkeypatch.setattr("meshdeck.capture_decrypt.subprocess.Popen", fake_popen)
+
+    HashcatRunner().start(["hashcat", "--status-json"], folder)
+
+    _, kwargs = calls[0]
+    assert kwargs["cwd"] == folder
+    assert kwargs["start_new_session"] is True
+    assert kwargs["stderr"] is not None
+
+
+def test_status_streams_hashcat_progress_without_exposing_private_files(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    runner = FakeHashcatRunner()
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+    submitted = service.submit(identity)
+
+    result = service.status(submitted["job"])
+
+    assert result == {
+        "state": "running",
+        "job": submitted["job"],
+        "progress": 20.0,
+        "eta_seconds": None,
+        "speed": [100],
+        "recovered": None,
+    }
+    assert "password" not in result
+
+
+def test_status_includes_bounded_eta_when_hashcat_provides_it(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    runner = FakeHashcatRunner()
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+    submitted = service.submit(identity)
+    folder = runner.calls[0][1]
+    (folder / "status.log").write_text(json.dumps({
+        "status": 3,
+        "progress": [2, 10],
+        "estimated_stop": time.time() + 30,
+    }) + "\n")
+
+    result = service.status(submitted["job"])
+
+    assert result["state"] == "running"
+    assert result["progress"] == 20.0
+    assert 0 <= result["eta_seconds"] <= 30
+
+
+def test_concurrent_submit_starts_only_one_deterministic_job(tmp_path, monkeypatch):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    runner = FakeHashcatRunner()
+    services = [CaptureDecrypt(tmp_path, root, runner=runner) for _ in range(2)]
+    barrier = threading.Barrier(2)
+    from meshdeck import capture_decrypt
+
+    original = capture_decrypt.wpa_hash.extract
+
+    def synchronized_extract(path):
+        try:
+            barrier.wait(timeout=0.2)
+        except threading.BrokenBarrierError:
+            pass
+        return original(path)
+
+    monkeypatch.setattr(capture_decrypt.wpa_hash, "extract", synchronized_extract)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda service: service.submit(identity), services))
+
+    assert results[0]["job"] == results[1]["job"]
+    assert len(runner.calls) == 1
+
+
+def test_handshake_runs_hashcat_once_with_all_wordlists_smallest_first(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    (root / "nested").mkdir(parents=True)
+    candidates = []
+    sizes = (5, 1, 4, 2, 3)
+    for index, suffix in enumerate((".txt", ".lst", ".dic", ".gz", ".wordlist")):
+        path = root / "nested" / f"list-{index}{suffix}"
+        path.write_bytes(bytes(sizes[index]))
+        candidates.append(path)
+    expected = sorted(candidates, key=lambda path: path.stat().st_size)
+    (root / "ignored.md").write_text("not a wordlist")
+    runner = FakeHashcatRunner()
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+
+    first = service.submit(identity)
+    second = service.submit(identity)
+
+    assert first == {"state": "running", "job": first["job"]}
+    assert second == first
+    assert len(runner.calls) == 1
+    argv, folder = runner.calls[0]
+    assert argv[argv.index("-m") + 1] == "22000"
+    assert (folder / "hash.txt").read_text().startswith("WPA*02*")
+    positions = [argv.index(str(path)) for path in expected]
+    assert positions == sorted(positions)
+    assert str(root / "ignored.md") not in argv
+
+
+def test_remote_and_expired_artifacts_fail_without_artifact_reads(tmp_path, monkeypatch):
+    remote = artifact(b"remote capture", name="remote.pcap", availability="remote")
+    expired = artifact(b"", name="expired.pcap", availability="expired")
+    record = receipt(remote, expired)
+    inbox = publish(tmp_path, record, {})
+    calls = []
+    original = FieldEvidenceInbox.open_artifact
+
+    def tracked(self, envelope_id, name):
+        calls.append((envelope_id, name))
+        return original(self, envelope_id, name)
+
+    monkeypatch.setattr(FieldEvidenceInbox, "open_artifact", tracked)
+    service = CaptureDecrypt(tmp_path, tmp_path / "wordlists")
+    base = {"source": "x750", "installation": "x750", "capture": JOB}
+
+    for name, value in (("remote.pcap", remote["sha256"]), ("expired.pcap", "0" * 64)):
+        with pytest.raises((KeyError, ValueError)):
+            service.submit({**base, "digest": value, "segment": name})
+
+    assert calls == []
+    assert inbox.get(record["envelope_id"]) == record
+    assert list((tmp_path / "capture-decrypt" / "jobs").iterdir()) == []
+
+
+def test_non_radiotap_capture_is_need_more_data(tmp_path):
+    _, identity = attached(tmp_path, pcap(ethernet(), link=1))
+    service = CaptureDecrypt(tmp_path, tmp_path / "wordlists")
+
+    result = service.submit(identity)
+
+    assert result["state"] == "need_more_data"
+
+
+def test_capture_without_handshake_is_idempotently_need_more_data(tmp_path):
+    _, identity = attached(tmp_path, pcap(beacon()))
+    service = CaptureDecrypt(tmp_path, tmp_path / "wordlists")
+
+    first = service.submit(identity)
+    second = service.submit(identity)
+
+    assert first["state"] == "need_more_data"
+    assert first["job"]
+    assert "handshake" in first["need"].lower()
+    assert second == first
+    assert service.status(first["job"]) == first

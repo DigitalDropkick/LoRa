@@ -35,6 +35,16 @@ def test_capture_ui_has_bounded_pagination_and_spec_empty_state():
     assert "frame_sources" in script
     assert "content_base64" in script
     assert "data-original" in script
+    assert "/api/capture/decrypt" in script
+    assert "/api/capture/decrypted" in script
+    assert "data-decrypt" in script
+    assert "Download decrypted" in script
+
+
+def test_web_service_allows_private_decrypt_jobs():
+    unit = (Path(__file__).parents[1] / "deploy/meshdeck-web.service").read_text()
+    assert "ReadWritePaths=/home/ddropkick/.local/share/meshdeck/workspace/capture-decrypt" in unit
+    assert "MemoryMax=2G" in unit
 
 
 def test_capture_assets_are_served():

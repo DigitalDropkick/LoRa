@@ -14,6 +14,8 @@
   let selectedCard = null;
   let selectedSource = null;
   let selectedFrames = [];
+  let decryptJob = null;
+  let decryptTimer = null;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const when = value => Number.isFinite(Number(value)) && Number(value) > 0 ? new Date(Number(value)).toLocaleString() : 'Time not recorded';
   const query = () => {
@@ -32,7 +34,7 @@
     const view = document.getElementById('capture-original-view');
     try {
       view.textContent = 'Reading verified original…';
-      const data = await request('/api/capture/original?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture) + '&digest=' + encodeURIComponent(item.digest));
+      const data = await request('/api/capture/original?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture) + (card.segment ? '&segment=' + encodeURIComponent(card.segment) : '') + '&digest=' + encodeURIComponent(item.digest));
       if(data.content_base64){
         view.innerHTML = '<a download="' + esc(data.name) + '" href="data:' + esc(data.mime || 'application/octet-stream') + ';base64,' + data.content_base64 + '">Download original · ' + esc(data.name) + '</a>';
       } else if(data.availability && data.availability !== 'attached') {
@@ -40,6 +42,37 @@
       } else {
         view.innerHTML = '<h4>Original · ' + esc(data.name) + '</h4><pre>' + esc(data.original) + '</pre>';
       }
+    } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+  };
+  const pollDecrypt = async job => {
+    const view = document.getElementById('capture-original-view');
+    if(!view || decryptJob !== job) return;
+    try {
+      const data = await request('/api/capture/decrypt?job=' + encodeURIComponent(job));
+      if(data.state === 'running'){
+        const progress = data.progress === undefined ? '' : ' · ' + data.progress + '%';
+        const eta = data.eta_seconds === null || data.eta_seconds === undefined ? '' : ' · ETA ' + data.eta_seconds + 's';
+        view.textContent = 'Cracking WPA password' + progress + eta + '…';
+        decryptTimer = setTimeout(() => pollDecrypt(job), 2000);
+      } else if(data.state === 'done'){
+        view.innerHTML = '<a download="decrypted.pcap" href="/api/capture/decrypted?job=' + encodeURIComponent(job) + '">Download decrypted PCAP</a>';
+        decryptJob = null;
+      } else {
+        view.textContent = data.need || data.error || (data.state === 'exhausted' ? 'No wordlist recovered the WPA password.' : 'Decryption ended: ' + data.state);
+        decryptJob = null;
+      }
+    } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+  };
+  const showDecrypt = async (card, item) => {
+    const view = document.getElementById('capture-original-view');
+    clearTimeout(decryptTimer);
+    decryptJob = null;
+    try {
+      view.textContent = 'Checking the capture for a WPA handshake…';
+      const params = new URLSearchParams({source:card.source,installation:card.installation,capture:card.capture,digest:item.digest,segment:card.segment || item.name});
+      const data = await request('/api/capture/decrypt?' + params);
+      decryptJob = data.job;
+      await pollDecrypt(decryptJob);
     } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
   const showFrame = async (index, elementStart = 0) => {
@@ -52,8 +85,9 @@
     try {
       const data = await request('/api/capture/frame?' + params);
       const view = document.getElementById('capture-frame-original');
-      const receiver = Object.entries(data.receiver || {}).map(([key,value]) => '<dt>' + esc(key) + '</dt><dd>' + esc(value) + '</dd>').join('');
-      view.innerHTML = '<h4>Original frame · offset ' + esc(data.offset) + '</h4><p>' + esc(data.frame_kind) + ' · ' + esc(data.transmitter || 'transmitter unavailable') + ' · stored ' + esc(data.stored_bytes) + ' / original ' + esc(data.original_bytes) + ' bytes</p><p>Member ' + esc(data.member) + '<br>Frame SHA-256 ' + esc(data.sha256) + '<br>PCAP SHA-256 ' + esc(data.pcap_sha256) + '</p><dl>' + receiver + '<dt>sequence</dt><dd>' + esc(data.sequence) + '</dd><dt>fragment</dt><dd>' + esc(data.fragment) + '</dd></dl><div class="capture-frame-nav"></div><h5>Information elements</h5>' +
+      const receiver = ['receiver', 'ethernet', 'network', 'transport'].flatMap(group => Object.entries(data[group] || {})).map(([key,value]) => '<dt>' + esc(key) + '</dt><dd>' + esc(value) + '</dd>').join('');
+      const wifiFields = data.sequence !== undefined ? '<dt>sequence</dt><dd>' + esc(data.sequence) + '</dd><dt>fragment</dt><dd>' + esc(data.fragment) + '</dd>' : '';
+      view.innerHTML = '<h4>Original frame · offset ' + esc(data.offset) + '</h4><p>' + esc(data.frame_kind) + ' · ' + esc(data.transmitter || 'transmitter unavailable') + ' · stored ' + esc(data.stored_bytes) + ' / original ' + esc(data.original_bytes) + ' bytes</p><p>Member ' + esc(data.member) + '<br>Frame SHA-256 ' + esc(data.sha256) + '<br>PCAP SHA-256 ' + esc(data.pcap_sha256) + '</p><dl>' + receiver + wifiFields + '</dl><div class="capture-frame-nav"></div>' + (data.packet_hex ? '<details><summary>Packet hex</summary><pre>' + esc(data.packet_hex) + '</pre></details>' : '') + '<h5>Information elements</h5>' +
         (data.fields || []).map(field => '<div class="capture-artifact"><strong>' + esc(field.id) + ' · ' + esc(field.label) + '</strong><span>declared ' + esc(field.declared_bytes) + ' bytes · offset ' + esc(field.offset) + ' · ' + (field.complete ? 'complete' : 'truncated') + '</span><code>' + esc(field.value_hex) + '</code></div>').join('') +
         (data.next_element_start !== undefined ? '<button type="button" id="capture-more-elements">Next information elements</button>' : '');
       const nav = view.querySelector('.capture-frame-nav');
@@ -80,15 +114,18 @@
     } catch(error){if(error.name !== 'AbortError') detail.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
   const showDetail = async card => {
+    clearTimeout(decryptTimer);
+    decryptJob = null;
     try {
-      const summary = await request('/api/capture/summary?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture));
+      const summary = await request('/api/capture/summary?source=' + encodeURIComponent(card.source) + '&installation=' + encodeURIComponent(card.installation) + '&capture=' + encodeURIComponent(card.capture) + (card.segment ? '&segment=' + encodeURIComponent(card.segment) : ''));
       detailWrap.classList.remove('hidden');
       detail.innerHTML = '<h3>' + esc(summary.title || summary.capture || 'Capture evidence') + '</h3>' +
         '<dl><dt>Source</dt><dd>' + esc(summary.source) + '</dd><dt>Installation</dt><dd>' + esc(summary.installation) + '</dd><dt>Capture</dt><dd>' + esc(summary.capture) + '</dd><dt>Type</dt><dd>' + esc(summary.kind) + '</dd><dt>Result</dt><dd>' + esc(summary.state) + '</dd><dt>Collected</dt><dd>' + esc(when(summary.collected_at)) + '</dd><dt>Summary</dt><dd>' + esc(summary.summary) + '</dd><dt>Provenance</dt><dd>' + esc(summary.provenance) + '</dd></dl><h4>Dwell</h4>' +
         (summary.dwell || []).map(row => '<p>' + esc(row.mhz ?? 'unknown') + ' MHz · requested ' + esc(row.requested_seconds ?? '?') + 's · listening ' + esc(row.listening_ms ?? '?') + ' ms · ' + esc(row.state || 'partial') + '</p>').join('') +
         (summary.frame_sources || []).map((source,index) => '<button type="button" data-frame-source="' + index + '">Frames · ' + esc(source.mhz) + ' MHz</button>').join('') +
-        '<h4>Attached evidence</h4>' + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Original</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
+        '<h4>Attached evidence</h4>' + (summary.artifacts || []).map(item => '<div class="capture-artifact"><strong>' + esc(item.name) + '</strong><span>' + esc(item.kind || 'file') + ' · ' + esc(item.availability) + ' · ' + esc(item.bytes ?? '?') + ' bytes</span><code>' + esc(item.digest || 'digest unavailable') + '</code>' + (item.availability === 'attached' ? '<button type="button" data-original="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Original</button>' : '') + (card.source === 'x750' && item.availability === 'attached' && item.name.toLowerCase().endsWith('.pcap') ? '<button type="button" data-decrypt="' + esc(item.digest) + '" data-name="' + esc(item.name) + '">Crack &amp; decrypt</button>' : '') + '</div>').join('') + '<div id="capture-original-view"></div>';
       detail.querySelectorAll('[data-original]').forEach(button => button.addEventListener('click', () => showOriginal(card, {digest:button.dataset.original,name:button.dataset.name})));
+      detail.querySelectorAll('[data-decrypt]').forEach(button => button.addEventListener('click', () => showDecrypt(card, {digest:button.dataset.decrypt,name:button.dataset.name})));
       detail.querySelectorAll('[data-frame-source]').forEach(button => button.addEventListener('click', () => showFrames(card, summary.frame_sources[Number(button.dataset.frameSource)])));
       detail.scrollIntoView({block:'start',behavior:'smooth'});
     } catch(error){if(error.name !== 'AbortError') detail.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
@@ -118,5 +155,5 @@
   filters.addEventListener('submit', event => {event.preventDefault();page = 0;open();});
   clear.addEventListener('click', () => {filters.reset();page = 0;open();});
   back.addEventListener('click', () => {detailWrap.classList.add('hidden');feed.scrollIntoView({block:'start',behavior:'smooth'});});
-  window.MeshCapture = {open,close(){controller?.abort();}};
+  window.MeshCapture = {open,close(){controller?.abort();clearTimeout(decryptTimer);decryptJob = null;}};
 })();
