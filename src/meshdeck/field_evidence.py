@@ -93,14 +93,18 @@ def _validate(record):
         if (
             not isinstance(segment, dict)
             or not {"name", "index", "order"} <= set(segment)
-            or set(segment) - {"name", "index", "order", "phy", "frequency", "channel", "round"}
+            or set(segment) - {
+                "name", "index", "order", "phy", "frequency", "channel", "round",
+                "kind", "ap", "client",
+            }
             or not isinstance(segment["name"], str)
             or not NAME.fullmatch(segment["name"])
             or any(
                 type(segment[key]) is not int or segment[key] < 0
-                for key in set(segment) - {"name", "phy"}
+                for key in set(segment) - {"name", "phy", "kind"}
             )
             or "phy" in segment and segment["phy"] not in {"phy0", "phy1", "phy2"}
+            or "kind" in segment and segment["kind"] not in {"survey", "ap", "client"}
             or record["summary"] != {"kind": "live_segment_receipt"}
             or job["partial"] is not True
             or not isinstance(record["artifacts"], list)

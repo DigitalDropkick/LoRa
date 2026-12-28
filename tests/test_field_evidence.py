@@ -502,3 +502,61 @@ def test_artifact_path_traversal_is_rejected(tmp_path, name):
         inbox.import_receipt(directory)
 
     assert inbox.list() == []
+
+
+def cycle_receipt(name, segment, payload=b"pcap segment"):
+    record = receipt(job_id="job-1798425910-32042", state="running", partial=True)
+    record["source"]["action_id"] = "wireless.cycle_scan"
+    record["summary"] = {"kind": "live_segment_receipt"}
+    record["segment"] = {"name": name, "index": 1, "order": 1798425926318010454, **segment}
+    record["artifacts"] = [{
+        "name": name,
+        "kind": "pcap",
+        "content_type": "application/vnd.tcpdump.pcap",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "availability": "attached",
+    }]
+    record["envelope_id"] = hashlib.sha256(
+        ("field-evidence/v1\0x750\0" + record["job"]["id"] + "\0" + name + "\0"
+         + record["artifacts"][0]["sha256"]).encode()
+    ).hexdigest()
+    return record
+
+
+@pytest.mark.parametrize(
+    "name,segment",
+    [
+        ("cycle-r1-survey-phy0-ch40.pcap",
+         {"kind": "survey", "phy": "phy0", "channel": 40, "round": 1}),
+        ("cycle-r1-ap4-ch153.pcap", {"kind": "ap", "ap": 4, "channel": 153, "round": 1}),
+        ("cycle-r1-client2-ch153.pcap",
+         {"kind": "client", "client": 2, "channel": 153, "round": 1}),
+    ],
+)
+def test_cycle_scan_segment_receipt_is_imported(tmp_path, name, segment):
+    record = cycle_receipt(name, segment)
+    directory = publish(tmp_path, record)
+    (directory / "artifacts").mkdir()
+    (directory / "artifacts" / name).write_bytes(b"pcap segment")
+    inbox = FieldEvidenceInbox(tmp_path / "inbox")
+
+    assert inbox.import_receipt(directory) == {
+        "envelope_id": record["envelope_id"],
+        "imported": True,
+    }
+    assert inbox.get(record["envelope_id"]) == record
+
+
+def test_cycle_scan_segment_with_unknown_kind_is_rejected(tmp_path):
+    record = cycle_receipt(
+        "cycle-r1-ap4-ch153.pcap",
+        {"kind": "probe", "ap": 4, "channel": 153, "round": 1},
+    )
+    directory = publish(tmp_path, record)
+    inbox = FieldEvidenceInbox(tmp_path / "inbox")
+
+    with pytest.raises(ValueError):
+        inbox.import_receipt(directory)
+
+    assert inbox.list() == []
