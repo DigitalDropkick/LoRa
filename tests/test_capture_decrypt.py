@@ -300,11 +300,13 @@ def test_status_streams_hashcat_progress_without_exposing_private_files(tmp_path
     assert result == {
         "state": "running",
         "job": submitted["job"],
+        "log": ["20.0% · 2/10 · speed [100]"],
         "progress": 20.0,
         "eta_seconds": None,
         "speed": [100],
         "recovered": None,
         "wordlists_total": 1,
+        "wordlists": ["words.txt"],
         "wordlists_left": 1,
     }
     assert "password" not in result
@@ -378,7 +380,12 @@ def test_handshake_runs_hashcat_once_with_all_wordlists_smallest_first(tmp_path)
     first = service.submit(identity)
     second = service.submit(identity)
 
-    assert first == {"state": "running", "job": first["job"], "wordlists_total": 5}
+    assert first == {
+        "state": "running",
+        "job": first["job"],
+        "wordlists_total": 5,
+        "wordlists": ["list-1.lst", "list-3.gz", "list-4.wordlist", "list-2.dic", "list-0.txt"],
+    }
     assert second == first
     assert len(runner.calls) == 1
     argv, folder = runner.calls[0]

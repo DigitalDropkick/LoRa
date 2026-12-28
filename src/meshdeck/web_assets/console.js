@@ -71,5 +71,12 @@
   };
   window.addEventListener('error', event => write('!', 'script error · ' + event.message));
   window.addEventListener('unhandledrejection', event => write('!', 'promise rejected · ' + (event.reason && event.reason.message || event.reason)));
+  const reserve = () => {
+    const height = panel.getBoundingClientRect().height;
+    document.documentElement.style.setProperty('--output-h', Math.round(height) + 'px');
+  };
+  if (window.ResizeObserver) new ResizeObserver(reserve).observe(panel);
+  window.addEventListener('resize', reserve);
+  reserve();
   write('·', 'output panel ready');
 })();

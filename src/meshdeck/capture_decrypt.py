@@ -264,7 +264,7 @@ class CaptureDecrypt:
                 result = {"state": "error", "job": job, "error": "No wordlists configured"}
                 self._save(folder, result)
                 return result
-            result = {"state": "running", "job": job, "wordlists_total": len(wordlists)}
+            result = {"state": "running", "job": job, "wordlists_total": len(wordlists), "wordlists": [path.name for path in wordlists]}
             self._save(folder, result)
             argv = _hashcat_argv(folder, wordlists)
             try:
@@ -311,7 +311,7 @@ class CaptureDecrypt:
             result = {"state": "error", "job": job, "error": "No wordlists configured"}
             self._save(folder, result)
             return result
-        result = {"state": "running", "job": job, "wordlists_total": len(wordlists)}
+        result = {"state": "running", "job": job, "wordlists_total": len(wordlists), "wordlists": [path.name for path in wordlists]}
         self._save(folder, result)
         argv = _hashcat_argv(folder, wordlists)
         try:
@@ -331,6 +331,40 @@ class CaptureDecrypt:
         if path != expected or not path.is_file():
             raise KeyError("Decrypted capture is not available")
         return path
+
+    @staticmethod
+    def _log_lines(folder, limit=40):
+        """Readable tail of the cracker's own status stream."""
+        path = folder / "status.log"
+        try:
+            raw = path.read_text(errors="replace")
+        except OSError:
+            return []
+        lines = []
+        for chunk in raw.splitlines():
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            try:
+                record = json.loads(chunk)
+            except ValueError:
+                lines.append(chunk[:200])
+                continue
+            if not isinstance(record, dict):
+                continue
+            progress = record.get("progress") or [0, 0]
+            done = progress[0] if progress else 0
+            total = progress[1] if len(progress) > 1 else 0
+            percent = round(100.0 * done / total, 1) if total else 0.0
+            parts = [f"{percent}%", f"{done}/{total}"]
+            if record.get("speed"):
+                parts.append(f"speed {record['speed']}")
+            if record.get("recovered") is not None:
+                parts.append(f"recovered {record['recovered']}")
+            if record.get("time"):
+                parts.append(f"elapsed {record['time']}s")
+            lines.append(" · ".join(parts))
+        return lines[-limit:]
 
     def status(self, job):
         if (
@@ -421,10 +455,12 @@ class CaptureDecrypt:
         return {
             "state": "running",
             "job": job,
+            "log": self._log_lines(folder),
             "progress": percent,
             "eta_seconds": eta,
             "speed": last.get("speed"),
             "recovered": last.get("recovered"),
             "wordlists_total": total_wordlists,
+            "wordlists": saved.get("wordlists") or [],
             "wordlists_left": wordlists_left,
         }

@@ -58,7 +58,11 @@
         const progress = data.progress === undefined ? '' : ' · ' + data.progress + '%';
         const eta = data.eta_seconds === null || data.eta_seconds === undefined ? '' : ' · ETA ' + data.eta_seconds + 's';
         const left = data.wordlists_left === null || data.wordlists_left === undefined ? '' : ' · ' + data.wordlists_left + ' wordlists left';
-        view.textContent = 'Cracking WPA password' + progress + eta + left + '…';
+        const names = (data.wordlists || []).join(', ');
+        const log = (data.log || []).slice(-12).map(line => esc(line)).join('\n');
+        view.innerHTML = '<p>Cracking WPA password' + esc(progress + eta + left) + '…</p>' +
+          (names ? '<p>Wordlists: ' + esc(names) + '</p>' : '') +
+          '<pre id="capture-decrypt-log">' + (log || 'waiting for the cracker to report…') + '</pre>';
         decryptTimer = setTimeout(() => pollDecrypt(job), 2000);
       } else if(data.state === 'done'){
         const password = data.password ? '<p>WPA password: <code>' + esc(data.password) + '</code></p>' : '';
