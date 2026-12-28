@@ -14,8 +14,11 @@ from pathlib import Path
 SCHEMA = "field-evidence/v1"
 MAX_RECEIPT = 256 * 1024
 MAX_ATTACHMENTS = 64 * 1024 * 1024
-MAX_INBOX_ENTRIES = 256
-MAX_INBOX_BYTES = 256 * 1024 * 1024
+MAX_INBOX_ENTRIES = 4096
+MAX_INBOX_BYTES = 2 * 1024 * 1024 * 1024
+# Oldest receipts are pruned once the inbox passes this mark so the pipe cannot jam.
+PRUNE_TARGET_ENTRIES = 3072
+PRUNE_TARGET_BYTES = 1536 * 1024 * 1024
 REQUIRED = {"schema", "envelope_id", "source", "job", "time", "summary", "artifacts", "privacy"}
 OPTIONAL = {"site", "installation", "receiver", "segment"}
 JOB_ID = re.compile(r"job-[0-9]+-[0-9]+")
@@ -249,6 +252,25 @@ class FieldEvidenceInbox:
                         total += child.stat().st_size
         return entries, total
 
+    def _prune(self, entries, used, incoming):
+        """Drop the oldest receipts until the inbox is back under its targets."""
+        candidates = []
+        for path in self.receipts.iterdir():
+            if not path.is_dir():
+                continue
+            try:
+                size = sum(child.stat().st_size for child in path.rglob("*") if child.is_file())
+                candidates.append((path.stat().st_mtime_ns, path, size))
+            except OSError:
+                continue
+        candidates.sort()
+        for _, path, size in candidates:
+            if entries <= PRUNE_TARGET_ENTRIES and used + incoming <= PRUNE_TARGET_BYTES:
+                break
+            shutil.rmtree(path, ignore_errors=True)
+            entries -= 1
+            used -= size
+
     def import_receipt(self, directory):
         with self._locked():
             return self._import_receipt(directory)
@@ -311,6 +333,9 @@ class FieldEvidenceInbox:
             raise ValueError("Conflicting field evidence envelope")
         entries, used = self._usage()
         incoming = len(raw) + sum(map(len, attachments.values()))
+        if entries >= MAX_INBOX_ENTRIES or used + incoming > MAX_INBOX_BYTES:
+            self._prune(entries, used, incoming)
+            entries, used = self._usage()
         if entries >= MAX_INBOX_ENTRIES or used + incoming > MAX_INBOX_BYTES:
             raise ValueError("Field evidence inbox capacity reached")
         staging = Path(tempfile.mkdtemp(prefix=".import-", dir=self.staging))

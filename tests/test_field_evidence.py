@@ -6,6 +6,8 @@ import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import os
+
 import pytest
 
 import meshdeck.field_evidence as field_evidence
@@ -280,6 +282,30 @@ def test_inbox_entry_ceiling_rejects_new_envelope_atomically(tmp_path, monkeypat
 
     assert inbox.list() == [first]
     assert list((tmp_path / "inbox").glob(".staging/*")) == []
+
+
+def test_inbox_prunes_oldest_receipts_when_it_reaches_the_ceiling(tmp_path, monkeypatch):
+    monkeypatch.setattr(field_evidence, "MAX_INBOX_ENTRIES", 3, raising=False)
+    monkeypatch.setattr(field_evidence, "PRUNE_TARGET_ENTRIES", 2, raising=False)
+    inbox = FieldEvidenceInbox(tmp_path / "inbox")
+    records = []
+    for index in range(3):
+        record = receipt(job_id=f"job-178933000{index}-123")
+        records.append(record)
+        inbox.import_receipt(publish(tmp_path, record))
+    oldest = tmp_path / "inbox" / "receipts" / records[0]["envelope_id"]
+    for index, record in enumerate(records):
+        path = tmp_path / "inbox" / "receipts" / record["envelope_id"]
+        os.utime(path, (1_700_000_000 + index, 1_700_000_000 + index))
+
+    newest = receipt(job_id="job-1789330009-123")
+    inbox.import_receipt(publish(tmp_path, newest))
+
+    stored = {path.name for path in (tmp_path / "inbox" / "receipts").iterdir()}
+    assert newest["envelope_id"] in stored
+    assert records[0]["envelope_id"] not in stored
+    assert oldest.name not in stored
+    assert len(stored) == 3
 
 
 def test_inbox_byte_ceiling_rejects_new_envelope(tmp_path, monkeypatch):
