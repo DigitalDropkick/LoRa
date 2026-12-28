@@ -464,3 +464,56 @@ def test_capture_without_segment_combines_all_attached_pcaps(tmp_path):
     folder = service.jobs / result["job"]
     assert (folder / "input.pcap").stat().st_size > len(data)
     assert len((folder / "hash.txt").read_text().splitlines()) >= 1
+
+
+def test_nas_capture_pulls_folder_then_cracks(tmp_path, monkeypatch):
+    from meshdeck import x750_nas
+
+    data = handshake_capture()
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    runner = FakeHashcatRunner()
+    monkeypatch.setenv("MESHDECK_NAS_SSH", "root@router")
+    pulled = {}
+
+    def fake_pull(host, folder, destination, runner=None):
+        pulled["host"] = host
+        pulled["folder"] = folder
+        target = Path(destination) / "artifacts" / "capture.pcap"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return {"artifacts/capture.pcap": len(data)}
+
+    monkeypatch.setattr(x750_nas, "pull_folder", fake_pull)
+    service = CaptureDecrypt(tmp_path, root, runner=runner)
+    result = service.submit({
+        "source": "x750", "installation": "nas",
+        "capture": "38-94-ed-eb-59-82/wireless.target_capture-2026-12-28-1850",
+    })
+    assert result["state"] == "running"
+    assert pulled == {
+        "host": "root@router",
+        "folder": "38-94-ed-eb-59-82/wireless.target_capture-2026-12-28-1850",
+    }
+
+
+def test_nas_capture_reports_unreachable_nas(tmp_path, monkeypatch):
+    from meshdeck import x750_nas
+
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    monkeypatch.setenv("MESHDECK_NAS_SSH", "root@router")
+
+    def fake_pull(host, folder, destination, runner=None):
+        raise x750_nas.NasUnreachable("NT_STATUS_ACCESS_DENIED")
+
+    monkeypatch.setattr(x750_nas, "pull_folder", fake_pull)
+    service = CaptureDecrypt(tmp_path, root, runner=FakeHashcatRunner())
+    result = service.submit({
+        "source": "x750", "installation": "nas",
+        "capture": "38-94-ed-eb-59-82/wireless.target_capture-2026-12-28-1850",
+    })
+    assert result["state"] == "error"
+    assert "NAS unreachable" in result["error"]

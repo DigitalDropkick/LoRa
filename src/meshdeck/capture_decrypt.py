@@ -13,6 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import x750_nas
 from .capture_x750 import CaptureX750
 
 _HELPER = Path(__file__).resolve().parents[2] / "tools" / "field" / "wpa_hash.py"
@@ -141,6 +142,7 @@ class CaptureDecrypt:
 
     def __init__(self, folder, wordlist_root, *, runner=None, decryptor=None, jobs_root=None):
         self.x750 = CaptureX750(Path(folder))
+        self.nas_host = x750_nas.default_host()
         self.wordlist_root = Path(wordlist_root)
         self.runner = runner or HashcatRunner()
         self.decryptor = decryptor or AirdecapDecryptor()
@@ -194,6 +196,8 @@ class CaptureDecrypt:
     def _submit_capture(self, params):
         installation = params.get("installation")
         capture = params.get("capture")
+        if installation == "nas":
+            return self._submit_nas(capture)
         records = [
             record for record in self.x750.x750.list()
             if record["source"]["id"] == installation and record["job"]["id"] == capture
@@ -239,41 +243,87 @@ class CaptureDecrypt:
                                 )
                         except ValueError:
                             continue
-            try:
-                lines = wpa_hash.extract(combined)
-            except ValueError:
-                lines = []
-            if not lines:
-                result = {
-                    "state": "need_more_data",
-                    "job": job,
-                    "need": "No WPA handshake in these segments. More wireless data is required.",
-                }
-                self._save(folder, result)
-                return result
-            (folder / "hash.txt").write_text("\n".join(lines) + "\n")
-            wordlists = sorted(
-                (
-                    path for path in self.wordlist_root.rglob("*")
-                    if path.is_file()
-                    and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist", ".uniq", ".dict"}
-                ),
-                key=lambda path: (path.stat().st_size, str(path)),
-            )
-            if not wordlists:
-                result = {"state": "error", "job": job, "error": "No wordlists configured"}
-                self._save(folder, result)
-                return result
-            result = {"state": "running", "job": job, "wordlists_total": len(wordlists), "wordlists": [path.name for path in wordlists]}
+            return self._crack(folder, job, combined)
+
+    def _crack(self, folder, job, combined):
+        try:
+            lines = wpa_hash.extract(combined)
+        except ValueError:
+            lines = []
+        if not lines:
+            result = {
+                "state": "need_more_data",
+                "job": job,
+                "need": "No WPA handshake in these segments. More wireless data is required.",
+            }
             self._save(folder, result)
-            argv = _hashcat_argv(folder, wordlists)
+            return result
+        (folder / "hash.txt").write_text("\n".join(lines) + "\n")
+        wordlists = sorted(
+            (
+                path for path in self.wordlist_root.rglob("*")
+                if path.is_file()
+                and path.suffix in {".txt", ".lst", ".dic", ".gz", ".wordlist", ".uniq", ".dict"}
+            ),
+            key=lambda path: (path.stat().st_size, str(path)),
+        )
+        if not wordlists:
+            result = {"state": "error", "job": job, "error": "No wordlists configured"}
+            self._save(folder, result)
+            return result
+        result = {"state": "running", "job": job, "wordlists_total": len(wordlists), "wordlists": [path.name for path in wordlists]}
+        self._save(folder, result)
+        argv = _hashcat_argv(folder, wordlists)
+        try:
+            self.runner.start(argv, folder)
+        except Exception:
+            result = {"state": "error", "job": job, "error": "Hashcat unavailable"}
+            self._save(folder, result)
+            return result
+        return result
+
+    def _submit_nas(self, capture):
+        if not self.nas_host:
+            raise ValueError("NAS is not configured on this station")
+        identity = {"source": "x750", "installation": "nas", "capture": capture}
+        job = self._job_id(identity)
+        with self._locked():
+            folder = self.jobs / job
+            result_path = folder / "result.json"
+            if result_path.is_file():
+                saved = json.loads(result_path.read_text())
+                if saved.get("state") != "error" or saved.get("error") != "Hashcat unavailable":
+                    return saved
+                result_path.unlink()
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            pulled = folder / "nas"
             try:
-                self.runner.start(argv, folder)
-            except Exception:
-                result = {"state": "error", "job": job, "error": "Hashcat unavailable"}
+                x750_nas.pull_folder(self.nas_host, capture, pulled)
+            except x750_nas.NasUnreachable as error:
+                result = {"state": "error", "job": job, "error": "NAS unreachable: " + str(error)}
                 self._save(folder, result)
                 return result
-            return result
+            pcaps = sorted(
+                path for path in pulled.rglob("*")
+                if path.is_file() and path.suffix.lower() in {".pcap", ".pcapng"}
+            )
+            if not pcaps:
+                result = {"state": "need_more_data", "job": job, "need": "No PCAP in this NAS export."}
+                self._save(folder, result)
+                return result
+            combined = folder / "input.pcap"
+            with combined.open("wb") as output:
+                output.write(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 127))
+                for path in pcaps:
+                    with path.open("rb") as stream:
+                        try:
+                            fmt = wpa_hash.pcap_header(stream)
+                            for head, _ts, _orig, data in wpa_hash.packet_records(stream, fmt, growing=True):
+                                sec, sub, incl, original = struct.unpack(fmt[0] + "IIII", head)
+                                output.write(struct.pack("<IIII", sec, sub, incl, original) + data)
+                        except ValueError:
+                            continue
+            return self._crack(folder, job, combined)
 
     def _submit_resolved(self, identity, source, job):
         folder = self.jobs / job

@@ -199,7 +199,7 @@
       cards = data.cards || [];
       more = data.more === true;
       render();
-      state.textContent = cards.length + ' capture' + (cards.length === 1 ? '' : 's') + ' shown. Historical results do not mean listening now.';
+      state.textContent = cards.length + ' capture' + (cards.length === 1 ? '' : 's') + ' shown. Historical results do not mean listening now.' + (data.nas_error ? ' · NAS unreachable — showing router-local captures.' : '');
     } catch(error){if(error.name !== 'AbortError'){feed.innerHTML = '';state.textContent = error.message;}}
   };
   filters.addEventListener('submit', event => {event.preventDefault();page = 0;open();});

@@ -1,6 +1,7 @@
 """Readable, read-only capture cards built from existing Pocket evidence."""
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime
 
@@ -14,11 +15,16 @@ def plural(value, word):
 
 
 class Capture:
-    def __init__(self, folder, decrypt_jobs=None):
+    def __init__(self, folder, decrypt_jobs=None, nas_host=None):
         self.history = PocketHistory(folder)
         self.folder = self.history.folder
         self.x750 = FieldEvidenceInbox(self.folder / "field-evidence", read_only=True)
         self.decrypt_jobs = decrypt_jobs
+        if nas_host is None:
+            from . import x750_nas
+
+            nas_host = x750_nas.default_host()
+        self.nas_host = nas_host
 
     def index(self, params):
         try:
@@ -163,6 +169,12 @@ class Capture:
                     "decrypt_job": decrypt_job,
                     "summary": f"{action} · {state} · {len(record['artifacts'])} artifacts",
                 })
+        nas_error = ""
+        if self.nas_host and x750_allowed:
+            from . import nas_cards
+
+            nas_list, nas_error = nas_cards.listing(self.nas_host)
+            cards.extend(nas_list)
         cards.sort(key=lambda card: (not card.get("decrypted"), -card["collected_at"]))
         start = page * 40
         return {
@@ -170,6 +182,7 @@ class Capture:
             "more": len(cards) > start + 40,
             "page": page,
             "bins": [],
+            "nas_error": nas_error,
         }
 
     def _x750_record(self, params):

@@ -5,6 +5,7 @@ serves listings and file bytes from it, so the 705 asks the router over ssh.
 """
 import base64
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -72,3 +73,15 @@ def pull_folder(host, folder, destination, runner=_ssh):
             continue
         written[relative] = fetch(host, entry, Path(destination) / relative, runner=runner)
     return written
+
+
+def default_host():
+    """Router ssh target: MESHDECK_NAS_SSH, else the x750 pull config's ssh field."""
+    host = os.environ.get("MESHDECK_NAS_SSH", "").strip()
+    if host:
+        return host
+    config = Path.home() / ".local/share/meshdeck-field/x750.json"
+    try:
+        return str(json.loads(config.read_text()).get("ssh", "")).strip()
+    except (OSError, ValueError):
+        return ""
