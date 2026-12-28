@@ -351,6 +351,7 @@ def create_app(
                     history.folder,
                     history.folder / "wordlists",
                     jobs_root=capture_work or history.folder / "capture-decrypt",
+                    cache_root=capture_work or history.folder,
                 )
                 if kind == "mac":
                     if request.query_params.get("job"):
@@ -364,6 +365,7 @@ def create_app(
                     history.folder,
                     history.folder / "wordlists",
                     jobs_root=capture_work or history.folder / "capture-decrypt",
+                    cache_root=capture_work or history.folder,
                 )
                 if kind == "decrypted":
                     return FileResponse(

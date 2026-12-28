@@ -117,11 +117,11 @@ def scan_pcap(data):
 class MacHistory:
     """Index every attached X750 PCAP by MAC and decrypt across captures."""
 
-    def __init__(self, folder, wordlist_root, jobs_root=None):
+    def __init__(self, folder, wordlist_root, jobs_root=None, cache_root=None):
         self.folder = Path(folder)
         self.x750 = CaptureX750(self.folder)
         self.decrypt = CaptureDecrypt(self.folder, wordlist_root, jobs_root=jobs_root)
-        self.cache = self.folder / "capture-mac" / "index.json"
+        self.cache = Path(cache_root or folder) / "capture-mac" / "index.json"
 
     def _load(self):
         try:
@@ -130,11 +130,15 @@ class MacHistory:
             return {"entries": {}}
 
     def _save(self, index):
-        self.cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        temporary = self.cache.with_suffix(".tmp")
-        temporary.write_text(json.dumps(index, sort_keys=True))
-        temporary.chmod(0o600)
-        temporary.replace(self.cache)
+        """Cache is an optimisation; a read-only home must not fail the request."""
+        try:
+            self.cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            temporary = self.cache.with_suffix(".tmp")
+            temporary.write_text(json.dumps(index, sort_keys=True))
+            temporary.chmod(0o600)
+            temporary.replace(self.cache)
+        except OSError:
+            pass
 
     def index(self):
         index = self._load()
