@@ -1,0 +1,11 @@
+#output-panel{position:fixed;left:8px;right:8px;bottom:8px;z-index:9000;background:#070b12;border:1px solid #2a3a55;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.55);color:#cfe3ff;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:flex;flex-direction:column;max-height:34vh}
+#output-panel.tall{max-height:62vh}
+#output-panel.collapsed #output-log{display:none}
+#output-panel header{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #1d2a3f;background:#0b1220;border-radius:10px 10px 0 0}
+#output-panel header strong{letter-spacing:.08em;font-size:11px;color:#55ded1}
+#output-panel header span{flex:1;color:#7d93b5;font-size:11px}
+#output-panel header button{background:#13203a;color:#cfe3ff;border:1px solid #2a3a55;border-radius:6px;padding:3px 9px;font:inherit;font-size:11px;cursor:pointer}
+#output-panel header button:active{background:#1c2f52}
+#output-log{margin:0;padding:8px 10px;overflow:auto;white-space:pre-wrap;word-break:break-word;flex:1;min-height:120px;max-height:none;scrollbar-width:thin}
+#output-log:focus{outline:1px solid #2a3a55}
+@media (max-width:640px){#output-panel{left:4px;right:4px;bottom:4px;font-size:11px}#output-log{min-height:96px}}

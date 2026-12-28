@@ -3,17 +3,19 @@ import json
 import sqlite3
 from urllib.parse import urlencode
 
-from test_capture_frames import archive, beacon, identity, pcap
+import pytest
+from fastapi.testclient import TestClient
 from test_capture_decrypt import handshake_capture
-from test_capture_x750 import attached as x750_attached, beacon as x750_beacon, pcap as x750_pcap
+from test_capture_frames import archive, beacon, identity, pcap
+from test_capture_x750 import attached as x750_attached
+from test_capture_x750 import beacon as x750_beacon
+from test_capture_x750 import pcap as x750_pcap
 from test_field_evidence import publish, receipt
 
 from meshdeck.capture import Capture
 from meshdeck.field_evidence import FieldEvidenceInbox
 from meshdeck.web import create_app
 from meshdeck.web_auth import AccessPolicy, ServeAccess
-from fastapi.testclient import TestClient
-
 
 HOST = "observer.example.ts.net:8443"
 HEADERS = {
@@ -418,6 +420,37 @@ def test_x750_original_reads_attached_verified_artifact(tmp_path):
 
     assert result["name"] == "capture.json"
     assert result["original"] == payload.decode()
+
+
+def test_x750_original_accepts_artifact_name_as_segment_on_single_segment_receipt(tmp_path):
+    pocket_db(tmp_path).close()
+    record = receipt()
+    payload = b'{"continuous":true}'
+    record["artifacts"] = [{
+        "name": "capture.json",
+        "kind": "json",
+        "content_type": "application/json",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "availability": "attached",
+    }]
+    directory = publish(tmp_path, record)
+    (directory / "artifacts").mkdir()
+    (directory / "artifacts" / "capture.json").write_bytes(payload)
+    FieldEvidenceInbox(tmp_path / "field-evidence").import_receipt(directory)
+
+    result = Capture(tmp_path).original({
+        "source": "x750", "installation": "x750", "capture": record["job"]["id"],
+        "digest": record["artifacts"][0]["sha256"], "segment": "capture.json",
+    })
+
+    assert result["name"] == "capture.json"
+    assert result["original"] == payload.decode()
+    with pytest.raises(KeyError):
+        Capture(tmp_path).original({
+            "source": "x750", "installation": "x750", "capture": record["job"]["id"],
+            "digest": record["artifacts"][0]["sha256"], "segment": "other.pcap",
+        })
 
 
 def test_capture_original_requires_exact_capture_identity(tmp_path):

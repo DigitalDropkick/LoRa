@@ -1,5 +1,4 @@
 """Readable, read-only capture cards built from existing Pocket evidence."""
-import base64
 import hashlib
 import json
 import re
@@ -180,11 +179,20 @@ class Capture:
         matches = []
         for record in self.x750.list():
             if (
-                record["source"]["id"] == installation
-                and record["job"]["id"] == capture
-                and record.get("segment", {}).get("name") == segment
+                record["source"]["id"] != installation
+                or record["job"]["id"] != capture
             ):
-                matches.append(record)
+                continue
+            recorded = (record.get("segment") or {}).get("name")
+            if segment is not None and recorded != segment:
+                # Single-segment receipts carry no segment block; accept the
+                # artifact name the caller was given instead.
+                if recorded is not None or not any(
+                    item.get("name") == segment
+                    for item in record.get("artifacts", [])
+                ):
+                    continue
+            matches.append(record)
         if len(matches) != 1:
             raise KeyError("Unknown or ambiguous X750 capture")
         return matches[0]

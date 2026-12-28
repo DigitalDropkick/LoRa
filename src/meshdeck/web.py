@@ -274,6 +274,8 @@ def create_app(
             "bridge.css",
             "capture.js",
             "capture.css",
+            "console.js",
+            "console.css",
             "app.js",
             "controls.js",
             "station.js",
@@ -365,7 +367,6 @@ def create_app(
                     history.folder,
                     history.folder / "wordlists",
                     jobs_root=capture_work or history.folder / "capture-decrypt",
-                    cache_root=capture_work or history.folder,
                 )
                 if kind == "decrypted":
                     return FileResponse(
