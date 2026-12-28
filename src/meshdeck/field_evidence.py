@@ -44,6 +44,19 @@ def _read_bounded(path, limit):
     return data
 
 
+def _read_prefix(path, limit):
+    """Read the first `limit` bytes of a file that has grown since it was sealed."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size < limit:
+            raise ValueError("Invalid or oversized field evidence file")
+        data = stream.read(limit)
+    if len(data) != limit:
+        raise ValueError("Field evidence file changed during reading")
+    return data
+
+
 def _json_loads(raw):
     def unique(pairs):
         result = {}
@@ -291,7 +304,15 @@ class FieldEvidenceInbox:
         for item in attached:
             data = None
             try:
-                data = _read_bounded(directory / "artifacts" / item["name"], item["size"])
+                path = directory / "artifacts" / item["name"]
+                try:
+                    data = _read_bounded(path, item["size"])
+                except ValueError as exc:
+                    if "oversized" not in str(exc):
+                        raise
+                    # The capture kept growing after the receipt was sealed; the
+                    # sealed prefix still verifies against the recorded digest.
+                    data = _read_prefix(path, item["size"])
                 if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
                     raise ValueError("Attached field evidence failed verification")
             except (OSError, ValueError) as exc:

@@ -284,6 +284,39 @@ def test_inbox_entry_ceiling_rejects_new_envelope_atomically(tmp_path, monkeypat
     assert list((tmp_path / "inbox").glob(".staging/*")) == []
 
 
+def test_artifact_that_grew_after_sealing_imports_its_sealed_prefix(tmp_path):
+    record = receipt(state="running", partial=True)
+    payload = b"sealed pcap bytes\n" * 8
+    record["summary"] = {"kind": "live_segment_receipt"}
+    record["segment"] = {
+        "name": "cycle-r1-client1-ch11.pcap",
+        "index": 1,
+        "order": 1789330000000000000,
+        "channel": 11,
+        "round": 1,
+        "kind": "client",
+    }
+    record["artifacts"] = [{
+        "name": "cycle-r1-client1-ch11.pcap",
+        "kind": "pcap",
+        "content_type": "application/vnd.tcpdump.pcap",
+        "availability": "attached",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }]
+    record["envelope_id"] = hashlib.sha256(
+        ("field-evidence/v1\0x750\0" + record["job"]["id"] + "\0"
+         + record["segment"]["name"] + "\0" + record["artifacts"][0]["sha256"]).encode()
+    ).hexdigest()
+    directory = publish(tmp_path, record)
+    (directory / "artifacts").mkdir()
+    (directory / "artifacts" / "cycle-r1-client1-ch11.pcap").write_bytes(payload + b"late growth")
+    inbox = FieldEvidenceInbox(tmp_path / "inbox")
+
+    assert inbox.import_receipt(directory)["imported"] is True
+    assert inbox.artifact(record["envelope_id"], "cycle-r1-client1-ch11.pcap") == payload
+
+
 def test_inbox_prunes_oldest_receipts_when_it_reaches_the_ceiling(tmp_path, monkeypatch):
     monkeypatch.setattr(field_evidence, "MAX_INBOX_ENTRIES", 3, raising=False)
     monkeypatch.setattr(field_evidence, "PRUNE_TARGET_ENTRIES", 2, raising=False)
