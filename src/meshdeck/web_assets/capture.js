@@ -94,6 +94,32 @@
       await pollDecrypt(decryptJob);
     } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
   };
+  const showMac = async () => {
+    const input = document.getElementById('capture-mac-input');
+    const mac = input ? input.value.trim() : '';
+    if(!mac) return;
+    clearTimeout(decryptTimer);
+    decryptJob = null;
+    detailWrap.classList.remove('hidden');
+    detail.innerHTML = '<p>Reading every capture for ' + esc(mac) + '…</p>';
+    try {
+      const data = await request('/api/capture/mac?mac=' + encodeURIComponent(mac));
+      const rows = (data.captures || []).map(row => '<div class="capture-artifact"><strong>' + esc(row.capture) + ' · ' + esc(row.action) + '</strong><span>' + esc(when(row.at)) + ' · ' + esc(row.frames) + ' frames · EAPOL ' + esc(row.eapol) + ' · deauth ' + esc(row.deauth) + '</span><span>' + esc(row.segment) + ' · ' + esc(row.state) + (row.decrypt.password ? ' · password ' + esc(row.decrypt.password) : '') + '</span></div>').join('');
+      const totals = data.totals || {};
+      detail.innerHTML = '<h3>MAC ' + esc(data.mac) + '</h3><p>' + esc(totals.captures || 0) + ' capture(s) · ' + esc(totals.frames || 0) + ' frames · EAPOL ' + esc(totals.eapol || 0) + ' · ' + esc(when(totals.first_at)) + ' → ' + esc(when(totals.last_at)) + (totals.networks && totals.networks.length ? ' · networks ' + esc(totals.networks.join(', ')) : '') + '</p>' + (rows || '<p>No capture contains this MAC.</p>') + '<button type="button" id="capture-mac-decrypt">Crack &amp; decrypt all captures for this MAC</button><div id="capture-original-view"></div>';
+      const button = document.getElementById('capture-mac-decrypt');
+      if(button) button.addEventListener('click', async () => {
+        const view = document.getElementById('capture-original-view');
+        try {
+          view.textContent = 'Combining every capture for ' + mac + '…';
+          const job = await request('/api/capture/macdecrypt?mac=' + encodeURIComponent(mac));
+          decryptJob = job.job;
+          await pollDecrypt(decryptJob);
+        } catch(error){if(error.name !== 'AbortError') view.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+      });
+      detail.scrollIntoView({block:'start',behavior:'smooth'});
+    } catch(error){if(error.name !== 'AbortError') detail.innerHTML = '<p role="alert">' + esc(error.message) + '</p>';}
+  };
   const showFrame = async (index, elementStart = 0) => {
     const row = selectedFrames[index];
     if(!row) return;
@@ -175,5 +201,11 @@
   filters.addEventListener('submit', event => {event.preventDefault();page = 0;open();});
   clear.addEventListener('click', () => {filters.reset();page = 0;open();});
   back.addEventListener('click', () => {detailWrap.classList.add('hidden');feed.scrollIntoView({block:'start',behavior:'smooth'});});
+  const macRow = document.createElement('div');
+  macRow.className = 'capture-mac';
+  macRow.innerHTML = '<input id="capture-mac-input" type="search" placeholder="MAC address aa:bb:cc:dd:ee:ff" aria-label="MAC address"><button type="button" id="capture-mac-go">History for MAC</button>';
+  filters.append(macRow);
+  document.getElementById('capture-mac-go').addEventListener('click', showMac);
+  document.getElementById('capture-mac-input').addEventListener('keydown', event => {if(event.key === 'Enter'){event.preventDefault();showMac();}});
   window.MeshCapture = {open,close(){controller?.abort();clearTimeout(decryptTimer);decryptJob = null;}};
 })();

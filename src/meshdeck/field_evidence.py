@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCHEMA = "field-evidence/v1"
 MAX_RECEIPT = 256 * 1024
-MAX_ATTACHMENTS = 16 * 1024 * 1024
+MAX_ATTACHMENTS = 64 * 1024 * 1024
 MAX_INBOX_ENTRIES = 256
 MAX_INBOX_BYTES = 256 * 1024 * 1024
 REQUIRED = {"schema", "envelope_id", "source", "job", "time", "summary", "artifacts", "privacy"}

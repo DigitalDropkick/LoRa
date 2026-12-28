@@ -333,7 +333,7 @@ def create_app(
 
     @app.get("/api/capture/{kind}")
     def capture_route(
-        kind: Literal["index", "summary", "original", "download", "frames", "frame", "decrypt", "decrypted"],
+        kind: Literal["index", "summary", "original", "download", "frames", "frame", "decrypt", "decrypted", "mac", "macdecrypt"],
         request: Request,
     ):
         import sqlite3
@@ -341,6 +341,19 @@ def create_app(
         from meshdeck.capture import Capture
 
         try:
+            if kind in {"mac", "macdecrypt"}:
+                from meshdeck.capture_mac import MacHistory
+
+                service = MacHistory(
+                    history.folder,
+                    history.folder / "wordlists",
+                    jobs_root=capture_work or history.folder / "capture-decrypt",
+                )
+                if kind == "mac":
+                    if request.query_params.get("job"):
+                        return service.status(request.query_params["job"])
+                    return service.history(request.query_params.get("mac", ""))
+                return service.decrypt_mac(request.query_params.get("mac", ""))
             if kind in {"decrypt", "decrypted"}:
                 from meshdeck.capture_decrypt import CaptureDecrypt
 
