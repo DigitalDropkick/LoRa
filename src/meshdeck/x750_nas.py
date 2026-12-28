@@ -47,7 +47,7 @@ def fetch(host, relpath, destination, runner=_ssh):
     """Copy one exported file to destination, byte for byte."""
     if not SAFE.fullmatch(relpath) or ".." in relpath or not relpath:
         raise ValueError("Invalid NAS path")
-    result = runner(host, "/usr/libexec/ddk-nas-export get-b64 '" + relpath + "'", timeout=600)
+    result = runner(host, "/usr/libexec/ddk-nas-export get-b64 '" + relpath + "'", timeout=1800)
     if result.returncode != 0 or not result.stdout.strip():
         raise NasUnreachable((result.stderr or result.stdout).strip()[:200] or "NAS file unavailable")
     try:
