@@ -17,7 +17,7 @@ class Result:
 def test_list_entries_returns_relative_paths():
     seen = []
 
-    def runner(host, command):
+    def runner(host, command, **kwargs):
         seen.append((host, command))
         return Result(stdout=json.dumps(["38-94-ed-eb-59-82/scan-2026-12-28-1850/manifest.json"]))
 
@@ -27,7 +27,7 @@ def test_list_entries_returns_relative_paths():
 
 
 def test_list_entries_reports_nas_unreachable():
-    def runner(host, command):
+    def runner(host, command, **kwargs):
         return Result(returncode=1, stderr="NT_STATUS_ACCESS_DENIED listing \\*")
 
     with pytest.raises(x750_nas.NasUnreachable, match="ACCESS_DENIED"):
@@ -42,7 +42,7 @@ def test_list_entries_rejects_traversal():
 def test_fetch_writes_exact_bytes(tmp_path):
     payload = b"\xd4\xc3\xb2\xa1pcap-bytes"
 
-    def runner(host, command):
+    def runner(host, command, **kwargs):
         return Result(stdout=base64.b64encode(payload).decode())
 
     target = tmp_path / "capture.pcap"
@@ -56,7 +56,7 @@ def test_pull_folder_copies_every_file(tmp_path):
         "a/scan/artifacts/capture.pcap": b"pcap",
     }
 
-    def runner(host, command):
+    def runner(host, command, **kwargs):
         if " list " in command:
             return Result(stdout=json.dumps(sorted(files)))
         path = command.split("'")[1]
@@ -68,7 +68,7 @@ def test_pull_folder_copies_every_file(tmp_path):
 
 
 def test_pull_folder_refuses_empty_export(tmp_path):
-    def runner(host, command):
+    def runner(host, command, **kwargs):
         return Result(stdout="[]")
 
     with pytest.raises(x750_nas.NasUnreachable, match="No files exported"):
