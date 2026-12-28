@@ -293,7 +293,10 @@ class MacHistory:
             result = {
                 "state": "need_more_data",
                 "job": job,
-                "need": "No WPA handshake in the captures for this MAC. More wireless data is required.",
+                "need": (
+                    "No WPA handshake in the captures for this MAC. "
+                    "More wireless data is required."
+                ),
             }
             self.decrypt._save(folder, result)
             return result

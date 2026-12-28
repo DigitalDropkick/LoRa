@@ -2,8 +2,9 @@
 
 import struct
 
+from test_capture_x750 import AP, JOB, STAMP, artifact, beacon, pcap, publish, receipt
+
 from meshdeck.capture_mac import MacHistory, normalize, scan_pcap
-from test_capture_x750 import AP, JOB, STAMP, beacon, pcap, publish, receipt, artifact
 
 CLIENT = bytes.fromhex("0200000000cc")
 

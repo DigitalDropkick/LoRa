@@ -333,7 +333,10 @@ def create_app(
 
     @app.get("/api/capture/{kind}")
     def capture_route(
-        kind: Literal["index", "summary", "original", "download", "frames", "frame", "decrypt", "decrypted", "mac", "macdecrypt"],
+        kind: Literal[
+            "index", "summary", "original", "download", "frames", "frame",
+            "decrypt", "decrypted", "mac", "macdecrypt",
+        ],
         request: Request,
     ):
         import sqlite3
