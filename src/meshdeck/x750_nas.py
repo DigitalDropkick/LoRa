@@ -17,13 +17,13 @@ class NasUnreachable(RuntimeError):
     """The router could not list or read the NAS export."""
 
 
-def _ssh(host, command, timeout=120):
+def _ssh(host, command, timeout=120, input=None):
     return subprocess.run(
         [
             "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=12", host, command,
         ],
-        capture_output=True, text=True, timeout=timeout,
+        capture_output=True, text=True, timeout=timeout, input=input,
     )
 
 
@@ -57,6 +57,17 @@ def fetch(host, relpath, destination, runner=_ssh):
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
+    return len(data)
+
+
+def upload(host, relpath, data, runner=_ssh):
+    """Write bytes to the NAS export tree through the router (the only SMB talker)."""
+    if not SAFE.fullmatch(relpath) or ".." in relpath or not relpath:
+        raise ValueError("Invalid NAS path")
+    payload = base64.b64encode(data).decode()
+    result = runner(host, "/usr/libexec/ddk-nas-export put-b64 '" + relpath + "'", input=payload)
+    if result.returncode != 0:
+        raise NasUnreachable((result.stderr or result.stdout).strip()[:200] or "NAS write failed")
     return len(data)
 
 

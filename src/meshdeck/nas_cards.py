@@ -64,4 +64,5 @@ def listing(host, prefix="", runner=x750_nas._ssh):
         entries = x750_nas.list_entries(host, prefix, runner=runner)
     except x750_nas.NasUnreachable as error:
         return [], str(error)
+    entries = [e for e in entries if not e.startswith(("@", "."))]
     return cards_from_listing(entries), ""

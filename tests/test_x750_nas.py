@@ -73,3 +73,41 @@ def test_pull_folder_refuses_empty_export(tmp_path):
 
     with pytest.raises(x750_nas.NasUnreachable, match="No files exported"):
         x750_nas.pull_folder("root@router", "a/scan", tmp_path, runner=runner)
+
+
+def test_upload_sends_base64_to_put_b64():
+    from meshdeck import x750_nas
+
+    seen = {}
+
+    class Result:
+        returncode = 0
+        stdout = '{"stored": true}'
+        stderr = ""
+
+    def runner(host, command, input=None):
+        seen["host"] = host
+        seen["command"] = command
+        seen["input"] = input
+        return Result()
+
+    size = x750_nas.upload("root@router", "bssid/scan/decrypt/result.json", b"hello", runner=runner)
+    assert size == 5
+    assert seen["command"] == "/usr/libexec/ddk-nas-export put-b64 'bssid/scan/decrypt/result.json'"
+    assert seen["input"] == "aGVsbG8="
+
+
+def test_upload_raises_when_router_refuses():
+    import pytest
+    from meshdeck import x750_nas
+
+    class Result:
+        returncode = 1
+        stdout = ""
+        stderr = "NT_STATUS_ACCESS_DENIED"
+
+    def runner(host, command, input=None):
+        return Result()
+
+    with pytest.raises(x750_nas.NasUnreachable):
+        x750_nas.upload("root@router", "bssid/scan/decrypt/result.json", b"x", runner=runner)

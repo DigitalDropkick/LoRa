@@ -517,3 +517,67 @@ def test_nas_capture_reports_unreachable_nas(tmp_path, monkeypatch):
     })
     assert result["state"] == "error"
     assert "NAS unreachable" in result["error"]
+
+
+def test_nas_capture_publishes_decrypt_result_back_to_nas(tmp_path, monkeypatch):
+    from meshdeck import x750_nas
+
+    data = handshake_capture()
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    monkeypatch.setenv("MESHDECK_NAS_SSH", "root@router")
+    uploaded = {}
+
+    def fake_pull(host, folder, destination, runner=None):
+        target = Path(destination) / "artifacts" / "capture.pcap"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return {"artifacts/capture.pcap": len(data)}
+
+    def fake_upload(host, relpath, payload, runner=None):
+        uploaded[relpath] = payload
+        return len(payload)
+
+    monkeypatch.setattr(x750_nas, "pull_folder", fake_pull)
+    monkeypatch.setattr(x750_nas, "upload", fake_upload)
+    service = CaptureDecrypt(tmp_path, root, runner=FakeHashcatRunner(password="secret"), decryptor=FakeDecryptor())
+    capture = "38-94-ed-eb-59-82/wireless.target_capture-2026-12-28-1850"
+    started = service.submit({"source": "x750", "installation": "nas", "capture": capture})
+    assert started["state"] == "running"
+    result = service.status(started["job"])
+    assert result["state"] == "done", result
+    assert result.get("nas_written") is True, result
+    assert capture + "/decrypt/result.json" in uploaded
+    assert capture + "/decrypt/decrypted.pcap" in uploaded
+    assert b"secret" in uploaded[capture + "/decrypt/result.json"]
+
+
+def test_nas_publish_failure_is_recorded_not_raised(tmp_path, monkeypatch):
+    from meshdeck import x750_nas
+
+    data = handshake_capture()
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    monkeypatch.setenv("MESHDECK_NAS_SSH", "root@router")
+
+    def fake_pull(host, folder, destination, runner=None):
+        target = Path(destination) / "artifacts" / "capture.pcap"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return {"artifacts/capture.pcap": len(data)}
+
+    def fake_upload(host, relpath, payload, runner=None):
+        raise x750_nas.NasUnreachable("NT_STATUS_ACCESS_DENIED")
+
+    monkeypatch.setattr(x750_nas, "pull_folder", fake_pull)
+    monkeypatch.setattr(x750_nas, "upload", fake_upload)
+    service = CaptureDecrypt(tmp_path, root, runner=FakeHashcatRunner(password="secret"), decryptor=FakeDecryptor())
+    started = service.submit({
+        "source": "x750", "installation": "nas",
+        "capture": "38-94-ed-eb-59-82/wireless.target_capture-2026-12-28-1850",
+    })
+    result = service.status(started["job"])
+    assert result["state"] == "done", result
+    assert "NT_STATUS_ACCESS_DENIED" in result.get("nas_write_error", ""), result

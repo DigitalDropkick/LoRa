@@ -323,7 +323,11 @@ class CaptureDecrypt:
                                 output.write(struct.pack("<IIII", sec, sub, incl, original) + data)
                         except ValueError:
                             continue
-            return self._crack(folder, job, combined)
+            result = self._crack(folder, job, combined)
+            result["installation"] = "nas"
+            result["capture"] = capture
+            self._save(folder, result)
+            return result
 
     def _submit_resolved(self, identity, source, job):
         folder = self.jobs / job
@@ -425,6 +429,24 @@ class CaptureDecrypt:
         with self._locked():
             return self._status(job)
 
+    def _publish_nas(self, result):
+        """Write the decrypt result back beside its capture on the NAS (705 owns decrypt/)."""
+        capture = (result.get("capture") or "").rstrip("/")
+        if not capture or not self.nas_host:
+            return
+        try:
+            summary = json.dumps(
+                {key: result[key] for key in ("state", "job", "password") if key in result},
+                sort_keys=True,
+            ).encode()
+            x750_nas.upload(self.nas_host, capture + "/decrypt/result.json", summary)
+            pcap = result.get("decrypted_pcap")
+            if pcap and Path(pcap).is_file():
+                x750_nas.upload(self.nas_host, capture + "/decrypt/decrypted.pcap", Path(pcap).read_bytes())
+            result["nas_written"] = True
+        except Exception as error:
+            result["nas_write_error"] = str(error)[:200]
+
     def _status(self, job):
         folder = self.jobs / job
         result_path = folder / "result.json"
@@ -462,7 +484,13 @@ class CaptureDecrypt:
                     "decrypted_pcap": str(output),
                     "password": lines[0],
                 }
+                if saved.get("installation") == "nas":
+                    result["installation"] = "nas"
+                    result["capture"] = saved.get("capture")
                 self._save(folder, result)
+                if result.get("installation") == "nas":
+                    self._publish_nas(result)
+                    self._save(folder, result)
                 return result
         log = folder / "status.log"
         last = None
