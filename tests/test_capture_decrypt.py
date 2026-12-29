@@ -581,3 +581,67 @@ def test_nas_publish_failure_is_recorded_not_raised(tmp_path, monkeypatch):
     result = service.status(started["job"])
     assert result["state"] == "done", result
     assert "NT_STATUS_ACCESS_DENIED" in result.get("nas_write_error", ""), result
+
+
+def test_exhausted_job_is_resubmitted_instead_of_returning_the_cached_result(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    runner = FakeHashcatRunner(status=5)
+    service = CaptureDecrypt(tmp_path, root, runner=runner, decryptor=FakeDecryptor())
+
+    first = service.submit(identity)
+    assert service.status(first["job"])["state"] == "exhausted"
+
+    (root / "0-known.txt").write_text("secret\n")
+    runner.password = "secret"
+    second = service.submit(identity)
+
+    assert second["state"] == "running"
+    assert len(runner.calls) == 2
+    assert service.status(second["job"])["state"] == "done"
+
+
+def test_force_resubmits_a_done_job(tmp_path):
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("secret\n")
+    runner = FakeHashcatRunner(password="secret")
+    service = CaptureDecrypt(tmp_path, root, runner=runner, decryptor=FakeDecryptor())
+
+    first = service.submit(identity)
+    assert service.status(first["job"])["state"] == "done"
+    assert service.submit(identity)["state"] == "done"
+    assert len(runner.calls) == 1
+
+    forced = service.submit({**identity, "force": True})
+    assert len(runner.calls) == 2
+    assert forced["state"] == "running"
+
+
+class DeadPidRunner:
+    def __init__(self, pid):
+        self.pid = pid
+
+    def start(self, argv, folder):
+        return self.pid
+
+
+def test_dead_hashcat_child_flips_running_to_error(tmp_path):
+    import subprocess
+
+    _, identity = attached(tmp_path, handshake_capture())
+    root = tmp_path / "wordlists"
+    root.mkdir()
+    (root / "words.txt").write_text("password\n")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    service = CaptureDecrypt(tmp_path, root, runner=DeadPidRunner(gone.pid), decryptor=FakeDecryptor())
+
+    started = service.submit(identity)
+    result = service.status(started["job"])
+
+    assert result["state"] == "error"
+    assert "Hashcat exited without a result" in result["error"]

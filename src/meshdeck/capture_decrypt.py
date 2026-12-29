@@ -93,7 +93,7 @@ class HashcatRunner:
         )
         thread.start()
         try:
-            subprocess.Popen(
+            process = subprocess.Popen(
                 argv,
                 stdout=write_fd,
                 stderr=subprocess.STDOUT,
@@ -103,6 +103,7 @@ class HashcatRunner:
             )
         finally:
             os.close(write_fd)
+        return process.pid
 
 
 class AirdecapDecryptor:
@@ -184,22 +185,32 @@ class CaptureDecrypt:
         finally:
             os.close(fd)
 
+    @staticmethod
+    def _reusable(saved, force):
+        """A saved result is final unless the caller forces a retry or it failed."""
+        if force:
+            return False
+        if saved.get("state") == "error":
+            return saved.get("error") != "Hashcat unavailable"
+        return saved.get("state") not in {"exhausted", "aborted"}
+
     def submit(self, params):
+        force = bool(params.get("force"))
         if params.get("installation") == "nas":
-            return self._submit_nas(params.get("capture") or "")
+            return self._submit_nas(params.get("capture") or "", force=force)
         if not params.get("segment"):
-            return self._submit_capture(params)
+            return self._submit_capture(params, force=force)
         identity = self.x750._identity(params)
         source = self.x750._resolve(identity)
         job = self._job_id(identity)
         with self._locked():
-            return self._submit_resolved(identity, source, job)
+            return self._submit_resolved(identity, source, job, force=force)
 
-    def _submit_capture(self, params):
+    def _submit_capture(self, params, force=False):
         installation = params.get("installation")
         capture = params.get("capture")
         if installation == "nas":
-            return self._submit_nas(capture)
+            return self._submit_nas(capture, force=force)
         records = [
             record for record in self.x750.x750.list()
             if record["source"]["id"] == installation and record["job"]["id"] == capture
@@ -221,7 +232,7 @@ class CaptureDecrypt:
             result_path = folder / "result.json"
             if result_path.is_file():
                 saved = json.loads(result_path.read_text())
-                if saved.get("state") != "error" or saved.get("error") != "Hashcat unavailable":
+                if self._reusable(saved, force):
                     return saved
                 result_path.unlink()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -277,14 +288,17 @@ class CaptureDecrypt:
         self._save(folder, result)
         argv = _hashcat_argv(folder, wordlists)
         try:
-            self.runner.start(argv, folder)
+            pid = self.runner.start(argv, folder)
         except Exception:
             result = {"state": "error", "job": job, "error": "Hashcat unavailable"}
             self._save(folder, result)
             return result
+        if isinstance(pid, int):
+            result["pid"] = pid
+            self._save(folder, result)
         return result
 
-    def _submit_nas(self, capture):
+    def _submit_nas(self, capture, force=False):
         if not self.nas_host:
             raise ValueError("NAS is not configured on this station")
         identity = {"source": "x750", "installation": "nas", "capture": capture}
@@ -294,7 +308,7 @@ class CaptureDecrypt:
             result_path = folder / "result.json"
             if result_path.is_file():
                 saved = json.loads(result_path.read_text())
-                if saved.get("state") != "error" or saved.get("error") != "Hashcat unavailable":
+                if self._reusable(saved, force):
                     return saved
                 result_path.unlink()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -331,12 +345,12 @@ class CaptureDecrypt:
             self._save(folder, result)
             return result
 
-    def _submit_resolved(self, identity, source, job):
+    def _submit_resolved(self, identity, source, job, force=False):
         folder = self.jobs / job
         result_path = folder / "result.json"
         if result_path.is_file():
             saved = json.loads(result_path.read_text())
-            if saved.get("state") != "error" or saved.get("error") != "Hashcat unavailable":
+            if self._reusable(saved, force):
                 return saved
             result_path.unlink()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -371,11 +385,14 @@ class CaptureDecrypt:
         self._save(folder, result)
         argv = _hashcat_argv(folder, wordlists)
         try:
-            self.runner.start(argv, folder)
+            pid = self.runner.start(argv, folder)
         except Exception:
             result = {"state": "error", "job": job, "error": "Hashcat unavailable"}
             self._save(folder, result)
             return result
+        if isinstance(pid, int):
+            result["pid"] = pid
+            self._save(folder, result)
         return result
 
     def decrypted(self, job):
@@ -449,7 +466,8 @@ class CaptureDecrypt:
             return
         try:
             summary = json.dumps(
-                {key: result[key] for key in ("state", "job", "password") if key in result},
+                {key: result[key] for key in ("state", "job", "password") if key in result}
+                | {"nas_written": True},
                 sort_keys=True,
             ).encode()
             x750_nas.upload(self.nas_host, capture + "/decrypt/result.json", summary)
@@ -471,11 +489,29 @@ class CaptureDecrypt:
                 (folder / name).unlink()
             except OSError:
                 pass
-        pulled = folder / "nas"
-        if pulled.is_dir():
-            import shutil
+        for name in ("nas", "dictionaries"):
+            pulled = folder / name
+            if pulled.is_dir():
+                import shutil
 
-            shutil.rmtree(pulled, ignore_errors=True)
+                shutil.rmtree(pulled, ignore_errors=True)
+
+    @staticmethod
+    def _alive(pid):
+        """True only when pid is still a running hashcat (guards against pid reuse)."""
+        if not isinstance(pid, int) or pid <= 0:
+            return True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        try:
+            cmdline = Path("/proc", str(pid), "cmdline").read_bytes()
+        except OSError:
+            return True
+        return b"hashcat" in cmdline
 
     def _status(self, job):
         folder = self.jobs / job
@@ -538,6 +574,16 @@ class CaptureDecrypt:
                 if isinstance(value, dict):
                     last = value
         if last is None:
+            if not self._alive(saved.get("pid")):
+                tail = self._log_lines(folder, limit=3)
+                result = {
+                    "state": "error",
+                    "job": job,
+                    "error": "Hashcat exited without a result"
+                             + (": " + tail[-1][:160] if tail else ""),
+                }
+                self._save(folder, result)
+                return result
             return saved
         if last.get("status") in {5, 7}:
             result = {

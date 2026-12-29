@@ -79,13 +79,20 @@ def test_nas_download_resolves_by_digest_and_uses_direct_get(tmp_path, monkeypat
 
 
 def test_publish_prunes_local_working_copies(tmp_path, monkeypatch):
-    uploads = []
-    monkeypatch.setattr(x750_nas, "upload", lambda host, relpath, data, runner=None: uploads.append(relpath))
+    uploads = {}
+
+    def fake_upload(host, relpath, data, runner=None):
+        uploads[relpath] = data
+        return len(data)
+
+    monkeypatch.setattr(x750_nas, "upload", fake_upload)
     service = CaptureDecrypt(tmp_path, tmp_path / "wordlists", jobs_root=tmp_path)
     service.nas_host = "root@router"
     job = "c" * 64
     folder = tmp_path / "jobs" / job
     (folder / "nas" / "artifacts").mkdir(parents=True)
+    (folder / "dictionaries").mkdir()
+    (folder / "dictionaries" / "0.txt").symlink_to(tmp_path / "w.txt")
     (folder / "nas" / "artifacts" / "wireless.pcap").write_bytes(b"x")
     (folder / "input.pcap").write_bytes(b"x")
     (folder / "decrypted.pcap").write_bytes(b"x")
@@ -96,10 +103,12 @@ def test_publish_prunes_local_working_copies(tmp_path, monkeypatch):
     service._publish_nas(result)
     assert result["nas_written"] is True
     assert not (folder / "nas").exists()
+    assert not (folder / "dictionaries").exists()
     assert not (folder / "input.pcap").exists()
     assert not (folder / "decrypted.pcap").exists()
     assert (folder / "result.json").is_file()
     assert "misc/wireless.handshake-2026-12-28-2311/decrypt/decrypted.pcap" in uploads
+    assert json.loads(uploads["misc/wireless.handshake-2026-12-28-2311/decrypt/result.json"])["nas_written"] is True
 
 
 def test_decrypted_falls_back_to_nas_after_prune(tmp_path, monkeypatch):
