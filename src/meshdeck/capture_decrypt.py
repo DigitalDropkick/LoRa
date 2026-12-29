@@ -185,6 +185,8 @@ class CaptureDecrypt:
             os.close(fd)
 
     def submit(self, params):
+        if params.get("installation") == "nas":
+            return self._submit_nas(params.get("capture") or "")
         if not params.get("segment"):
             return self._submit_capture(params)
         identity = self.x750._identity(params)
@@ -382,9 +384,20 @@ class CaptureDecrypt:
             raise KeyError("Decrypted capture is not available")
         path = Path(result["decrypted_pcap"]).resolve()
         expected = (self.jobs / job).resolve() / "decrypted.pcap"
-        if path != expected or not path.is_file():
-            raise KeyError("Decrypted capture is not available")
-        return path
+        if path == expected and path.is_file():
+            return path
+        # Pruned after the NAS publish: serve it back from the NAS on demand.
+        capture = (result.get("capture") or "").rstrip("/")
+        if self.nas_host and capture and result.get("nas_written"):
+            import tempfile
+
+            cache = Path(tempfile.gettempdir()) / "meshdeck-nas-download"
+            cache.mkdir(parents=True, exist_ok=True)
+            local = cache / (job[:16] + "-decrypted.pcap")
+            if not local.is_file():
+                x750_nas.direct_get(capture + "/decrypt/decrypted.pcap", local)
+            return local
+        raise KeyError("Decrypted capture is not available")
 
     @staticmethod
     def _log_lines(folder, limit=40):
@@ -444,8 +457,25 @@ class CaptureDecrypt:
             if pcap and Path(pcap).is_file():
                 x750_nas.upload(self.nas_host, capture + "/decrypt/decrypted.pcap", Path(pcap).read_bytes())
             result["nas_written"] = True
+            self._prune_local(result.get("job") or "")
         except Exception as error:
             result["nas_write_error"] = str(error)[:200]
+
+    def _prune_local(self, job):
+        """The NAS is the store: drop the working copies once the result is published."""
+        if not job:
+            return
+        folder = self.jobs / job
+        for name in ("input.pcap", "decrypted.pcap", "hash.txt", "out.txt", "status.log"):
+            try:
+                (folder / name).unlink()
+            except OSError:
+                pass
+        pulled = folder / "nas"
+        if pulled.is_dir():
+            import shutil
+
+            shutil.rmtree(pulled, ignore_errors=True)
 
     def _status(self, job):
         folder = self.jobs / job

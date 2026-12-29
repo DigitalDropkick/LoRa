@@ -143,6 +143,16 @@ def direct_put(relpath, source, timeout=900):
     return Path(source).stat().st_size
 
 
+def direct_get(relpath, destination, timeout=900):
+    """Download one file straight from the NAS to the 705 (no router hop)."""
+    if not SAFE.fullmatch(relpath) or ".." in relpath or not relpath:
+        raise ValueError("Invalid NAS path")
+    result = _smb('get "' + relpath + '" "' + str(destination) + '"', timeout=timeout)
+    if result.returncode != 0 or not Path(destination).is_file():
+        raise NasUnreachable((result.stderr or result.stdout).strip()[:200] or "NAS download failed")
+    return Path(destination).stat().st_size
+
+
 def upload_bulk(host, folder, runner=_ssh, putter=direct_put):
     """Pull manifest.bulk artifacts from the router over ssh and upload them to the NAS."""
     folder = folder.rstrip("/")

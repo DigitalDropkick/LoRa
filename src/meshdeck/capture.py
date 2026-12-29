@@ -26,6 +26,106 @@ class Capture:
             nas_host = x750_nas.default_host()
         self.nas_host = nas_host
 
+
+    # --- NAS-backed captures (the 705 keeps no capture data of its own) -----
+    def _nas_folder(self, params):
+        folder = (params.get("capture") or "").strip("/")
+        if not folder or ".." in folder or not re.fullmatch(r"[A-Za-z0-9._/-]+", folder):
+            raise KeyError("Unknown NAS capture")
+        return folder
+
+    def _nas_manifest(self, folder):
+        import tempfile
+        from pathlib import Path
+
+        from . import x750_nas
+
+        if not self.nas_host:
+            raise KeyError("NAS is not configured on this station")
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "manifest.json"
+            try:
+                x750_nas.fetch(self.nas_host, folder + "/manifest.json", local)
+            except x750_nas.NasUnreachable as error:
+                raise KeyError("NAS manifest unavailable: " + str(error)) from None
+            try:
+                manifest = json.loads(local.read_text())
+            except ValueError:
+                raise KeyError("NAS manifest is not readable") from None
+        if not isinstance(manifest, dict):
+            raise KeyError("NAS manifest is not readable")
+        return manifest
+
+    def _nas_summary(self, params):
+        from . import nas_cards
+
+        folder = self._nas_folder(params)
+        manifest = self._nas_manifest(folder)
+        collected_at = nas_cards._collected_at(folder.split("/")[-1])
+        artifacts = []
+        for entry in manifest.get("files", []):
+            if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            name = entry["name"]
+            artifacts.append({
+                "name": name,
+                "kind": "pcap" if name.lower().endswith((".pcap", ".pcapng")) else "file",
+                "mime": "application/vnd.tcpdump.pcap" if name.lower().endswith(".pcap")
+                        else "application/octet-stream",
+                "digest": entry.get("sha256"),
+                "bytes": entry.get("size"),
+                "availability": "attached",
+                "segment": None,
+                "collected_at": collected_at,
+            })
+        for entry in manifest.get("bulk", []):
+            if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            artifacts.append({
+                "name": entry["name"],
+                "kind": "pcap" if entry["name"].lower().endswith((".pcap", ".pcapng")) else "file",
+                "mime": "application/vnd.tcpdump.pcap",
+                "digest": None,
+                "bytes": entry.get("size"),
+                "availability": "remote",
+                "segment": None,
+                "collected_at": collected_at,
+            })
+        key, scan = (folder.split("/", 1) + [folder])[:2] if "/" in folder else ("misc", folder)
+        action = manifest.get("action") or scan
+        return {
+            "source": "x750",
+            "installation": "nas",
+            "capture": folder,
+            "segment": None,
+            "action": action,
+            "kind": "pcap" if any(a["kind"] == "pcap" for a in artifacts) else "other",
+            "title": scan,
+            "description": "NAS export · " + key + " · " + str(len(artifacts)) + " artifacts",
+            "state": "complete",
+            "collected_at": collected_at,
+            "time": {"ended_at": int(collected_at / 1000)},
+            "summary": str(len(artifacts)) + " artifacts on the NAS",
+            "dwell": [],
+            "frame_sources": [],
+            "artifacts": artifacts,
+            "provenance": "NAS export manifest written by the X750 field console",
+            "nas": folder,
+        }
+
+    def _nas_artifact_path(self, params):
+        folder = self._nas_folder(params)
+        name = params.get("name") or ""
+        if not name and params.get("digest"):
+            manifest = self._nas_manifest(folder)
+            for entry in manifest.get("files", []):
+                if isinstance(entry, dict) and entry.get("sha256") == params["digest"]:
+                    name = entry.get("name") or ""
+                    break
+        if not name or "/" in name or ".." in name:
+            raise KeyError("Unknown NAS artifact")
+        return folder, name
+
     def index(self, params):
         try:
             page = int(params.get("page", 0))
@@ -221,6 +321,19 @@ class Capture:
         return record, matches[0]
 
     def download(self, params):
+        if params.get("source") == "x750" and params.get("installation") == "nas":
+            import tempfile
+            from pathlib import Path
+
+            from . import x750_nas
+
+            folder, name = self._nas_artifact_path(params)
+            cache = Path(tempfile.gettempdir()) / "meshdeck-nas-download"
+            cache.mkdir(parents=True, exist_ok=True)
+            local = cache / (hashlib.sha256((folder + "/" + name).encode()).hexdigest()[:16] + "-" + name)
+            if not local.is_file():
+                x750_nas.direct_get(folder + "/artifacts/" + name, local)
+            return local
         if params.get("source") != "x750":
             raise KeyError("Unknown capture")
         record, item = self._x750_artifact(params)
@@ -232,6 +345,28 @@ class Capture:
         return path
 
     def original(self, params):
+        if params.get("source") == "x750" and params.get("installation") == "nas":
+            import tempfile
+            from pathlib import Path
+
+            from . import x750_nas
+
+            folder, name = self._nas_artifact_path(params)
+            result = {
+                "name": name,
+                "digest": params.get("digest"),
+                "mime": "text/plain" if name.lower().endswith((".txt", ".json", ".csv", ".log"))
+                        else "application/octet-stream",
+                "availability": "attached",
+            }
+            if name.lower().endswith((".txt", ".json", ".csv", ".log")):
+                with tempfile.TemporaryDirectory() as tmp:
+                    local = Path(tmp) / name
+                    x750_nas.fetch(self.nas_host, folder + "/artifacts/" + name, local)
+                    result["original"] = local.read_text(errors="replace")[:200000]
+            else:
+                result["download"] = True
+            return result
         if params.get("source") == "x750":
             record, item = self._x750_artifact(params)
             digest = params.get("digest")
@@ -267,6 +402,8 @@ class Capture:
         return self.history.native({"digest": digest})
 
     def summary(self, params):
+        if params.get("source") == "x750" and params.get("installation") == "nas":
+            return self._nas_summary(params)
         if params.get("source") == "x750":
             record = self._x750_record(params)
             action = record["source"]["action_id"]
